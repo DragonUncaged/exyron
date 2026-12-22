@@ -418,6 +418,7 @@ q.handle(sendEmail, schemaVersioning.versioned({
 ```
 
 The plugin validates again in the worker, so the schema must accept its own output: a transform such as string to number would be rejected there.
+Use a synchronous Zod schema that accepts its own output, or give that version a separate synchronous Zod schema for the stored payload.
 
 ### Validation
 

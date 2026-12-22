@@ -113,7 +113,7 @@ try {
 Good to know:
 - The schema's output is stored, so defaults and transforms run once, at enqueue. The worker does not validate again.
 - Payloads are stored as JSON. Keep the output JSON-safe: a schema that outputs a `Date` gives the handler a string.
-- Issues leave out the rejected values and the library's own messages, which often quote those values. To see the messages while debugging, run the schema yourself.
+- Issues leave out the rejected values and the library's own messages, which often quote those values. Record and map keys can appear in reported paths, so avoid using private data as keys. To see the messages while debugging, run the schema yourself.
 - Jobs queued under the plain string name are not validated.
 
 See the runnable [typed jobs example](../examples/17-typed-jobs/index.ts).
