@@ -87,7 +87,7 @@ await q.stop()
 | Chaos Testing | `@modulq/plugin-chaos` | Inject failures for resilience testing |
 | Offline Sync | `@modulq/plugin-offline-sync` | Local-first with background sync |
 | Job Fusion | `@modulq/plugin-job-fusion` | Batch similar jobs into one |
-| CLI | `@modulq/cli` | Migration, replay, and audit commands |
+| CLI | `@modulq/cli` | Plan-only previews for `migrate`, `replay`, and `audit verify` |
 
 ## Benchmark Results
 

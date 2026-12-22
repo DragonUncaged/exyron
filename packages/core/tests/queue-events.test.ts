@@ -47,20 +47,20 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     // Instance A: enqueuer
     const enqueuer = new Modulq()
     enqueuer.use(redis(redisOptions))
-    await enqueuer.start()
     cleanups.push(() => enqueuer.stop())
+    await enqueuer.start()
 
     // Instance B: worker
     const worker = new Modulq()
     worker.use(redis(redisOptions))
     worker.handle('cross-complete', async () => ({ result: 42 }))
-    await worker.start()
     cleanups.push(() => worker.stop())
+    await worker.start()
 
     // QueueEvents: subscriber (could be on Server C)
     const events = new QueueEvents({ ...eventOptions, queue: 'cross-complete' })
-    await events.start()
     cleanups.push(() => events.stop())
+    await events.start()
 
     let received: QueueEventData | null = null
     events.on('completed', (data) => { received = data })
@@ -83,12 +83,12 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     const q = new Modulq()
     q.use(redis(redisOptions))
     q.handle('cross-fail', async () => { throw new Error('boom') })
-    await q.start()
     cleanups.push(() => q.stop())
+    await q.start()
 
     const events = new QueueEvents({ ...eventOptions, queue: 'cross-fail' })
-    await events.start()
     cleanups.push(() => events.stop())
+    await events.start()
 
     let received: QueueEventData | null = null
     events.on('failed', (data) => { received = data })
@@ -108,12 +108,12 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     const q = new Modulq()
     q.use(redis(redisOptions))
     q.handle('cross-wildcard', async () => ({ ok: true }))
-    await q.start()
     cleanups.push(() => q.stop())
+    await q.start()
 
     const events = new QueueEvents({ ...eventOptions, queue: 'cross-wildcard' })
-    await events.start()
     cleanups.push(() => events.stop())
+    await events.start()
 
     const received: QueueEventData[] = []
     events.on('*', (data) => { received.push(data) })
@@ -131,12 +131,12 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     const q = new Modulq()
     q.use(redis(redisOptions))
     q.handle('wait-test', async () => ({ answer: 42 }))
-    await q.start()
     cleanups.push(() => q.stop())
+    await q.start()
 
     const events = new QueueEvents({ ...eventOptions, queue: 'wait-test' })
-    await events.start()
     cleanups.push(() => events.stop())
+    await events.start()
 
     const jobId = await q.enqueue('wait-test', {})
 
@@ -155,12 +155,12 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     const q = new Modulq()
     q.use(redis(redisOptions))
     q.handle('wait-fail', async () => { throw new Error('boom') })
-    await q.start()
     cleanups.push(() => q.stop())
+    await q.start()
 
     const events = new QueueEvents({ ...eventOptions, queue: 'wait-fail' })
-    await events.start()
     cleanups.push(() => events.stop())
+    await events.start()
 
     const jobId = await q.enqueue('wait-fail', {}, { maxRetries: 1 })
 
@@ -172,8 +172,8 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
 
   it('waitUntilFinished times out', async () => {
     const events = new QueueEvents({ ...eventOptions, queue: 'timeout-test' })
-    await events.start()
     cleanups.push(() => events.stop())
+    await events.start()
 
     await expect(events.waitUntilFinished('nonexistent', 500)).rejects.toThrow('did not finish')
   })
@@ -182,12 +182,12 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     const q = new Modulq()
     q.use(redis(redisOptions))
     q.handle('off-test', async () => ({ ok: true }))
-    await q.start()
     cleanups.push(() => q.stop())
+    await q.start()
 
     const events = new QueueEvents({ ...eventOptions, queue: 'off-test' })
-    await events.start()
     cleanups.push(() => events.stop())
+    await events.start()
 
     let count = 0
     const handler = () => { count++ }
@@ -206,8 +206,8 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     const q = new Modulq()
     q.use(redis(redisOptions))
     q.handle('stream-test', async () => ({ streamed: true }))
-    await q.start()
     cleanups.push(() => q.stop())
+    await q.start()
 
     // Process a job to generate a stream entry
     const jobId = await q.enqueue('stream-test', {})

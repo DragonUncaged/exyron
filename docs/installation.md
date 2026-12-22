@@ -177,10 +177,11 @@ pnpm test
 ### With Docker (for Redis + Postgres tests)
 
 ```bash
-docker-compose up -d
-export REDIS_URL=redis://localhost:6379
-export POSTGRES_URL=postgres://modulq:modulq@localhost:5432/modulq
-pnpm test                    # all tests including Redis/Postgres integration
+REDIS_PORT=16379 POSTGRES_PORT=15432 POSTGRES_USER=modulq POSTGRES_PASSWORD=modulq POSTGRES_DB=modulq \
+  docker compose -p modulq-integration up --wait redis postgres &&
+  REDIS_URL=redis://127.0.0.1:16379 \
+  POSTGRES_URL=postgres://modulq:modulq@127.0.0.1:15432/modulq \
+  pnpm test
 ```
 
 Point these variables at disposable test servers. The Postgres suite creates a unique
@@ -188,8 +189,10 @@ throwaway schema, truncates only its fixture tables between tests, and drops the
 after the suite. The role in `POSTGRES_URL` needs the `CREATE` privilege on that database
 to create the schema.
 
+Remove the disposable containers and their volumes when finished.
+
 ```bash
-unset REDIS_URL POSTGRES_URL # skip the Redis/Postgres tests again
+docker compose -p modulq-integration down --volumes
 ```
 
 ### Without Docker (SQLite only)
