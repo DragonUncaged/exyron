@@ -398,11 +398,26 @@ await q.enqueue('email.send', {
   subject: 'Hello',
   body: 'World',
 }, {
-  meta: { schemaVersion: 2 },
+  schemaVersion: 2,
 })
 ```
 
 Jobs without a `schemaVersion` default to version 1.
+
+With a [typed job](../getting-started.md#typed-jobs), set the version once in the definition. You can reuse its schema for the current version if it meets the requirements below:
+
+```typescript
+const sendEmail = defineJob('email.send', emailV2, { schemaVersion: 2 })
+
+q.handle(sendEmail, schemaVersioning.versioned({
+  current: 2,
+  versions: {
+    2: { schema: sendEmail.schema, process: sendV2, migrate: v1ToV2 },
+  },
+}))
+```
+
+The plugin validates again in the worker. Reuse the enqueue schema only if it is a synchronous Zod schema that accepts its own output and returns it unchanged. Otherwise, give that version a separate synchronous Zod schema for the stored payload.
 
 ### Validation
 

@@ -79,3 +79,34 @@ export class SchemaError extends ModulqError {
     this.validationErrors = validationErrors
   }
 }
+
+/** Where a payload failed validation. Never carries the rejected value. */
+export interface PayloadIssue {
+  /** Keys leading to the rejected value; empty when the payload itself was rejected. */
+  path: Array<string | number>
+  /** Kind of value found there: a `typeof` result, `'null'`, `'array'`, `'nothing'`, or `'unknown'` if inspection fails. */
+  received: string
+}
+
+export class PayloadValidationError extends ModulqError {
+  /** Retrying cannot help, so a handler that enqueues a bad payload is dead-lettered. */
+  public readonly category = 'validation' as const
+  public readonly jobName: string
+  public readonly issues: PayloadIssue[]
+  /** Position of the rejected item when thrown by `enqueueBulk`. */
+  public readonly itemIndex?: number
+
+  constructor(jobName: string, issues: PayloadIssue[], itemIndex?: number) {
+    const shown = issues.slice(0, 5).map(i => `${i.path.join('.') || '(payload)'} (received ${i.received})`)
+    if (issues.length > shown.length) shown.push(`and ${issues.length - shown.length} more`)
+    const at = itemIndex === undefined ? '' : ` at item ${itemIndex}`
+    super('INVALID_PAYLOAD', `Invalid payload for job "${jobName}"${at}: ${shown.join(', ')}`, {
+      jobName,
+      issues,
+      itemIndex,
+    })
+    this.jobName = jobName
+    this.issues = issues
+    this.itemIndex = itemIndex
+  }
+}

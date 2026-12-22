@@ -1,4 +1,5 @@
 import type { Job, JobContext, LifecycleEvent, EnqueueOpts, Logger } from './types.js'
+import { resolveJob, type JobDefinition } from './define-job.js'
 
 export function createContext(
   job: Job,
@@ -35,8 +36,10 @@ export function createContext(
       await internals.updateJob(job.id, updates)
       Object.assign(job, updates)
     },
-    async enqueue(name, payload, opts) {
-      return internals.enqueue(name, payload, opts)
+    async enqueue(job: string | JobDefinition, payload: unknown, opts?: EnqueueOpts) {
+      if (typeof job === 'string') return internals.enqueue(job, payload, opts)
+      const resolved = await resolveJob(job, payload, opts)
+      return internals.enqueue(resolved.name, resolved.payload, resolved.opts)
     },
   }
   return ctx

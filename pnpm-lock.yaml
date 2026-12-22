@@ -136,6 +136,18 @@ importers:
         specifier: ^4.17.0
         version: 4.17.25
 
+  examples/17-typed-jobs:
+    dependencies:
+      '@modulq/backend-sqlite':
+        specifier: workspace:*
+        version: link:../../packages/backend-sqlite
+      '@modulq/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      zod:
+        specifier: ^3.24.0
+        version: 3.25.76
+
   examples/18-graceful-shutdown:
     dependencies:
       '@modulq/backend-sqlite':
@@ -251,6 +263,9 @@ importers:
       ioredis:
         specifier: ^5.4.0
         version: 5.10.1
+      zod:
+        specifier: ^3.24.0
+        version: 3.25.76
 
   packages/dashboard:
     dependencies:

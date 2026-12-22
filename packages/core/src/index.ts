@@ -4,6 +4,16 @@ export { PluginRegistry } from './plugin-registry.js'
 export { MiddlewarePipeline } from './middleware-pipeline.js'
 export { WorkerPool } from './worker.js'
 export { createJob, generateId } from './job.js'
+export { defineJob } from './define-job.js'
+export type {
+  JobDefinition,
+  JobInput,
+  JobOutput,
+  TypedJobContext,
+  TypedJobHandler,
+  BulkItem,
+} from './define-job.js'
+export type { StandardSchemaV1 } from './standard-schema.js'
 export { createContext } from './context.js'
 export { QueueEvents } from './queue-events.js'
 export type { QueueEventsOpts, QueueEventType, QueueEventData, QueueEventHandler } from './queue-events.js'

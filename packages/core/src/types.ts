@@ -1,3 +1,5 @@
+import type { JobDefinition, JobInput } from './define-job.js'
+
 // === Job Types ===
 
 export type JobStatus = 'pending' | 'scheduled' | 'active' | 'completed' | 'failed' | 'dead'
@@ -55,6 +57,10 @@ export interface Job {
   meta: Record<string, unknown>
 }
 
+export interface TypedJob<TPayload> extends Job {
+  payload: TPayload
+}
+
 // === Enqueue Options ===
 
 export interface EnqueueOpts {
@@ -65,6 +71,8 @@ export interface EnqueueOpts {
   runAt?: Date
   cron?: string
   idempotencyKey?: string
+  /** Payload schema version, read by the schema-versioning plugin */
+  schemaVersion?: number
   maxRetries?: number
   timeout?: number
   backoff?: BackoffStrategy | BackoffFunction
@@ -230,6 +238,7 @@ export interface JobContext {
   deadLetter(reason: string): void
   breaker(name: string, fn: () => Promise<unknown>): Promise<unknown>
   updateJob(updates: Partial<Job>): Promise<void>
+  enqueue<D extends JobDefinition>(job: D, payload: JobInput<D>, opts?: EnqueueOpts): Promise<string>
   enqueue(name: string, payload: unknown, opts?: EnqueueOpts): Promise<string>
   log: Logger
   /**
