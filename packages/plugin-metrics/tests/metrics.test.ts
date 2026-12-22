@@ -1,11 +1,11 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { Registry } from 'prom-client'
 import { metrics } from '../src/index.js'
-import { PsyQueue } from '@psyqueue/core'
+import { Modulq } from '@modulq/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 
-function makeQueue(registry: Registry): PsyQueue {
-  const q = new PsyQueue()
+function makeQueue(registry: Registry): Modulq {
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
   q.use(metrics({ registry }))
   return q
@@ -29,7 +29,7 @@ async function getMetricValue(
 
 describe('metrics plugin', () => {
   let registry: Registry
-  let q: PsyQueue
+  let q: Modulq
 
   beforeEach(() => {
     registry = new Registry()
@@ -47,7 +47,7 @@ describe('metrics plugin', () => {
     await q.enqueue('sendEmail', {})
     await q.enqueue('sendEmail', {})
 
-    const value = await getMetricValue(registry, 'psyqueue_jobs_enqueued_total', {
+    const value = await getMetricValue(registry, 'modulq_jobs_enqueued_total', {
       queue: 'sendEmail',
       name: 'sendEmail',
     })
@@ -62,7 +62,7 @@ describe('metrics plugin', () => {
     await q.enqueue('sendEmail', {})
     await q.processNext('sendEmail')
 
-    const value = await getMetricValue(registry, 'psyqueue_jobs_completed_total', {
+    const value = await getMetricValue(registry, 'modulq_jobs_completed_total', {
       queue: 'sendEmail',
       name: 'sendEmail',
     })
@@ -79,7 +79,7 @@ describe('metrics plugin', () => {
     await q.enqueue('badJob', {}, { maxRetries: 0 })
     await q.processNext('badJob')
 
-    const value = await getMetricValue(registry, 'psyqueue_jobs_failed_total', {
+    const value = await getMetricValue(registry, 'modulq_jobs_failed_total', {
       queue: 'badJob',
       name: 'badJob',
     })
@@ -98,12 +98,12 @@ describe('metrics plugin', () => {
     await q.processNext('timedJob')
 
     const allMetrics = await registry.getMetricsAsJSON()
-    const histMetric = allMetrics.find(m => m.name === 'psyqueue_job_duration_ms')
+    const histMetric = allMetrics.find(m => m.name === 'modulq_job_duration_ms')
     expect(histMetric).toBeDefined()
 
     // Sum should be > 0 (some time elapsed)
     const sumEntry = (histMetric as { values: Array<{ labels: Record<string, string>; value: number; metricName: string }> })
-      .values.find(v => v.metricName === 'psyqueue_job_duration_ms_sum' && v.labels['queue'] === 'timedJob')
+      .values.find(v => v.metricName === 'modulq_job_duration_ms_sum' && v.labels['queue'] === 'timedJob')
     expect(sumEntry).toBeDefined()
     expect(sumEntry!.value).toBeGreaterThan(0)
   })
@@ -116,13 +116,13 @@ describe('metrics plugin', () => {
     await q.enqueue('myTask', {}, { queue: 'custom-queue' })
     await q.processNext('custom-queue')
 
-    const enqueued = await getMetricValue(registry, 'psyqueue_jobs_enqueued_total', {
+    const enqueued = await getMetricValue(registry, 'modulq_jobs_enqueued_total', {
       queue: 'custom-queue',
       name: 'myTask',
     })
     expect(enqueued).toBe(1)
 
-    const completed = await getMetricValue(registry, 'psyqueue_jobs_completed_total', {
+    const completed = await getMetricValue(registry, 'modulq_jobs_completed_total', {
       queue: 'custom-queue',
       name: 'myTask',
     })
@@ -131,7 +131,7 @@ describe('metrics plugin', () => {
 
   it('custom prefix works', async () => {
     const customRegistry = new Registry()
-    const customQ = new PsyQueue()
+    const customQ = new Modulq()
     customQ.use(sqlite({ path: ':memory:' }))
     customQ.use(metrics({ prefix: 'myapp', registry: customRegistry }))
     customQ.handle('job', async () => 'ok')
@@ -147,13 +147,13 @@ describe('metrics plugin', () => {
 
     // Standard prefix should NOT be in this registry
     const allMetrics = await customRegistry.getMetricsAsJSON()
-    const hasPsyqueue = allMetrics.some(m => m.name.startsWith('psyqueue_'))
-    expect(hasPsyqueue).toBe(false)
+    const hasModulq = allMetrics.some(m => m.name.startsWith('modulq_'))
+    expect(hasModulq).toBe(false)
 
     await customQ.stop()
 
     // Dummy q so afterEach works
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(metrics({ registry }))
     await q.start()
@@ -167,14 +167,14 @@ describe('metrics plugin', () => {
     await q.enqueue('task', {})
     await q.enqueue('task', {})
 
-    const depthAfterEnqueue = await getMetricValue(registry, 'psyqueue_queue_depth', {
+    const depthAfterEnqueue = await getMetricValue(registry, 'modulq_queue_depth', {
       queue: 'task',
     })
     expect(depthAfterEnqueue).toBe(2)
 
     await q.processNext('task')
 
-    const depthAfterProcess = await getMetricValue(registry, 'psyqueue_queue_depth', {
+    const depthAfterProcess = await getMetricValue(registry, 'modulq_queue_depth', {
       queue: 'task',
     })
     expect(depthAfterProcess).toBe(1)

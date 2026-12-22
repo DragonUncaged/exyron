@@ -1,17 +1,17 @@
-# @psyqueue/plugin-grpc-workers
+# @modulq/plugin-grpc-workers
 
-> gRPC worker transport for PsyQueue. Distribute job processing to remote workers over gRPC.
+> gRPC worker transport for Modulq. Distribute job processing to remote workers over gRPC.
 
 ## Installation
 
 ```bash
-npm install @psyqueue/plugin-grpc-workers
+npm install @modulq/plugin-grpc-workers
 ```
 
 ## Usage
 
 ```typescript
-import { grpcWorkers } from '@psyqueue/plugin-grpc-workers'
+import { grpcWorkers } from '@modulq/plugin-grpc-workers'
 
 q.use(grpcWorkers({
   port: 50051,

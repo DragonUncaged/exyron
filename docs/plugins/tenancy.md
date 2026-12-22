@@ -5,13 +5,13 @@ Provides per-tenant rate limiting, tiered configuration, and fair scheduling to 
 ## Installation
 
 ```bash
-npm install @psyqueue/plugin-tenancy
+npm install @modulq/plugin-tenancy
 ```
 
 ## Configuration
 
 ```typescript
-import { tenancy } from '@psyqueue/plugin-tenancy'
+import { tenancy } from '@modulq/plugin-tenancy'
 
 q.use(tenancy({
   tiers: {
@@ -178,11 +178,11 @@ tenancyApi.selectTenant(['tenant-123', 'tenant-456'])
 ## Real-World Example
 
 ```typescript
-import { PsyQueue } from '@psyqueue/core'
-import { redis } from '@psyqueue/backend-redis'
-import { tenancy } from '@psyqueue/plugin-tenancy'
+import { Modulq } from '@modulq/core'
+import { redis } from '@modulq/backend-redis'
+import { tenancy } from '@modulq/plugin-tenancy'
 
-const q = new PsyQueue()
+const q = new Modulq()
 
 q.use(redis({ host: 'redis.internal' }))
 q.use(tenancy({

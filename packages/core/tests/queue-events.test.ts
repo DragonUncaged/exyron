@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { PsyQueue } from '../src/kernel.js'
+import { Modulq } from '../src/kernel.js'
 import { QueueEvents } from '../src/queue-events.js'
 import { redis } from '../../backend-redis/src/index.js'
 import type { QueueEventData } from '../src/queue-events.js'
@@ -24,15 +24,15 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     cleanups.length = 0
   })
 
-  it('receives completed event from a different PsyQueue instance', async () => {
+  it('receives completed event from a different Modulq instance', async () => {
     // Instance A: enqueuer
-    const enqueuer = new PsyQueue()
+    const enqueuer = new Modulq()
     enqueuer.use(redis({ url: REDIS }))
     await enqueuer.start()
     cleanups.push(() => enqueuer.stop())
 
     // Instance B: worker
-    const worker = new PsyQueue()
+    const worker = new Modulq()
     worker.use(redis({ url: REDIS }))
     worker.handle('cross-complete', async () => ({ result: 42 }))
     await worker.start()
@@ -61,7 +61,7 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
   })
 
   it('receives failed event when job goes to dead letter', async () => {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(redis({ url: REDIS }))
     q.handle('cross-fail', async () => { throw new Error('boom') })
     await q.start()
@@ -86,7 +86,7 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
   })
 
   it('wildcard listener receives all event types', async () => {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(redis({ url: REDIS }))
     q.handle('cross-wildcard', async () => ({ ok: true }))
     await q.start()
@@ -109,7 +109,7 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
   })
 
   it('waitUntilFinished resolves with job result', async () => {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(redis({ url: REDIS }))
     q.handle('wait-test', async () => ({ answer: 42 }))
     await q.start()
@@ -133,7 +133,7 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
   })
 
   it('waitUntilFinished rejects on failure', async () => {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(redis({ url: REDIS }))
     q.handle('wait-fail', async () => { throw new Error('boom') })
     await q.start()
@@ -162,7 +162,7 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
   })
 
   it('off() removes a handler', async () => {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(redis({ url: REDIS }))
     q.handle('off-test', async () => ({ ok: true }))
     await q.start()
@@ -186,7 +186,7 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
   })
 
   it('stream backup stores events for reconnect catch-up', async () => {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(redis({ url: REDIS }))
     q.handle('stream-test', async () => ({ streamed: true }))
     await q.start()
@@ -202,7 +202,7 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     const verifyClient = new Redis(REDIS)
     cleanups.push(async () => { await verifyClient.quit() })
 
-    const streamLen = await verifyClient.xlen('psyqueue:stream-test:events:stream')
+    const streamLen = await verifyClient.xlen('modulq:stream-test:events:stream')
     expect(streamLen).toBeGreaterThanOrEqual(1)
   })
 })

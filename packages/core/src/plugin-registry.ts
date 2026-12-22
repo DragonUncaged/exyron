@@ -1,16 +1,16 @@
-import type { PsyPlugin, Kernel } from './types.js'
-import { DependencyError, CircularDependencyError, PsyQueueError } from './errors.js'
+import type { ModulqPlugin, Kernel } from './types.js'
+import { DependencyError, CircularDependencyError, ModulqError } from './errors.js'
 
 export class PluginRegistry {
-  private plugins = new Map<string, PsyPlugin>()
+  private plugins = new Map<string, ModulqPlugin>()
   private provides = new Map<string, string>() // capability → plugin name
   private startOrder: string[] = []
 
   constructor(private kernel: Kernel) {}
 
-  register(plugin: PsyPlugin): void {
+  register(plugin: ModulqPlugin): void {
     if (this.plugins.has(plugin.name)) {
-      throw new PsyQueueError('DUPLICATE_PLUGIN', `Plugin "${plugin.name}" is already registered`)
+      throw new ModulqError('DUPLICATE_PLUGIN', `Plugin "${plugin.name}" is already registered`)
     }
     this.plugins.set(plugin.name, plugin)
     const caps = plugin.provides
@@ -42,7 +42,7 @@ export class PluginRegistry {
     }
   }
 
-  getPlugin(name: string): PsyPlugin | undefined {
+  getPlugin(name: string): ModulqPlugin | undefined {
     return this.plugins.get(name)
   }
 

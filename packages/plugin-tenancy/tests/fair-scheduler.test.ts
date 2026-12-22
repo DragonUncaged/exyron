@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { FairScheduler } from '../src/fair-scheduler.js'
-import { PsyQueue } from '@psyqueue/core'
+import { Modulq } from '@modulq/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 import { tenancy } from '../src/index.js'
 
@@ -100,10 +100,10 @@ describe('FairScheduler', () => {
   })
 })
 
-// Integration test with PsyQueue
+// Integration test with Modulq
 describe('Tenancy Integration', () => {
   it('rate limits tenant enqueue', async () => {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(tenancy({
       tiers: { free: { rateLimit: { max: 2, window: '1m' }, concurrency: 1, weight: 1 } },
@@ -122,7 +122,7 @@ describe('Tenancy Integration', () => {
   })
 
   it('jobs without tenantId are not rate limited', async () => {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(tenancy({
       tiers: { free: { rateLimit: { max: 1, window: '1m' }, concurrency: 1, weight: 1 } },
@@ -144,7 +144,7 @@ describe('Tenancy Integration', () => {
   })
 
   it('different tenants are rate limited independently', async () => {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(tenancy({
       tiers: { free: { rateLimit: { max: 1, window: '1m' }, concurrency: 1, weight: 1 } },
@@ -167,7 +167,7 @@ describe('Tenancy Integration', () => {
   })
 
   it('exposes tenancy API via kernel', async () => {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(tenancy({
       tiers: {

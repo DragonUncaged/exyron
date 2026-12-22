@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { EventBus } from '../src/event-bus.js'
-import type { PsyEvent } from '../src/types.js'
+import type { ModulqEvent } from '../src/types.js'
 
 describe('EventBus', () => {
   let bus: EventBus
@@ -10,13 +10,13 @@ describe('EventBus', () => {
   })
 
   describe('basic emit and subscribe', () => {
-    it('delivers event to a subscriber with the correct PsyEvent shape', () => {
+    it('delivers event to a subscriber with the correct ModulqEvent shape', () => {
       const handler = vi.fn()
       bus.on('job:created', handler)
       bus.emit('job:created', { id: 'j1' })
 
       expect(handler).toHaveBeenCalledOnce()
-      const event: PsyEvent = handler.mock.calls[0][0]
+      const event: ModulqEvent = handler.mock.calls[0][0]
       expect(event.type).toBe('job:created')
       expect(event.source).toBe('kernel')
       expect(event.data).toEqual({ id: 'j1' })
@@ -28,7 +28,7 @@ describe('EventBus', () => {
       bus.on('job:done', handler)
       bus.emit('job:done', null, 'worker-1')
 
-      const event: PsyEvent = handler.mock.calls[0][0]
+      const event: ModulqEvent = handler.mock.calls[0][0]
       expect(event.source).toBe('worker-1')
     })
 
@@ -37,7 +37,7 @@ describe('EventBus', () => {
       bus.on('test:event', handler)
       bus.emit('test:event', {})
 
-      const event: PsyEvent = handler.mock.calls[0][0]
+      const event: ModulqEvent = handler.mock.calls[0][0]
       expect(event.source).toBe('kernel')
     })
 
@@ -69,7 +69,7 @@ describe('EventBus', () => {
     })
 
     it('each subscriber receives the same event object', () => {
-      const received: PsyEvent[] = []
+      const received: ModulqEvent[] = []
       bus.on('job:created', (e) => received.push(e))
       bus.on('job:created', (e) => received.push(e))
       bus.emit('job:created', 'payload')
@@ -153,12 +153,12 @@ describe('EventBus', () => {
       expect(wildcard).toHaveBeenCalledOnce()
     })
 
-    it('wildcard handler receives correct PsyEvent shape', () => {
+    it('wildcard handler receives correct ModulqEvent shape', () => {
       const handler = vi.fn()
       bus.on('job:*', handler)
       bus.emit('job:retry', { attempt: 2 }, 'scheduler')
 
-      const event: PsyEvent = handler.mock.calls[0][0]
+      const event: ModulqEvent = handler.mock.calls[0][0]
       expect(event.type).toBe('job:retry')
       expect(event.source).toBe('scheduler')
       expect(event.data).toEqual({ attempt: 2 })
@@ -230,7 +230,7 @@ describe('EventBus', () => {
       bus.emit('ts:test', {})
       const after = new Date()
 
-      const event: PsyEvent = handler.mock.calls[0][0]
+      const event: ModulqEvent = handler.mock.calls[0][0]
       expect(event.timestamp.getTime()).toBeGreaterThanOrEqual(before.getTime())
       expect(event.timestamp.getTime()).toBeLessThanOrEqual(after.getTime())
     })

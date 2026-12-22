@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
-import { PsyQueue } from '@psyqueue/core'
+import { Modulq } from '@modulq/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 import { scheduler } from '../src/index.js'
 
 describe('Delayed Jobs', () => {
-  let q: PsyQueue
+  let q: Modulq
 
   beforeEach(async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(scheduler({ pollInterval: 50 }))
     q.handle('test', async () => ({ done: true }))
@@ -83,7 +83,7 @@ describe('Delayed Jobs', () => {
     await q.stop()
     const future = new Date(Date.now() + 60_000)
     // Re-create to verify stop is clean (no interval leak)
-    const q2 = new PsyQueue()
+    const q2 = new Modulq()
     q2.use(sqlite({ path: ':memory:' }))
     q2.use(scheduler({ pollInterval: 50 }))
     q2.handle('test', async () => ({}))

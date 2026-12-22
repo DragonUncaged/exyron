@@ -1,17 +1,17 @@
-# @psyqueue/plugin-job-fusion
+# @modulq/plugin-job-fusion
 
-> Job batching and fusion for PsyQueue. Combine similar jobs into a single fused job.
+> Job batching and fusion for Modulq. Combine similar jobs into a single fused job.
 
 ## Installation
 
 ```bash
-npm install @psyqueue/plugin-job-fusion
+npm install @modulq/plugin-job-fusion
 ```
 
 ## Usage
 
 ```typescript
-import { jobFusion } from '@psyqueue/plugin-job-fusion'
+import { jobFusion } from '@modulq/plugin-job-fusion'
 
 q.use(jobFusion({
   rules: [{

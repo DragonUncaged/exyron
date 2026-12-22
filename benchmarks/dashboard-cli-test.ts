@@ -1,7 +1,7 @@
 /**
  * Dashboard & CLI Integration Test — REAL Redis
  *
- * Tests the dashboard API with actual PsyQueue + Redis backend,
+ * Tests the dashboard API with actual Modulq + Redis backend,
  * and verifies CLI commands parse correctly.
  */
 
@@ -25,14 +25,14 @@ function assert(condition: boolean, name: string, detail: string = '') {
 // DASHBOARD INTEGRATION TESTS (Real Redis)
 // ================================================================
 async function testDashboard() {
-  log('\n=== Dashboard API (Real PsyQueue + Redis) ===\n')
+  log('\n=== Dashboard API (Real Modulq + Redis) ===\n')
 
-  const { PsyQueue } = await import('psyqueue')
-  const { redis } = await import('@psyqueue/backend-redis')
-  const { createDashboardServer } = await import('@psyqueue/dashboard')
+  const { Modulq } = await import('@modulq/core')
+  const { redis } = await import('@modulq/backend-redis')
+  const { createDashboardServer } = await import('@modulq/dashboard')
 
-  // Create real PsyQueue with Redis
-  const q = new PsyQueue()
+  // Create real Modulq with Redis
+  const q = new Modulq()
   q.use(redis({ url: REDIS_URL }))
   q.handle('email', async () => ({ sent: true }))
   q.handle('payment', async () => { throw new Error('declined') })

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { PsyQueue } from '@psyqueue/core'
+import { Modulq } from '@modulq/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 import { workflows, workflow } from '../../plugin-workflows/src/index.js'
 import type { WorkflowEngine } from '../../plugin-workflows/src/index.js'
@@ -15,11 +15,11 @@ function tick(ms = 20): Promise<void> {
 }
 
 describe('Saga Compensation Plugin', () => {
-  let q: PsyQueue
+  let q: Modulq
   let engine: WorkflowEngine
 
   beforeEach(async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     const wfPlugin = workflows()
     engine = wfPlugin.engine
     q.use(sqlite({ path: ':memory:' }))

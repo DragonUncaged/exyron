@@ -1,5 +1,5 @@
 {
-  "name": "@psyqueue/plugin-offline-sync",
+  "name": "@modulq/plugin-offline-sync",
   "version": "0.1.0",
   "type": "module",
   "main": "dist/index.js",
@@ -13,5 +13,5 @@
     "@types/better-sqlite3": "^7.6.12",
     "vitest": "^3.0.0"
   },
-  "peerDependencies": { "@psyqueue/core": "workspace:*" }
+  "peerDependencies": { "@modulq/core": "workspace:*" }
 }

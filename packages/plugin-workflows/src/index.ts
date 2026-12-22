@@ -1,4 +1,4 @@
-import type { PsyPlugin, Kernel, PsyEvent } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel, ModulqEvent } from '@modulq/core'
 import { WorkflowEngine } from './engine.js'
 
 export { workflow, WorkflowBuilder } from './builder.js'
@@ -23,14 +23,14 @@ interface StepJobMeta {
  *
  * Returns the engine instance on the plugin for direct access.
  */
-export function workflows(): PsyPlugin & { engine: WorkflowEngine } {
+export function workflows(): ModulqPlugin & { engine: WorkflowEngine } {
   const engine = new WorkflowEngine()
 
   // Cache workflow metadata for active step jobs so event handlers
   // can look it up synchronously without querying the backend.
   const activeStepJobs = new Map<string, StepJobMeta>()
 
-  const plugin: PsyPlugin & { engine: WorkflowEngine } = {
+  const plugin: ModulqPlugin & { engine: WorkflowEngine } = {
     name: 'workflows',
     version: '0.1.0',
     provides: 'workflows',
@@ -101,7 +101,7 @@ export function workflows(): PsyPlugin & { engine: WorkflowEngine } {
       // ── Event: job:completed ─────────────────────────────────────────────
       // When a workflow step job completes, advance the workflow.
       // Uses cached metadata for synchronous lookup + event data for the result.
-      kernel.events.on('job:completed', (event: PsyEvent) => {
+      kernel.events.on('job:completed', (event: ModulqEvent) => {
         const data = event.data as {
           jobId: string
           queue: string
@@ -128,7 +128,7 @@ export function workflows(): PsyPlugin & { engine: WorkflowEngine } {
 
       // ── Event: job:dead ──────────────────────────────────────────────────
       // When a workflow step job is dead-lettered, fail the workflow.
-      kernel.events.on('job:dead', (event: PsyEvent) => {
+      kernel.events.on('job:dead', (event: ModulqEvent) => {
         const data = event.data as {
           jobId: string
           queue: string

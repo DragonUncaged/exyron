@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { PsyQueue, createJob } from '@psyqueue/core'
-import type { JobContext } from '@psyqueue/core'
+import { Modulq, createJob } from '@modulq/core'
+import type { JobContext } from '@modulq/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 import { schemaVersioning } from '../src/index.js'
 import { z } from 'zod'
@@ -8,10 +8,10 @@ import { z } from 'zod'
 type BackendLike = { enqueue: (job: ReturnType<typeof createJob>) => Promise<string> }
 
 describe('Schema Versioning', () => {
-  let q: PsyQueue
+  let q: Modulq
 
   beforeEach(async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(schemaVersioning())
     await q.start()

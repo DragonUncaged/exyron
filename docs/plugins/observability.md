@@ -7,13 +7,13 @@ Adds distributed tracing to job enqueue and process operations using the OpenTel
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-otel-tracing @opentelemetry/api @opentelemetry/sdk-trace-node @opentelemetry/sdk-trace-base
+npm install @modulq/plugin-otel-tracing @opentelemetry/api @opentelemetry/sdk-trace-node @opentelemetry/sdk-trace-base
 ```
 
 ### Configuration
 
 ```typescript
-import { otelTracing } from '@psyqueue/plugin-otel-tracing'
+import { otelTracing } from '@modulq/plugin-otel-tracing'
 
 q.use(otelTracing({
   serviceName: 'my-worker',
@@ -39,12 +39,12 @@ q.use(otelTracing({
 ### Span Details
 
 **Enqueue span:**
-- Name: `psyqueue.enqueue`
+- Name: `modulq.enqueue`
 - Kind: `PRODUCER`
-- Attributes: `psyqueue.job.id`, `psyqueue.job.name`, `psyqueue.job.queue`, `psyqueue.job.attempt`, plus custom attributes
+- Attributes: `modulq.job.id`, `modulq.job.name`, `modulq.job.queue`, `modulq.job.attempt`, plus custom attributes
 
 **Process span:**
-- Name: `psyqueue.process`
+- Name: `modulq.process`
 - Kind: `CONSUMER`
 - Parent: Linked to the enqueue span via trace context propagated in `job.meta`
 - Attributes: Same as enqueue span
@@ -75,8 +75,8 @@ await q.enqueue('test-job', {})
 await q.processNext('test-job')
 
 const spans = exporter.getFinishedSpans()
-// spans[0].name === 'psyqueue.enqueue'
-// spans[1].name === 'psyqueue.process'
+// spans[0].name === 'modulq.enqueue'
+// spans[1].name === 'modulq.process'
 ```
 
 ---
@@ -88,23 +88,23 @@ Exposes Prometheus-compatible metrics using [prom-client](https://github.com/sii
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-metrics prom-client
+npm install @modulq/plugin-metrics prom-client
 ```
 
 ### Configuration
 
 ```typescript
-import { metrics } from '@psyqueue/plugin-metrics'
+import { metrics } from '@modulq/plugin-metrics'
 
 q.use(metrics({
-  prefix: 'psyqueue',
+  prefix: 'modulq',
   defaultLabels: { service: 'my-worker' },
 }))
 ```
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `prefix` | `string` | `'psyqueue'` | Metric name prefix |
+| `prefix` | `string` | `'modulq'` | Metric name prefix |
 | `defaultLabels` | `Record<string, string>` | - | Labels added to all metrics |
 | `registry` | `Registry` | `new Registry()` | Custom prom-client Registry (for testing or multi-registry setups) |
 
@@ -145,16 +145,16 @@ Query examples for Grafana:
 
 ```promql
 # Job throughput
-rate(psyqueue_jobs_completed_total[5m])
+rate(modulq_jobs_completed_total[5m])
 
 # Error rate
-rate(psyqueue_jobs_failed_total[5m]) / rate(psyqueue_jobs_enqueued_total[5m])
+rate(modulq_jobs_failed_total[5m]) / rate(modulq_jobs_enqueued_total[5m])
 
 # P99 processing duration
-histogram_quantile(0.99, rate(psyqueue_job_duration_ms_bucket[5m]))
+histogram_quantile(0.99, rate(modulq_job_duration_ms_bucket[5m]))
 
 # Queue depth
-psyqueue_queue_depth
+modulq_queue_depth
 ```
 
 ---
@@ -166,13 +166,13 @@ Tamper-evident, hash-chained audit trail for every job lifecycle event. Useful f
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-audit-log
+npm install @modulq/plugin-audit-log
 ```
 
 ### Configuration
 
 ```typescript
-import { auditLog } from '@psyqueue/plugin-audit-log'
+import { auditLog } from '@modulq/plugin-audit-log'
 
 q.use(auditLog({
   store: 'file',
@@ -268,18 +268,18 @@ The hash chain uses SHA-256. Each entry's hash is computed from the entry data c
 
 ## Dashboard
 
-Web-based monitoring UI for PsyQueue. View queues, jobs, and system health.
+Web-based monitoring UI for Modulq. View queues, jobs, and system health.
 
 ### Installation
 
 ```bash
-npm install @psyqueue/dashboard
+npm install @modulq/dashboard
 ```
 
 ### Configuration
 
 ```typescript
-import { dashboard } from '@psyqueue/dashboard'
+import { dashboard } from '@modulq/dashboard'
 
 q.use(dashboard({
   port: 3001,

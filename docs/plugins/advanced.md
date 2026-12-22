@@ -7,13 +7,13 @@ Inject controlled failures into job processing for resilience testing. Validate 
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-chaos
+npm install @modulq/plugin-chaos
 ```
 
 ### Configuration
 
 ```typescript
-import { chaosMode } from '@psyqueue/plugin-chaos'
+import { chaosMode } from '@modulq/plugin-chaos'
 
 q.use(chaosMode({
   enabled: process.env.CHAOS_ENABLED === 'true',
@@ -128,13 +128,13 @@ Local-first job queue with background synchronization. When the remote backend i
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-offline-sync
+npm install @modulq/plugin-offline-sync
 ```
 
 ### Configuration
 
 ```typescript
-import { offlineSync } from '@psyqueue/plugin-offline-sync'
+import { offlineSync } from '@modulq/plugin-offline-sync'
 
 q.use(offlineSync({
   localPath: './local-queue.db',
@@ -199,13 +199,13 @@ Batches multiple similar jobs into a single fused job. Reduces database writes a
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-job-fusion
+npm install @modulq/plugin-job-fusion
 ```
 
 ### Configuration
 
 ```typescript
-import { jobFusion } from '@psyqueue/plugin-job-fusion'
+import { jobFusion } from '@modulq/plugin-job-fusion'
 
 q.use(jobFusion({
   rules: [
@@ -301,13 +301,13 @@ Payload migration and validation for evolving job schemas. When your payload for
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-schema-versioning
+npm install @modulq/plugin-schema-versioning
 ```
 
 ### Configuration
 
 ```typescript
-import { schemaVersioning } from '@psyqueue/plugin-schema-versioning'
+import { schemaVersioning } from '@modulq/plugin-schema-versioning'
 
 q.use(schemaVersioning())
 ```
@@ -319,7 +319,7 @@ No configuration options for the plugin itself. Versioning is configured per-han
 Use `schemaVersioning.versioned()` to create a handler with version-aware processing:
 
 ```typescript
-import { schemaVersioning } from '@psyqueue/plugin-schema-versioning'
+import { schemaVersioning } from '@modulq/plugin-schema-versioning'
 import { z } from 'zod'
 
 q.use(schemaVersioning())

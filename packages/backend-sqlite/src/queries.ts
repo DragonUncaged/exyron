@@ -1,4 +1,4 @@
-import type { JobFilter } from '@psyqueue/core'
+import type { JobFilter } from '@modulq/core'
 
 export const INSERT_JOB = `
 INSERT INTO jobs (

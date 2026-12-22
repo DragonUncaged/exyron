@@ -1,17 +1,17 @@
-# @psyqueue/plugin-audit-log
+# @modulq/plugin-audit-log
 
-> Tamper-evident, hash-chained audit trail for PsyQueue. Records every job lifecycle event.
+> Tamper-evident, hash-chained audit trail for Modulq. Records every job lifecycle event.
 
 ## Installation
 
 ```bash
-npm install @psyqueue/plugin-audit-log
+npm install @modulq/plugin-audit-log
 ```
 
 ## Usage
 
 ```typescript
-import { auditLog } from '@psyqueue/plugin-audit-log'
+import { auditLog } from '@modulq/plugin-audit-log'
 
 const plugin = auditLog({
   store: 'file',

@@ -1,18 +1,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { PsyQueue } from '../src/kernel.js'
+import { Modulq } from '../src/kernel.js'
 import { sqlite } from '../../backend-sqlite/src/index.js'
-import type { BackendAdapter, JobContext, PsyEvent } from '../src/types.js'
+import type { BackendAdapter, JobContext, ModulqEvent } from '../src/types.js'
 
 /**
- * End-to-end integration tests: PsyQueue kernel + real SQLite backend (in-memory).
+ * End-to-end integration tests: Modulq kernel + real SQLite backend (in-memory).
  * No mocks — every test exercises the full enqueue → dequeue → process pipeline.
  */
 
-describe('Integration: PsyQueue + SQLite backend', () => {
-  let q: PsyQueue
+describe('Integration: Modulq + SQLite backend', () => {
+  let q: Modulq
 
   beforeEach(async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     await q.start()
   })
@@ -149,7 +149,7 @@ describe('Integration: PsyQueue + SQLite backend', () => {
 
   // ─── 8. Failed event ───────────────────────────────────────────────
   it('emits job:failed when the handler throws', async () => {
-    const failEvents: PsyEvent[] = []
+    const failEvents: ModulqEvent[] = []
     q.events.on('job:failed', (e) => failEvents.push(e))
 
     q.handle('fail-job', async () => {
@@ -205,7 +205,7 @@ describe('Integration: PsyQueue + SQLite backend', () => {
 
   // ─── 11. Handler not found ─────────────────────────────────────────
   it('dead-letters (or fails) a job when no handler is registered', async () => {
-    const failEvents: PsyEvent[] = []
+    const failEvents: ModulqEvent[] = []
     q.events.on('job:failed', (e) => failEvents.push(e))
 
     await q.enqueue('orphan', { data: 1 })
@@ -293,7 +293,7 @@ describe('Integration: PsyQueue + SQLite backend', () => {
 
   // ─── 16. Plugin lifecycle: connect / disconnect ─────────────────────
   it('sqlite plugin connects on start and disconnects on stop', async () => {
-    const fresh = new PsyQueue()
+    const fresh = new Modulq()
     fresh.use(sqlite({ path: ':memory:' }))
     const backend = fresh.getExposed('backend') as unknown as BackendAdapter
 

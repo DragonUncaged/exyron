@@ -7,13 +7,13 @@ Protects downstream services from cascading failures. When a service starts fail
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-circuit-breaker
+npm install @modulq/plugin-circuit-breaker
 ```
 
 ### Configuration
 
 ```typescript
-import { circuitBreaker } from '@psyqueue/plugin-circuit-breaker'
+import { circuitBreaker } from '@modulq/plugin-circuit-breaker'
 
 q.use(circuitBreaker({
   breakers: {
@@ -110,13 +110,13 @@ Adaptive load shedding based on system health signals. Automatically reduces thr
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-backpressure
+npm install @modulq/plugin-backpressure
 ```
 
 ### Configuration
 
 ```typescript
-import { backpressure } from '@psyqueue/plugin-backpressure'
+import { backpressure } from '@modulq/plugin-backpressure'
 
 q.use(backpressure({
   signals: {
@@ -203,13 +203,13 @@ Deduplicates jobs using idempotency keys. Prevents duplicate processing when the
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-exactly-once
+npm install @modulq/plugin-exactly-once
 ```
 
 ### Configuration
 
 ```typescript
-import { exactlyOnce } from '@psyqueue/plugin-exactly-once'
+import { exactlyOnce } from '@modulq/plugin-exactly-once'
 
 q.use(exactlyOnce({
   window: '24h',
@@ -253,7 +253,7 @@ const id2 = await q.enqueue('payment.charge', { amount: 4999 }, {
 | `reject` | Throws a `DuplicateJobError` with the original job ID. |
 
 ```typescript
-import { DuplicateJobError } from '@psyqueue/core'
+import { DuplicateJobError } from '@modulq/core'
 
 try {
   await q.enqueue('task', payload, { idempotencyKey: 'key-123' })
@@ -283,16 +283,16 @@ Write-ahead log (WAL) based recovery of orphaned jobs. If the process crashes mi
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-crash-recovery
+npm install @modulq/plugin-crash-recovery
 ```
 
 ### Configuration
 
 ```typescript
-import { crashRecovery } from '@psyqueue/plugin-crash-recovery'
+import { crashRecovery } from '@modulq/plugin-crash-recovery'
 
 q.use(crashRecovery({
-  walPath: './psyqueue.wal',
+  walPath: './modulq.wal',
   autoRecover: true,
   onRecoverActiveJob: 'requeue',
   shutdownTimeout: 30_000,
@@ -301,7 +301,7 @@ q.use(crashRecovery({
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `walPath` | `string` | `'./psyqueue.wal'` | Path to the write-ahead log file |
+| `walPath` | `string` | `'./modulq.wal'` | Path to the write-ahead log file |
 | `autoRecover` | `boolean` | `true` | Automatically recover orphaned jobs on start |
 | `onRecoverActiveJob` | `'requeue' \| 'fail' \| Function` | `'requeue'` | What to do with jobs that were active during a crash |
 | `shutdownTimeout` | `number` | `30000` | Max time to wait for in-flight jobs on shutdown (ms) |

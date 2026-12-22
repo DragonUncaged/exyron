@@ -1,4 +1,4 @@
-export { PsyQueue } from './kernel.js'
+export { Modulq } from './kernel.js'
 export { EventBus } from './event-bus.js'
 export { PluginRegistry } from './plugin-registry.js'
 export { MiddlewarePipeline } from './middleware-pipeline.js'

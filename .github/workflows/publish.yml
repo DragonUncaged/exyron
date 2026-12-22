@@ -14,9 +14,9 @@ jobs:
         image: postgres:16-alpine
         ports: [5432:5432]
         env:
-          POSTGRES_DB: psyqueue_test
-          POSTGRES_USER: psyqueue
-          POSTGRES_PASSWORD: psyqueue
+          POSTGRES_DB: modulq_test
+          POSTGRES_USER: modulq
+          POSTGRES_PASSWORD: modulq
     steps:
       - uses: actions/checkout@v4
         with:

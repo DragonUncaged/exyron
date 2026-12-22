@@ -1,17 +1,17 @@
-# @psyqueue/plugin-exactly-once
+# @modulq/plugin-exactly-once
 
-> Exactly-once delivery for PsyQueue via idempotency key deduplication.
+> Exactly-once delivery for Modulq via idempotency key deduplication.
 
 ## Installation
 
 ```bash
-npm install @psyqueue/plugin-exactly-once
+npm install @modulq/plugin-exactly-once
 ```
 
 ## Usage
 
 ```typescript
-import { exactlyOnce } from '@psyqueue/plugin-exactly-once'
+import { exactlyOnce } from '@modulq/plugin-exactly-once'
 
 q.use(exactlyOnce({ window: '24h', onDuplicate: 'ignore' }))
 

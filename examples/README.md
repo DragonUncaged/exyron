@@ -1,6 +1,6 @@
-# PsyQueue Examples
+# Modulq Examples
 
-Comprehensive usage examples covering every major feature of PsyQueue and its plugin ecosystem.
+Comprehensive usage examples covering every major feature of Modulq and its plugin ecosystem.
 
 Each example is a standalone TypeScript file runnable with:
 
@@ -52,22 +52,22 @@ npx tsx examples/16-full-production/index.ts
 
 | Plugin | Import | What it provides |
 |--------|--------|-----------------|
-| SQLite backend | `@psyqueue/backend-sqlite` | In-process durable storage |
-| Scheduler | `@psyqueue/plugin-scheduler` | `runAt` delayed jobs and cron |
-| Crash recovery | `@psyqueue/plugin-crash-recovery` | WAL-based restart recovery |
-| Tenancy | `@psyqueue/plugin-tenancy` | Per-tenant rate limits and fair scheduling |
-| Workflows | `@psyqueue/plugin-workflows` | DAG workflow orchestration |
-| Saga | `@psyqueue/plugin-saga` | Automatic saga compensation |
-| Circuit breaker | `@psyqueue/plugin-circuit-breaker` | External service protection |
-| Schema versioning | `@psyqueue/plugin-schema-versioning` | Versioned payload handlers with migration |
-| Exactly-once | `@psyqueue/plugin-exactly-once` | Idempotency key deduplication |
-| Backpressure | `@psyqueue/plugin-backpressure` | Dynamic concurrency throttling |
-| Audit log | `@psyqueue/plugin-audit-log` | Hash-chained tamper-evident event log |
-| Metrics | `@psyqueue/plugin-metrics` | Prometheus-compatible counters and histograms |
-| Deadline priority | `@psyqueue/plugin-deadline-priority` | Urgency-based priority boosting |
-| Job fusion | `@psyqueue/plugin-job-fusion` | Auto-batching of similar jobs |
-| HTTP workers | `@psyqueue/plugin-http-workers` | External worker HTTP polling API |
-| Chaos | `@psyqueue/plugin-chaos` | Fault injection for resilience testing |
+| SQLite backend | `@modulq/backend-sqlite` | In-process durable storage |
+| Scheduler | `@modulq/plugin-scheduler` | `runAt` delayed jobs and cron |
+| Crash recovery | `@modulq/plugin-crash-recovery` | WAL-based restart recovery |
+| Tenancy | `@modulq/plugin-tenancy` | Per-tenant rate limits and fair scheduling |
+| Workflows | `@modulq/plugin-workflows` | DAG workflow orchestration |
+| Saga | `@modulq/plugin-saga` | Automatic saga compensation |
+| Circuit breaker | `@modulq/plugin-circuit-breaker` | External service protection |
+| Schema versioning | `@modulq/plugin-schema-versioning` | Versioned payload handlers with migration |
+| Exactly-once | `@modulq/plugin-exactly-once` | Idempotency key deduplication |
+| Backpressure | `@modulq/plugin-backpressure` | Dynamic concurrency throttling |
+| Audit log | `@modulq/plugin-audit-log` | Hash-chained tamper-evident event log |
+| Metrics | `@modulq/plugin-metrics` | Prometheus-compatible counters and histograms |
+| Deadline priority | `@modulq/plugin-deadline-priority` | Urgency-based priority boosting |
+| Job fusion | `@modulq/plugin-job-fusion` | Auto-batching of similar jobs |
+| HTTP workers | `@modulq/plugin-http-workers` | External worker HTTP polling API |
+| Chaos | `@modulq/plugin-chaos` | Fault injection for resilience testing |
 
 ---
 

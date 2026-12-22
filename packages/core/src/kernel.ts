@@ -12,7 +12,7 @@ import type {
   Middleware,
   MiddlewarePhase,
   PaginatedResult,
-  PsyPlugin,
+  ModulqPlugin,
   WorkerOpts,
 } from './types.js'
 import { EventBus } from './event-bus.js'
@@ -20,7 +20,7 @@ import { PluginRegistry } from './plugin-registry.js'
 import { MiddlewarePipeline } from './middleware-pipeline.js'
 import { createJob } from './job.js'
 import { createContext } from './context.js'
-import { PsyQueueError } from './errors.js'
+import { ModulqError } from './errors.js'
 import { WorkerPool } from './worker.js'
 import { presets, type PresetConfig } from './presets.js'
 
@@ -29,7 +29,7 @@ interface RegisteredHandler {
   opts: HandlerOpts
 }
 
-export class PsyQueue {
+export class Modulq {
   private readonly eventBus: EventBus
   private readonly pluginRegistry: PluginRegistry
   private readonly middlewarePipeline: MiddlewarePipeline
@@ -58,19 +58,19 @@ export class PsyQueue {
   }
 
   /**
-   * Create a PsyQueue instance from a named preset configuration.
+   * Create a Modulq instance from a named preset configuration.
    * Returns the instance and the preset config (list of required plugin names).
    * The caller is responsible for installing and `.use()`-ing the actual plugins.
    */
   static from(
     preset: string | PresetConfig,
     overrides?: Partial<PresetConfig>,
-  ): { queue: PsyQueue; config: PresetConfig } {
+  ): { queue: Modulq; config: PresetConfig } {
     let config: PresetConfig
     if (typeof preset === 'string') {
       const base = presets[preset]
       if (!base) {
-        throw new PsyQueueError('UNKNOWN_PRESET', `Unknown preset "${preset}". Available: ${Object.keys(presets).join(', ')}`)
+        throw new ModulqError('UNKNOWN_PRESET', `Unknown preset "${preset}". Available: ${Object.keys(presets).join(', ')}`)
       }
       config = { ...base }
     } else {
@@ -81,7 +81,7 @@ export class PsyQueue {
       config.plugins = [...config.plugins, ...overrides.plugins]
     }
 
-    return { queue: new PsyQueue(), config }
+    return { queue: new Modulq(), config }
   }
 
   constructor() {
@@ -124,10 +124,10 @@ export class PsyQueue {
         const backend = this.getBackend()
         const job = await backend.getJob(jobId)
         if (!job) {
-          throw new PsyQueueError('JOB_NOT_FOUND', `Job "${jobId}" not found`)
+          throw new ModulqError('JOB_NOT_FOUND', `Job "${jobId}" not found`)
         }
         if (job.status !== 'dead') {
-          throw new PsyQueueError('INVALID_STATE', `Job "${jobId}" is not in dead letter (status: ${job.status})`)
+          throw new ModulqError('INVALID_STATE', `Job "${jobId}" is not in dead letter (status: ${job.status})`)
         }
         await backend.nack(jobId, { requeue: true })
         this.eventBus.emit('job:replayed', { jobId, queue: job.queue, name: job.name })
@@ -162,7 +162,7 @@ export class PsyQueue {
   /**
    * Register a plugin. Returns `this` for chaining.
    */
-  use(plugin: PsyPlugin): this {
+  use(plugin: ModulqPlugin): this {
     this.pluginRegistry.register(plugin)
     return this
   }
@@ -189,7 +189,7 @@ export class PsyQueue {
    */
   async start(): Promise<void> {
     if (!this.backend) {
-      throw new PsyQueueError('NO_BACKEND', 'Cannot start without a backend. Register a backend plugin first.')
+      throw new ModulqError('NO_BACKEND', 'Cannot start without a backend. Register a backend plugin first.')
     }
 
     // Register core middleware once
@@ -425,7 +425,7 @@ export class PsyQueue {
    */
   startWorker(queue: string, opts: WorkerOpts = {}): void {
     if (this.workers.has(queue)) {
-      throw new PsyQueueError('WORKER_EXISTS', `Worker already running for queue "${queue}"`)
+      throw new ModulqError('WORKER_EXISTS', `Worker already running for queue "${queue}"`)
     }
 
     const backend = this.getBackend()
@@ -469,7 +469,7 @@ export class PsyQueue {
    */
   private getBackend(): BackendAdapter {
     if (!this.backend) {
-      throw new PsyQueueError('NO_BACKEND', 'No backend registered. Register a backend plugin first.')
+      throw new ModulqError('NO_BACKEND', 'No backend registered. Register a backend plugin first.')
     }
     return this.backend
   }

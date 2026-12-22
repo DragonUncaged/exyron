@@ -1,17 +1,17 @@
-# @psyqueue/plugin-circuit-breaker
+# @modulq/plugin-circuit-breaker
 
-> Circuit breaker pattern for PsyQueue. Protect downstream services from cascading failures.
+> Circuit breaker pattern for Modulq. Protect downstream services from cascading failures.
 
 ## Installation
 
 ```bash
-npm install @psyqueue/plugin-circuit-breaker
+npm install @modulq/plugin-circuit-breaker
 ```
 
 ## Usage
 
 ```typescript
-import { circuitBreaker } from '@psyqueue/plugin-circuit-breaker'
+import { circuitBreaker } from '@modulq/plugin-circuit-breaker'
 
 q.use(circuitBreaker({
   breakers: {

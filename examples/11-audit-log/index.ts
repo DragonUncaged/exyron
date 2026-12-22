@@ -12,14 +12,14 @@
  * Run: npx tsx examples/11-audit-log/index.ts
  */
 
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { auditLog } from '@psyqueue/plugin-audit-log'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { auditLog } from '@modulq/plugin-audit-log'
 
 async function main() {
   console.log('=== Audit Log with Hash-Chain Verification ===\n')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
 
   // Create the audit log plugin.

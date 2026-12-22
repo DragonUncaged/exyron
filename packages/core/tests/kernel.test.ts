@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { PsyQueue } from '../src/kernel.js'
-import type { BackendAdapter, Job, JobFilter, NackOpts, PsyPlugin, Kernel, JobContext } from '../src/types.js'
+import { Modulq } from '../src/kernel.js'
+import type { BackendAdapter, Job, JobFilter, NackOpts, ModulqPlugin, Kernel, JobContext } from '../src/types.js'
 
 function makeMockBackend(): BackendAdapter {
   const jobs = new Map<string, Job>()
@@ -62,7 +62,7 @@ function makeMockBackend(): BackendAdapter {
   }
 }
 
-function makeBackendPlugin(backend: BackendAdapter): PsyPlugin {
+function makeBackendPlugin(backend: BackendAdapter): ModulqPlugin {
   return {
     name: 'mock-backend',
     version: '1.0.0',
@@ -73,19 +73,19 @@ function makeBackendPlugin(backend: BackendAdapter): PsyPlugin {
   }
 }
 
-describe('PsyQueue', () => {
-  let queue: PsyQueue
+describe('Modulq', () => {
+  let queue: Modulq
   let backend: BackendAdapter
 
   beforeEach(() => {
-    queue = new PsyQueue()
+    queue = new Modulq()
     backend = makeMockBackend()
   })
 
   describe('use()', () => {
     it('registers plugins and is chainable', () => {
       const plugin1 = makeBackendPlugin(backend)
-      const plugin2: PsyPlugin = {
+      const plugin2: ModulqPlugin = {
         name: 'logger', version: '1.0.0',
         init: vi.fn(),
       }
@@ -578,7 +578,7 @@ describe('PsyQueue', () => {
   describe('expose()', () => {
     it('makes APIs accessible via getExposed()', () => {
       const api = { doSomething: () => 'done' }
-      const plugin: PsyPlugin = {
+      const plugin: ModulqPlugin = {
         name: 'test-plugin',
         version: '1.0.0',
         init(kernel) {
@@ -631,7 +631,7 @@ describe('PsyQueue', () => {
   describe('plugin integration', () => {
     it('plugin can register middleware via kernel.pipeline()', async () => {
       const mw = vi.fn(async (_ctx: JobContext, next: () => Promise<void>) => next())
-      const plugin: PsyPlugin = {
+      const plugin: ModulqPlugin = {
         name: 'middleware-plugin',
         version: '1.0.0',
         init(kernel) {
@@ -652,7 +652,7 @@ describe('PsyQueue', () => {
 
     it('plugin can access backend via kernel.getBackend()', async () => {
       let gotBackend: BackendAdapter | null = null
-      const plugin: PsyPlugin = {
+      const plugin: ModulqPlugin = {
         name: 'backend-consumer',
         version: '1.0.0',
         depends: ['backend'],

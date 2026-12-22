@@ -1,17 +1,17 @@
-# @psyqueue/plugin-http-workers
+# @modulq/plugin-http-workers
 
-> HTTP worker transport for PsyQueue. Distribute job processing to remote workers over HTTP.
+> HTTP worker transport for Modulq. Distribute job processing to remote workers over HTTP.
 
 ## Installation
 
 ```bash
-npm install @psyqueue/plugin-http-workers
+npm install @modulq/plugin-http-workers
 ```
 
 ## Usage
 
 ```typescript
-import { httpWorkers } from '@psyqueue/plugin-http-workers'
+import { httpWorkers } from '@modulq/plugin-http-workers'
 
 q.use(httpWorkers({
   port: 8080,

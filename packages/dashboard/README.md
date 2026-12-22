@@ -1,17 +1,17 @@
-# @psyqueue/dashboard
+# @modulq/dashboard
 
-> Web-based monitoring dashboard for PsyQueue. View queues, jobs, and system health.
+> Web-based monitoring dashboard for Modulq. View queues, jobs, and system health.
 
 ## Installation
 
 ```bash
-npm install @psyqueue/dashboard
+npm install @modulq/dashboard
 ```
 
 ## Usage
 
 ```typescript
-import { dashboard } from '@psyqueue/dashboard'
+import { dashboard } from '@modulq/dashboard'
 
 q.use(dashboard({
   port: 3001,

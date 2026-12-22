@@ -1,22 +1,22 @@
-# @psyqueue/backend-postgres
+# @modulq/backend-postgres
 
-> Postgres backend for PsyQueue. ACID-compliant relational storage using pg.
+> Postgres backend for Modulq. ACID-compliant relational storage using pg.
 
 ## Installation
 
 ```bash
-npm install psyqueue @psyqueue/backend-postgres
+npm install @modulq/core @modulq/backend-postgres
 ```
 
 ## Usage
 
 ```typescript
-import { PsyQueue } from '@psyqueue/core'
-import { postgres } from '@psyqueue/backend-postgres'
+import { Modulq } from '@modulq/core'
+import { postgres } from '@modulq/backend-postgres'
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(postgres({
-  connectionString: 'postgresql://user:pass@localhost:5432/psyqueue',
+  connectionString: 'postgresql://user:pass@localhost:5432/modulq',
 }))
 
 await q.start()

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
-  PsyQueueError,
+  ModulqError,
   PluginError,
   DependencyError,
   CircularDependencyError,
@@ -9,41 +9,41 @@ import {
   SchemaError,
 } from '../src/errors.js'
 
-describe('PsyQueueError', () => {
+describe('ModulqError', () => {
   it('is an instance of Error', () => {
-    const err = new PsyQueueError('SOME_CODE', 'something went wrong')
+    const err = new ModulqError('SOME_CODE', 'something went wrong')
     expect(err).toBeInstanceOf(Error)
-    expect(err).toBeInstanceOf(PsyQueueError)
+    expect(err).toBeInstanceOf(ModulqError)
   })
 
   it('has the correct code and message', () => {
-    const err = new PsyQueueError('MY_CODE', 'my message')
+    const err = new ModulqError('MY_CODE', 'my message')
     expect(err.code).toBe('MY_CODE')
     expect(err.message).toBe('[MY_CODE] my message')
   })
 
   it('stores context when provided', () => {
     const ctx = { jobId: 'abc', attempt: 2 }
-    const err = new PsyQueueError('CTX_CODE', 'with context', ctx)
+    const err = new ModulqError('CTX_CODE', 'with context', ctx)
     expect(err.context).toEqual(ctx)
   })
 
   it('context is undefined when not provided', () => {
-    const err = new PsyQueueError('NO_CTX', 'no context')
+    const err = new ModulqError('NO_CTX', 'no context')
     expect(err.context).toBeUndefined()
   })
 
-  it('has name set to PsyQueueError', () => {
-    const err = new PsyQueueError('X', 'y')
-    expect(err.name).toBe('PsyQueueError')
+  it('has name set to ModulqError', () => {
+    const err = new ModulqError('X', 'y')
+    expect(err.name).toBe('ModulqError')
   })
 })
 
 describe('PluginError', () => {
-  it('is an instance of PsyQueueError and Error', () => {
+  it('is an instance of ModulqError and Error', () => {
     const err = new PluginError('my-plugin', 'failed to start')
     expect(err).toBeInstanceOf(Error)
-    expect(err).toBeInstanceOf(PsyQueueError)
+    expect(err).toBeInstanceOf(ModulqError)
     expect(err).toBeInstanceOf(PluginError)
   })
 
@@ -71,9 +71,9 @@ describe('PluginError', () => {
 })
 
 describe('DependencyError', () => {
-  it('is an instance of PsyQueueError', () => {
+  it('is an instance of ModulqError', () => {
     const err = new DependencyError('scheduler', 'backend')
-    expect(err).toBeInstanceOf(PsyQueueError)
+    expect(err).toBeInstanceOf(ModulqError)
   })
 
   it('has code MISSING_DEPENDENCY', () => {
@@ -89,9 +89,9 @@ describe('DependencyError', () => {
 
   it('message includes install suggestion with all backend options', () => {
     const err = new DependencyError('scheduler', 'backend')
-    expect(err.message).toContain('@psyqueue/backend-sqlite')
-    expect(err.message).toContain('@psyqueue/backend-redis')
-    expect(err.message).toContain('@psyqueue/backend-postgres')
+    expect(err.message).toContain('@modulq/backend-sqlite')
+    expect(err.message).toContain('@modulq/backend-redis')
+    expect(err.message).toContain('@modulq/backend-postgres')
   })
 
   it('stores pluginName and missingDep in context', () => {
@@ -101,9 +101,9 @@ describe('DependencyError', () => {
 })
 
 describe('CircularDependencyError', () => {
-  it('is an instance of PsyQueueError', () => {
+  it('is an instance of ModulqError', () => {
     const err = new CircularDependencyError(['a', 'b', 'a'])
-    expect(err).toBeInstanceOf(PsyQueueError)
+    expect(err).toBeInstanceOf(ModulqError)
   })
 
   it('has code CIRCULAR_DEPENDENCY', () => {
@@ -125,9 +125,9 @@ describe('CircularDependencyError', () => {
 })
 
 describe('RateLimitError', () => {
-  it('is an instance of PsyQueueError', () => {
+  it('is an instance of ModulqError', () => {
     const err = new RateLimitError('tenant-123', 5000)
-    expect(err).toBeInstanceOf(PsyQueueError)
+    expect(err).toBeInstanceOf(ModulqError)
   })
 
   it('has code RATE_LIMIT_EXCEEDED', () => {
@@ -152,9 +152,9 @@ describe('RateLimitError', () => {
 })
 
 describe('DuplicateJobError', () => {
-  it('is an instance of PsyQueueError', () => {
+  it('is an instance of ModulqError', () => {
     const err = new DuplicateJobError('idem-key-1', 'job-001')
-    expect(err).toBeInstanceOf(PsyQueueError)
+    expect(err).toBeInstanceOf(ModulqError)
   })
 
   it('has code DUPLICATE_JOB', () => {
@@ -179,9 +179,9 @@ describe('DuplicateJobError', () => {
 })
 
 describe('SchemaError', () => {
-  it('is an instance of PsyQueueError', () => {
+  it('is an instance of ModulqError', () => {
     const err = new SchemaError('send-email', 1, 2, ['missing field: to'])
-    expect(err).toBeInstanceOf(PsyQueueError)
+    expect(err).toBeInstanceOf(ModulqError)
   })
 
   it('has code SCHEMA_MISMATCH', () => {

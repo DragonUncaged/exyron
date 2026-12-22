@@ -6,12 +6,12 @@
  *   - Fair scheduling across tenants
  *   - Tier configuration (free vs pro vs enterprise)
  */
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { tenancy } from '@psyqueue/plugin-tenancy'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { tenancy } from '@modulq/plugin-tenancy'
 
 async function main() {
-  const q = new PsyQueue()
+  const q = new Modulq()
 
   // 1. Register SQLite backend
   q.use(sqlite({ path: ':memory:' }))

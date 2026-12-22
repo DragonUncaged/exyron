@@ -1,30 +1,30 @@
 # API Reference
 
-Complete API documentation for the `psyqueue` core package.
+Complete API documentation for the `@modulq/core` package.
 
-## PsyQueue Class
+## Modulq Class
 
 The main entry point. Creates a micro-kernel instance that coordinates plugins, middleware, and the backend.
 
 ### Constructor
 
 ```typescript
-const q = new PsyQueue()
+const q = new Modulq()
 ```
 
 No arguments. Configure by registering plugins with `q.use()`.
 
 ### Static Methods
 
-#### `PsyQueue.from(preset, overrides?)`
+#### `Modulq.from(preset, overrides?)`
 
-Create a PsyQueue instance from a named preset configuration.
+Create a Modulq instance from a named preset configuration.
 
 ```typescript
 static from(
   preset: string | PresetConfig,
   overrides?: Partial<PresetConfig>,
-): { queue: PsyQueue; config: PresetConfig }
+): { queue: Modulq; config: PresetConfig }
 ```
 
 **Parameters:**
@@ -34,10 +34,10 @@ static from(
 | `preset` | `string \| PresetConfig` | Preset name (`'lite'`, `'saas'`, `'enterprise'`) or a custom config object |
 | `overrides` | `Partial<PresetConfig>` | Additional plugins to merge into the preset |
 
-**Returns:** `{ queue: PsyQueue; config: PresetConfig }` -- The queue instance and the resolved config listing required plugin names. You still need to install and `.use()` the actual plugins.
+**Returns:** `{ queue: Modulq; config: PresetConfig }` -- The queue instance and the resolved config listing required plugin names. You still need to install and `.use()` the actual plugins.
 
 ```typescript
-const { queue, config } = PsyQueue.from('lite')
+const { queue, config } = Modulq.from('lite')
 // config.plugins = ['backend-sqlite', 'scheduler', 'crash-recovery']
 ```
 
@@ -423,10 +423,10 @@ interface JobContext {
 }
 ```
 
-### PsyPlugin
+### ModulqPlugin
 
 ```typescript
-interface PsyPlugin {
+interface ModulqPlugin {
   name: string
   version: string
   provides?: string | string[]
@@ -514,13 +514,13 @@ interface EventBusInterface {
   emit(event: string, data: unknown, source?: string): void
 }
 
-type EventHandler<T = unknown> = (event: PsyEvent<T>) => void | Promise<void>
+type EventHandler<T = unknown> = (event: ModulqEvent<T>) => void | Promise<void>
 ```
 
-### PsyEvent
+### ModulqEvent
 
 ```typescript
-interface PsyEvent<T = unknown> {
+interface ModulqEvent<T = unknown> {
   type: string        // Event name (e.g., 'job:completed')
   timestamp: Date
   source: string      // 'kernel', plugin name, etc.
@@ -608,11 +608,11 @@ interface Logger {
 
 ## Error Classes
 
-All errors extend `PsyQueueError` which has a `code` property.
+All errors extend `ModulqError` which has a `code` property.
 
 | Error | Code | When |
 |-------|------|------|
-| `PsyQueueError` | varies | Base error class |
+| `ModulqError` | varies | Base error class |
 | `PluginError` | `PLUGIN_ERROR` | Plugin-specific error |
 | `DependencyError` | `MISSING_DEPENDENCY` | Plugin requires a missing dependency |
 | `CircularDependencyError` | `CIRCULAR_DEPENDENCY` | Plugin dependency cycle detected |
@@ -621,7 +621,7 @@ All errors extend `PsyQueueError` which has a `code` property.
 | `SchemaError` | `SCHEMA_MISMATCH` | Payload does not match expected schema |
 
 ```typescript
-import { PsyQueueError, RateLimitError } from '@psyqueue/core'
+import { ModulqError, RateLimitError } from '@modulq/core'
 
 try {
   await q.enqueue('job', payload)
@@ -665,7 +665,7 @@ The middleware pipeline class. Instantiated internally by the kernel.
 The presets configuration object:
 
 ```typescript
-import { presets } from '@psyqueue/core'
+import { presets } from '@modulq/core'
 
 console.log(presets.lite.plugins)
 // ['backend-sqlite', 'scheduler', 'crash-recovery']

@@ -1,12 +1,12 @@
 // WORKER 2 — Separate process
-import { PsyQueue } from '../../packages/core/src/index.js'
+import { Modulq } from '../../packages/core/src/index.js'
 import { redis } from '../../packages/backend-redis/src/index.js'
 import { writeFileSync } from 'fs'
 import { join } from 'path'
 import { createHash } from 'crypto'
 
 const OUT = join(import.meta.dirname || '.', '..', 'dist-output')
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(redis({ url: 'redis://127.0.0.1:6381' }))
 
 let count = 0

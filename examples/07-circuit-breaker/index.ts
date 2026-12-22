@@ -11,9 +11,9 @@
  * Run: npx tsx examples/07-circuit-breaker/index.ts
  */
 
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { circuitBreaker } from '@psyqueue/plugin-circuit-breaker'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { circuitBreaker } from '@modulq/plugin-circuit-breaker'
 
 // Simulated external payment API — fails on the first N calls.
 let apiCallCount = 0
@@ -29,7 +29,7 @@ async function callPaymentApi(amount: number): Promise<{ txId: string }> {
 async function main() {
   console.log('=== Circuit Breaker ===\n')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
 
   // Configure a circuit breaker named "payment-api".

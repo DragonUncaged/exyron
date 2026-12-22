@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { PsyQueue } from '@psyqueue/core'
+import { Modulq } from '@modulq/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 import { exactlyOnce, parseWindow } from '../src/index.js'
 
 describe('Exactly Once', () => {
-  let q: PsyQueue
+  let q: Modulq
 
   beforeEach(async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(exactlyOnce({ window: '1h' }))
     q.handle('test', async () => ({ done: true }))
@@ -33,7 +33,7 @@ describe('Exactly Once', () => {
   it('allows re-enqueue after window expires', async () => {
     // Use very short window
     await q.stop()
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(exactlyOnce({ window: '1ms' })) // 1ms window
     q.handle('test', async () => ({ done: true }))
@@ -47,7 +47,7 @@ describe('Exactly Once', () => {
 
   it('throws DuplicateJobError when onDuplicate is reject', async () => {
     await q.stop()
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(exactlyOnce({ window: '1h', onDuplicate: 'reject' }))
     q.handle('test', async () => ({ done: true }))
@@ -66,7 +66,7 @@ describe('Exactly Once', () => {
 
   it('cleanup removes expired keys', async () => {
     await q.stop()
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     const plugin = exactlyOnce({ window: '1ms' })
     q.use(plugin)

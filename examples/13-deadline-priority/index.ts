@@ -12,14 +12,14 @@
  * Run: npx tsx examples/13-deadline-priority/index.ts
  */
 
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { deadlinePriority } from '@psyqueue/plugin-deadline-priority'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { deadlinePriority } from '@modulq/plugin-deadline-priority'
 
 async function main() {
   console.log('=== Deadline-Aware Priority Boosting ===\n')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
 
   // Use the 'exponential' urgency curve:

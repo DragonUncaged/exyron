@@ -1,17 +1,17 @@
-# @psyqueue/plugin-chaos
+# @modulq/plugin-chaos
 
-> Chaos testing for PsyQueue. Inject controlled failures to validate resilience.
+> Chaos testing for Modulq. Inject controlled failures to validate resilience.
 
 ## Installation
 
 ```bash
-npm install @psyqueue/plugin-chaos
+npm install @modulq/plugin-chaos
 ```
 
 ## Usage
 
 ```typescript
-import { chaosMode } from '@psyqueue/plugin-chaos'
+import { chaosMode } from '@modulq/plugin-chaos'
 
 q.use(chaosMode({
   enabled: process.env.NODE_ENV !== 'production',

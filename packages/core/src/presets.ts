@@ -1,8 +1,8 @@
 /**
- * PsyQueue preset configurations.
+ * Modulq preset configurations.
  *
  * These are descriptive configs that list which plugins each preset requires.
- * Users reference them when setting up their PsyQueue instance and install
+ * Users reference them when setting up their Modulq instance and install
  * the corresponding plugin packages themselves.
  */
 

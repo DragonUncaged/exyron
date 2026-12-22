@@ -1,14 +1,14 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { auditLog } from '../src/index.js'
 import { verifyChain } from '../src/hash-chain.js'
-import { PsyQueue } from '@psyqueue/core'
+import { Modulq } from '@modulq/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 
 function makeQueue(pluginOpts: Parameters<typeof auditLog>[0]): {
-  q: PsyQueue
+  q: Modulq
   plugin: ReturnType<typeof auditLog>
 } {
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
   const plugin = auditLog(pluginOpts)
   q.use(plugin)
@@ -16,7 +16,7 @@ function makeQueue(pluginOpts: Parameters<typeof auditLog>[0]): {
 }
 
 describe('auditLog plugin', () => {
-  let q: PsyQueue
+  let q: Modulq
   let plugin: ReturnType<typeof auditLog>
 
   afterEach(async () => {

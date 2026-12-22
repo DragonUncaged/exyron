@@ -1,16 +1,16 @@
-export class PsyQueueError extends Error {
+export class ModulqError extends Error {
   public readonly code: string
   public readonly context?: Record<string, unknown>
 
   constructor(code: string, message: string, context?: Record<string, unknown>) {
     super(`[${code}] ${message}`)
-    this.name = 'PsyQueueError'
+    this.name = 'ModulqError'
     this.code = code
     this.context = context
   }
 }
 
-export class PluginError extends PsyQueueError {
+export class PluginError extends ModulqError {
   public readonly pluginName: string
 
   constructor(pluginName: string, message: string, context?: Record<string, unknown>) {
@@ -19,17 +19,17 @@ export class PluginError extends PsyQueueError {
   }
 }
 
-export class DependencyError extends PsyQueueError {
+export class DependencyError extends ModulqError {
   constructor(pluginName: string, missingDep: string) {
     super(
       'MISSING_DEPENDENCY',
-      `Plugin "${pluginName}" requires "${missingDep}" but none is registered. Install a backend: @psyqueue/backend-sqlite, @psyqueue/backend-redis, or @psyqueue/backend-postgres`,
+      `Plugin "${pluginName}" requires "${missingDep}" but none is registered. Install a backend: @modulq/backend-sqlite, @modulq/backend-redis, or @modulq/backend-postgres`,
       { pluginName, missingDep }
     )
   }
 }
 
-export class CircularDependencyError extends PsyQueueError {
+export class CircularDependencyError extends ModulqError {
   constructor(chain: string[]) {
     super(
       'CIRCULAR_DEPENDENCY',
@@ -39,7 +39,7 @@ export class CircularDependencyError extends PsyQueueError {
   }
 }
 
-export class RateLimitError extends PsyQueueError {
+export class RateLimitError extends ModulqError {
   public readonly retryAfter: number
 
   constructor(tenantId: string, retryAfter: number) {
@@ -48,7 +48,7 @@ export class RateLimitError extends PsyQueueError {
   }
 }
 
-export class DuplicateJobError extends PsyQueueError {
+export class DuplicateJobError extends ModulqError {
   public readonly existingJobId: string
 
   constructor(idempotencyKey: string, existingJobId: string) {
@@ -60,7 +60,7 @@ export class DuplicateJobError extends PsyQueueError {
   }
 }
 
-export class SchemaError extends PsyQueueError {
+export class SchemaError extends ModulqError {
   public readonly jobName: string
   public readonly foundVersion: number
   public readonly expectedVersion: number

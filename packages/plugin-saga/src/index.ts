@@ -1,11 +1,11 @@
-import type { PsyPlugin, Kernel, PsyEvent } from '@psyqueue/core'
-import type { WorkflowEngine } from '@psyqueue/plugin-workflows'
+import type { ModulqPlugin, Kernel, ModulqEvent } from '@modulq/core'
+import type { WorkflowEngine } from '@modulq/plugin-workflows'
 import { Compensator } from './compensator.js'
 
 export { Compensator } from './compensator.js'
 
 /**
- * Saga Compensation Plugin for PsyQueue.
+ * Saga Compensation Plugin for Modulq.
  *
  * When a workflow fails (after all retries are exhausted on the failing step),
  * this plugin automatically runs compensation handlers on all completed steps
@@ -16,7 +16,7 @@ export { Compensator } from './compensator.js'
  *   - workflow:compensated   — all compensations succeeded
  *   - workflow:compensation-failed — a compensation handler threw
  */
-export function saga(): PsyPlugin {
+export function saga(): ModulqPlugin {
   const compensator = new Compensator()
 
   return {
@@ -25,7 +25,7 @@ export function saga(): PsyPlugin {
     depends: ['workflows'],
 
     init(kernel: Kernel): void {
-      kernel.events.on('workflow:failed', async (event: PsyEvent) => {
+      kernel.events.on('workflow:failed', async (event: ModulqEvent) => {
         const data = event.data as {
           workflowId: string
           definitionName: string

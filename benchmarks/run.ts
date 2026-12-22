@@ -36,7 +36,7 @@ function boxSection(title: string, content: string): string {
 async function main() {
   console.log('')
   console.log(boxTop())
-  console.log(boxLine('              PsyQueue Benchmarks'))
+  console.log(boxLine('              Modulq Benchmarks'))
   console.log(boxLine(''))
   console.log(boxLine(` Node ${process.version} | ${process.platform} ${process.arch}`))
   console.log(boxLine(` Date: ${new Date().toISOString().split('T')[0]}`))
@@ -79,7 +79,7 @@ async function main() {
   // --- Output report ---
   console.log('')
   console.log(boxTop())
-  console.log(boxLine('              PsyQueue Benchmarks'))
+  console.log(boxLine('              Modulq Benchmarks'))
   console.log(boxLine(''))
   console.log(boxLine(` Node ${process.version} | ${process.platform} ${process.arch}`))
   console.log(boxLine(` Date: ${new Date().toISOString().split('T')[0]}`))

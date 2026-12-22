@@ -1,17 +1,17 @@
-# @psyqueue/plugin-schema-versioning
+# @modulq/plugin-schema-versioning
 
-> Payload migration and Zod validation for PsyQueue. Evolve job schemas without breaking existing jobs.
+> Payload migration and Zod validation for Modulq. Evolve job schemas without breaking existing jobs.
 
 ## Installation
 
 ```bash
-npm install @psyqueue/plugin-schema-versioning
+npm install @modulq/plugin-schema-versioning
 ```
 
 ## Usage
 
 ```typescript
-import { schemaVersioning } from '@psyqueue/plugin-schema-versioning'
+import { schemaVersioning } from '@modulq/plugin-schema-versioning'
 import { z } from 'zod'
 
 q.use(schemaVersioning())

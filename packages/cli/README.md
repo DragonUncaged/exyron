@@ -1,11 +1,11 @@
-# @psyqueue/cli
+# @modulq/cli
 
-> Command-line tools for PsyQueue. Migrate backends, replay dead letters, and verify audit logs.
+> Command-line tools for Modulq. Migrate backends, replay dead letters, and verify audit logs.
 
 ## Installation
 
 ```bash
-npm install -g @psyqueue/cli
+npm install -g @modulq/cli
 ```
 
 ## Commands
@@ -15,7 +15,7 @@ npm install -g @psyqueue/cli
 Migrate jobs between backends.
 
 ```bash
-psyqueue migrate --from sqlite:./jobs.db --to redis://localhost:6379 --dry-run
+modulq migrate --from sqlite:./jobs.db --to redis://localhost:6379 --dry-run
 ```
 
 | Flag | Description |
@@ -29,7 +29,7 @@ psyqueue migrate --from sqlite:./jobs.db --to redis://localhost:6379 --dry-run
 Replay dead-lettered jobs.
 
 ```bash
-psyqueue replay --queue email.send --limit 100
+modulq replay --queue email.send --limit 100
 ```
 
 | Flag | Description |
@@ -42,7 +42,7 @@ psyqueue replay --queue email.send --limit 100
 Verify audit log hash chain integrity.
 
 ```bash
-psyqueue audit verify --store ./audit.log
+modulq audit verify --store ./audit.log
 ```
 
 | Flag | Description |

@@ -5,8 +5,8 @@
  * Tags every job result with this worker's PID to prove distribution.
  */
 
-import { PsyQueue } from '@psyqueue/core' // use relative '../../packages/core/src/index.js' for monorepo dev
-import { redis } from '@psyqueue/backend-redis'
+import { Modulq } from '@modulq/core' // use relative '../../packages/core/src/index.js' for monorepo dev
+import { redis } from '@modulq/backend-redis'
 import { createHash } from 'crypto'
 import { writeFileSync, mkdirSync, existsSync } from 'fs'
 import { join } from 'path'
@@ -15,7 +15,7 @@ const WORKER_ID = process.env.WORKER_ID || process.argv[2] || '?'
 const workDir = join(import.meta.dirname || '.', 'work-output')
 if (!existsSync(workDir)) mkdirSync(workDir, { recursive: true })
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(redis({ url: 'redis://127.0.0.1:6381' }))
 
 let jobCount = 0

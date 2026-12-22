@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { presets, PsyQueue } from '../src/index.js'
+import { presets, Modulq } from '../src/index.js'
 
 describe('Presets', () => {
   it('defines lite preset with correct plugins', () => {
@@ -27,25 +27,25 @@ describe('Presets', () => {
     expect(presets['enterprise']!.plugins).toContain('schema-versioning')
   })
 
-  it('PsyQueue.from() creates instance from preset name', () => {
-    const { queue, config } = PsyQueue.from('lite')
-    expect(queue).toBeInstanceOf(PsyQueue)
+  it('Modulq.from() creates instance from preset name', () => {
+    const { queue, config } = Modulq.from('lite')
+    expect(queue).toBeInstanceOf(Modulq)
     expect(config.plugins).toContain('backend-sqlite')
   })
 
-  it('PsyQueue.from() merges overrides', () => {
-    const { config } = PsyQueue.from('lite', { plugins: ['custom-plugin'] })
+  it('Modulq.from() merges overrides', () => {
+    const { config } = Modulq.from('lite', { plugins: ['custom-plugin'] })
     expect(config.plugins).toContain('backend-sqlite')
     expect(config.plugins).toContain('custom-plugin')
   })
 
-  it('PsyQueue.from() throws for unknown preset', () => {
-    expect(() => PsyQueue.from('nonexistent')).toThrow('Unknown preset')
+  it('Modulq.from() throws for unknown preset', () => {
+    expect(() => Modulq.from('nonexistent')).toThrow('Unknown preset')
   })
 
-  it('PsyQueue.from() accepts a PresetConfig object', () => {
-    const { queue, config } = PsyQueue.from({ plugins: ['backend-sqlite', 'scheduler'] })
-    expect(queue).toBeInstanceOf(PsyQueue)
+  it('Modulq.from() accepts a PresetConfig object', () => {
+    const { queue, config } = Modulq.from({ plugins: ['backend-sqlite', 'scheduler'] })
+    expect(queue).toBeInstanceOf(Modulq)
     expect(config.plugins).toEqual(['backend-sqlite', 'scheduler'])
   })
 })

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { appendFileSync, mkdirSync, existsSync } from 'node:fs'
 import { dirname } from 'node:path'
-import type { PsyPlugin, Kernel, LifecycleEvent } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel, LifecycleEvent } from '@modulq/core'
 import type { AuditEntry, AuditFilter } from './types.js'
 import { computeHash, verifyChain } from './hash-chain.js'
 
@@ -22,11 +22,11 @@ export interface AuditAPI {
   verify(from?: number, to?: number): boolean
 }
 
-export type AuditLogPlugin = PsyPlugin & {
+export type AuditLogPlugin = ModulqPlugin & {
   audit: AuditAPI
 }
 
-// Middleware pipeline lifecycle events that PsyQueue actually runs
+// Middleware pipeline lifecycle events that Modulq actually runs
 const PIPELINE_EVENTS: LifecycleEvent[] = ['enqueue', 'process']
 
 // Bus events we can listen to for additional audit trail

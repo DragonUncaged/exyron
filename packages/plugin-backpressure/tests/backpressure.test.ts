@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { SignalMonitor } from '../src/signals.js'
 import { resolveActions } from '../src/actions.js'
 import { backpressure } from '../src/index.js'
-import { PsyQueue } from '@psyqueue/core'
+import { Modulq } from '@modulq/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 
 // ============================================================================
@@ -105,14 +105,14 @@ describe('resolveActions', () => {
 })
 
 // ============================================================================
-// Integration tests: backpressure plugin with PsyQueue
+// Integration tests: backpressure plugin with Modulq
 // ============================================================================
 
 describe('Backpressure Plugin Integration', () => {
-  let q: PsyQueue
+  let q: Modulq
 
   beforeEach(() => {
-    q = new PsyQueue()
+    q = new Modulq()
   })
 
   afterEach(async () => {

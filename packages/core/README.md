@@ -1,20 +1,20 @@
-# psyqueue
+# modulq
 
 > Micro-kernel distributed job queue platform where everything is a plugin.
 
 ## Installation
 
 ```bash
-npm install psyqueue
+npm install @modulq/core
 ```
 
 ## Quick Start
 
 ```typescript
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(sqlite({ path: ':memory:' }))
 
 q.handle('email.send', async (ctx) => {
@@ -39,8 +39,8 @@ await q.stop()
 
 | Method | Description |
 |--------|-------------|
-| `new PsyQueue()` | Create a new queue instance |
-| `PsyQueue.from(preset)` | Create from a preset (`'lite'`, `'saas'`, `'enterprise'`) |
+| `new Modulq()` | Create a new queue instance |
+| `Modulq.from(preset)` | Create from a preset (`'lite'`, `'saas'`, `'enterprise'`) |
 | `q.use(plugin)` | Register a plugin (chainable) |
 | `q.handle(name, handler)` | Register a job handler |
 | `q.enqueue(name, payload, opts?)` | Enqueue a job |
@@ -56,7 +56,7 @@ await q.stop()
 
 ## Exports
 
-- `PsyQueue` -- Main class
+- `Modulq` -- Main class
 - `EventBus` -- Event bus implementation
 - `PluginRegistry` -- Plugin registry
 - `MiddlewarePipeline` -- Middleware pipeline

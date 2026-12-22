@@ -13,7 +13,7 @@ import type {
   AtomicOp,
   JobError,
   BackoffStrategy,
-} from '@psyqueue/core'
+} from '@modulq/core'
 
 export interface RedisAdapterOpts {
   host?: string
@@ -243,7 +243,7 @@ return cjson.encode(redis.call('HGETALL', hash_key))
 `
 
 // Single-call ack script: reads queue from hash, verifies token, moves to completed
-// KEYS[1] = hash key, KEYS[2] = key prefix (e.g. 'psyqueue:')
+// KEYS[1] = hash key, KEYS[2] = key prefix (e.g. 'modulq:')
 // ARGV[1] = token, ARGV[2] = completed_at, ARGV[3] = jobId, ARGV[4] = result json (optional)
 export const ACK_SCRIPT = `
 local hash_key = KEYS[1]
@@ -282,7 +282,7 @@ return 1
 
 // Ack + Fetch-next Lua: ack current job AND dequeue next in one call (3→2 calls/job)
 // KEYS[1] = job hash key (current job being acked)
-// KEYS[2] = key prefix (e.g. 'psyqueue:')
+// KEYS[2] = key prefix (e.g. 'modulq:')
 // KEYS[3] = ready list key (for fetching next)
 // KEYS[4] = active set key
 // KEYS[5] = job hash prefix
@@ -468,7 +468,7 @@ return 1
 // KEYS[1] = scheduled sorted set key
 // KEYS[2] = ready list key (for priority=0 jobs)
 // KEYS[3] = hash prefix
-// KEYS[4] = priority sorted set prefix (e.g. 'psyqueue:')
+// KEYS[4] = priority sorted set prefix (e.g. 'modulq:')
 // ARGV[1] = current timestamp (ms)
 // ARGV[2] = limit
 // Returns: array of job ids moved
@@ -602,7 +602,7 @@ export class RedisBackendAdapter implements BackendAdapter {
 
   constructor(opts: RedisAdapterOpts = {}) {
     this.opts = opts
-    this.prefix = opts.keyPrefix ?? 'psyqueue'
+    this.prefix = opts.keyPrefix ?? 'modulq'
   }
 
   private keyPrefix(): string {

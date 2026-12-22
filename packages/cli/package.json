@@ -1,11 +1,11 @@
 {
-  "name": "@psyqueue/cli",
+  "name": "@modulq/cli",
   "version": "0.1.0",
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "bin": {
-    "psyqueue": "dist/index.js"
+    "modulq": "dist/index.js"
   },
   "exports": {
     ".": {
@@ -25,6 +25,6 @@
     "vitest": "^3.0.0"
   },
   "peerDependencies": {
-    "@psyqueue/core": "workspace:*"
+    "@modulq/core": "workspace:*"
   }
 }

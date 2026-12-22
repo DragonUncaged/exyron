@@ -1,4 +1,4 @@
-import { PsyQueue, QueueEvents } from '../packages/core/src/index.js'
+import { Modulq, QueueEvents } from '../packages/core/src/index.js'
 import { redis } from '../packages/backend-redis/src/index.js'
 import RedisModule from 'ioredis'
 const Redis = (RedisModule as any).default ?? RedisModule
@@ -16,14 +16,14 @@ async function flush() { const c = new Redis({ host: '127.0.0.1', port: 6381 });
 
 process.stdout.write('\n=== Cross-Process Events Test (Real Redis) ===\n\n')
 
-// TEST 1: QueueEvents receives completed from separate PsyQueue instance
+// TEST 1: QueueEvents receives completed from separate Modulq instance
 await flush()
-const enqueuer = new PsyQueue()
+const enqueuer = new Modulq()
 enqueuer.use(redis({ url: REDIS }))
 enqueuer.handle('evt', async () => ({}))
 await enqueuer.start()
 
-const worker = new PsyQueue()
+const worker = new Modulq()
 worker.use(redis({ url: REDIS }))
 worker.handle('evt', async () => ({ answer: 42 }))
 await worker.start()
@@ -47,7 +47,7 @@ await enqueuer.stop()
 
 // TEST 2: Failed event received
 await flush()
-const q2 = new PsyQueue()
+const q2 = new Modulq()
 q2.use(redis({ url: REDIS }))
 q2.handle('fail-evt', async () => { throw new Error('boom') })
 await q2.start()
@@ -68,7 +68,7 @@ await q2.stop()
 
 // TEST 3: waitUntilFinished
 await flush()
-const q3 = new PsyQueue()
+const q3 = new Modulq()
 q3.use(redis({ url: REDIS }))
 q3.handle('wait-test', async () => ({ magic: 99 }))
 await q3.start()
@@ -99,7 +99,7 @@ await events4.stop()
 
 // TEST 5: Multiple events
 await flush()
-const q5 = new PsyQueue()
+const q5 = new Modulq()
 q5.use(redis({ url: REDIS }))
 q5.handle('multi', async () => ({ ok: true }))
 await q5.start()

@@ -1,4 +1,4 @@
-import type { PsyPlugin, Kernel } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel } from '@modulq/core'
 import { HttpWorkerServer } from './server.js'
 
 export { HttpWorkerServer } from './server.js'
@@ -9,7 +9,7 @@ export interface HttpWorkersOpts {
   queues?: string[]
 }
 
-export function httpWorkers(opts: HttpWorkersOpts): PsyPlugin {
+export function httpWorkers(opts: HttpWorkersOpts): ModulqPlugin {
   let server: HttpWorkerServer | null = null
   let kernel: Kernel | null = null
 

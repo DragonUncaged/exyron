@@ -1,21 +1,21 @@
-# @psyqueue/plugin-scheduler
+# @modulq/plugin-scheduler
 
-> Delayed jobs and cron scheduling for PsyQueue.
+> Delayed jobs and cron scheduling for Modulq.
 
 ## Installation
 
 ```bash
-npm install @psyqueue/plugin-scheduler
+npm install @modulq/plugin-scheduler
 ```
 
 ## Usage
 
 ```typescript
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { scheduler } from '@psyqueue/plugin-scheduler'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { scheduler } from '@modulq/plugin-scheduler'
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(sqlite({ path: ':memory:' }))
 q.use(scheduler({ pollInterval: 1000 }))
 

@@ -1,4 +1,4 @@
-import type { BackendAdapter, Job } from '@psyqueue/core'
+import type { BackendAdapter, Job } from '@modulq/core'
 // cron-parser v4 uses CommonJS default export
 import cronParser from 'cron-parser'
 
@@ -9,7 +9,7 @@ export interface CronManagerOpts {
   lockRenewalInterval?: number
 }
 
-const CRON_LEADER_KEY = 'psyqueue:cron-leader'
+const CRON_LEADER_KEY = 'modulq:cron-leader'
 
 /**
  * Manages cron-based recurring jobs.

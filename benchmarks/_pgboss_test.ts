@@ -2,7 +2,7 @@ const m = await import('pg-boss')
 const PgBoss = m.default ?? m
 
 try {
-  const boss = new PgBoss('postgresql://dv_user:dv_pass@localhost:5434/psyqueue_bench')
+  const boss = new PgBoss('postgresql://dv_user:dv_pass@localhost:5434/modulq_bench')
   await boss.start()
   process.stdout.write('pg-boss started OK\n')
 

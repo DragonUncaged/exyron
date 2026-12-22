@@ -1,13 +1,13 @@
 /**
- * REAL DISTRIBUTED WORK — PsyQueue on Real Redis
+ * REAL DISTRIBUTED WORK — Modulq on Real Redis
  *
  * 5 tests that perform ACTUAL work (file I/O, computation, data transforms)
- * using multiple PsyQueue instances competing on real Redis.
+ * using multiple Modulq instances competing on real Redis.
  *
  * Redis: 127.0.0.1:6381
  */
 
-import { PsyQueue, QueueEvents } from '../packages/core/src/index.js'
+import { Modulq, QueueEvents } from '../packages/core/src/index.js'
 import { redis } from '../packages/backend-redis/src/index.js'
 import RedisModule from 'ioredis'
 import * as fs from 'fs'
@@ -56,13 +56,13 @@ async function flushRedis(): Promise<void> {
   await c.quit()
 }
 
-function createPQ(): PsyQueue {
-  const q = new PsyQueue()
+function createPQ(): Modulq {
+  const q = new Modulq()
   q.use(redis({ host: REDIS_HOST, port: REDIS_PORT }))
   return q
 }
 
-function disableBlocking(q: PsyQueue): void {
+function disableBlocking(q: Modulq): void {
   const be = (q as any).backend
   if (be) be.supportsBlocking = false
 }
@@ -82,7 +82,7 @@ function ensureSubDir(name: string): string {
 
 // --- Test 1: FILE WRITING (3 distributed workers) ----------------------------
 //
-// 3 separate PsyQueue instances all connect to the same Redis, each handles
+// 3 separate Modulq instances all connect to the same Redis, each handles
 // 'write-file'. A 4th instance enqueues 30 jobs. Workers compete.
 // Verify: 30 files on disk, work distributed across workers, content correct.
 
@@ -98,7 +98,7 @@ async function test1_fileWriting(): Promise<void> {
   const workerCounts: Record<string, number> = { w1: 0, w2: 0, w3: 0 }
 
   // Create 3 worker instances
-  const workers: PsyQueue[] = []
+  const workers: Modulq[] = []
   for (let i = 0; i < 3; i++) {
     const w = createPQ()
     const workerId = `w${i + 1}`
@@ -164,7 +164,7 @@ async function test1_fileWriting(): Promise<void> {
 
 // --- Test 2: MATH SOLVER — Factorize 50 numbers -----------------------------
 //
-// PsyQueue + worker factorizes 50 numbers, writes results to files.
+// Modulq + worker factorizes 50 numbers, writes results to files.
 // Verify: product of factors equals the original number for each.
 
 async function test2_mathSolver(): Promise<void> {
@@ -329,7 +329,7 @@ async function test4_encryptDecrypt(): Promise<void> {
   const dir = ensureSubDir('test4-crypto')
 
   // Shared key and IV for AES-256-CBC
-  const key = crypto.scryptSync('psyqueue-test-password', 'salt', 32)
+  const key = crypto.scryptSync('modulq-test-password', 'salt', 32)
 
   const originals: Map<number, string> = new Map()
   const decryptedResults: Map<number, string> = new Map()
@@ -489,7 +489,7 @@ async function test5_crossProcessEvents(): Promise<void> {
 
 async function main(): Promise<void> {
   writeln('================================================================')
-  writeln('  REAL DISTRIBUTED WORK — PsyQueue on Redis')
+  writeln('  REAL DISTRIBUTED WORK — Modulq on Redis')
   writeln('  5 tests: file I/O, computation, transforms, crypto, events')
   writeln('================================================================')
 

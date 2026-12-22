@@ -15,15 +15,15 @@
  * Run: npx tsx examples/08-schema-versioning/index.ts
  */
 
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { schemaVersioning } from '@psyqueue/plugin-schema-versioning'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { schemaVersioning } from '@modulq/plugin-schema-versioning'
 import { z } from 'zod'
 
 async function main() {
   console.log('=== Schema Versioning ===\n')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
   q.use(schemaVersioning())
 
@@ -107,7 +107,7 @@ async function main() {
   // Simulate a job that was enqueued before the schema was updated.
   // We explicitly set schemaVersion: 1 to indicate this is a legacy payload.
   console.log('\n-- Enqueue v1 (legacy) job — will be migrated to v2 automatically --')
-  const { createJob } = await import('psyqueue')
+  const { createJob } = await import('@modulq/core')
   const legacyJob = createJob('welcome-email', { email: 'bob@example.com' }, {})
   legacyJob.schemaVersion = 1  // Mark as old schema version
 

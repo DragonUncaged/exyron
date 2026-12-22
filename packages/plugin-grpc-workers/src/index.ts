@@ -1,4 +1,4 @@
-import type { PsyPlugin, Kernel } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel } from '@modulq/core'
 import { GrpcWorkerServer } from './server.js'
 
 export { GrpcWorkerServer } from './server.js'
@@ -10,7 +10,7 @@ export interface GrpcWorkersOpts {
   queues?: string[]
 }
 
-export function grpcWorkers(opts: GrpcWorkersOpts): PsyPlugin {
+export function grpcWorkers(opts: GrpcWorkersOpts): ModulqPlugin {
   let server: GrpcWorkerServer | null = null
   let kernel: Kernel | null = null
 

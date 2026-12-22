@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import type { Pool } from 'pg'
 import { PostgresBackendAdapter, serializeJobParams, deserializeJobRow } from '../src/adapter.js'
-import type { Job, JobStatus } from '@psyqueue/core'
+import type { Job, JobStatus } from '@modulq/core'
 
 // ─── Test server ──────────────────────────────────────────────────────────────
 
@@ -294,7 +294,7 @@ describe.skipIf(!POSTGRES_URL)('PostgresBackendAdapter – real Postgres', () =>
 
     // Clean up tables before each test
     const pool = (adapter as unknown as Record<string, unknown>)['pool'] as Pool
-    await pool.query('TRUNCATE psyqueue_jobs, psyqueue_locks RESTART IDENTITY CASCADE')
+    await pool.query('TRUNCATE modulq_jobs, modulq_locks RESTART IDENTITY CASCADE')
   })
 
   afterEach(async () => {

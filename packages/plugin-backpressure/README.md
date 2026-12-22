@@ -1,17 +1,17 @@
-# @psyqueue/plugin-backpressure
+# @modulq/plugin-backpressure
 
-> Adaptive backpressure for PsyQueue. Automatically reduce throughput when the system is under pressure.
+> Adaptive backpressure for Modulq. Automatically reduce throughput when the system is under pressure.
 
 ## Installation
 
 ```bash
-npm install @psyqueue/plugin-backpressure
+npm install @modulq/plugin-backpressure
 ```
 
 ## Usage
 
 ```typescript
-import { backpressure } from '@psyqueue/plugin-backpressure'
+import { backpressure } from '@modulq/plugin-backpressure'
 
 q.use(backpressure({
   signals: {

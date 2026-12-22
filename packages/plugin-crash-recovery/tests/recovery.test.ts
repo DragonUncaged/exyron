@@ -12,7 +12,7 @@ describe('Recovery', () => {
   let mockBackend: RecoveryBackend
 
   beforeEach(() => {
-    tmpDir = mkdtempSync(join(tmpdir(), 'psyqueue-recovery-'))
+    tmpDir = mkdtempSync(join(tmpdir(), 'modulq-recovery-'))
     walPath = join(tmpDir, 'recovery.wal')
     wal = new WriteAheadLog(walPath)
     mockBackend = {

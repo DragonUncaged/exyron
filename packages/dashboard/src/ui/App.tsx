@@ -10,7 +10,7 @@ export function App() {
     <BrowserRouter>
       <div className="app">
         <nav className="sidebar">
-          <div className="logo">PsyQueue</div>
+          <div className="logo">Modulq</div>
           <ul>
             <li>
               <NavLink to="/" end>

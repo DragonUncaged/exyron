@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { PsyQueue } from '@psyqueue/core'
+import { Modulq } from '@modulq/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 import { scheduler, computeNextRunAt } from '../src/index.js'
-import type { BackendAdapter } from '@psyqueue/core'
+import type { BackendAdapter } from '@modulq/core'
 
 // ------------------------------------------------------------------ //
 // Unit tests for computeNextRunAt (no I/O)                           //
@@ -31,10 +31,10 @@ describe('computeNextRunAt', () => {
 // Integration tests: cron scheduling via the plugin                  //
 // ------------------------------------------------------------------ //
 describe('Cron Jobs', () => {
-  let q: PsyQueue
+  let q: Modulq
 
   beforeEach(async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(scheduler({ pollInterval: 50, cronLockTtl: 5000 }))
     q.handle('cleanup', async () => ({ cleaned: true }))
@@ -46,7 +46,7 @@ describe('Cron Jobs', () => {
     await q.stop()
   })
 
-  function getBackend(queue: PsyQueue): BackendAdapter {
+  function getBackend(queue: Modulq): BackendAdapter {
     return queue.getExposed('backend') as BackendAdapter
   }
 

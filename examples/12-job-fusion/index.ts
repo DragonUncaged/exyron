@@ -13,15 +13,15 @@
  * Run: npx tsx examples/12-job-fusion/index.ts
  */
 
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { jobFusion } from '@psyqueue/plugin-job-fusion'
-import type { Job } from '@psyqueue/core'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { jobFusion } from '@modulq/plugin-job-fusion'
+import type { Job } from '@modulq/core'
 
 async function main() {
   console.log('=== Job Fusion (Auto-Batching) ===\n')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
 
   // Define a fusion rule for 'notify-user' jobs.

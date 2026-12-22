@@ -12,7 +12,7 @@ import type {
   AtomicOp,
   JobError,
   BackoffStrategy,
-} from '@psyqueue/core'
+} from '@modulq/core'
 
 export interface PostgresAdapterOpts {
   connectionString?: string
@@ -136,7 +136,7 @@ export function serializeJobParams(job: Job): unknown[] {
 }
 
 const INSERT_JOB_SQL = `
-INSERT INTO psyqueue_jobs (
+INSERT INTO modulq_jobs (
   id, queue, name, payload, status, priority,
   tenant_id, idempotency_key, schema_version,
   max_retries, attempt, backoff, backoff_base, backoff_cap, backoff_jitter,
@@ -234,7 +234,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
       await client.query('BEGIN')
 
       const selectResult = await client.query<JobRow>(
-        `SELECT * FROM psyqueue_jobs
+        `SELECT * FROM modulq_jobs
          WHERE queue = $1
            AND status = 'pending'
            AND (run_at IS NULL OR run_at <= NOW())
@@ -255,7 +255,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
       for (const row of selectResult.rows) {
         const token = randomUUID()
         await client.query(
-          `UPDATE psyqueue_jobs
+          `UPDATE modulq_jobs
            SET status = 'active', started_at = $1, completion_token = $2
            WHERE id = $3`,
           [now, token, row.id],
@@ -286,7 +286,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
     let result
     if (completionToken) {
       result = await pool.query(
-        `UPDATE psyqueue_jobs
+        `UPDATE modulq_jobs
          SET status = 'completed', completed_at = $1
          WHERE id = $2 AND completion_token = $3`,
         [now, jobId, completionToken],
@@ -296,7 +296,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
       }
     } else {
       result = await pool.query(
-        `UPDATE psyqueue_jobs
+        `UPDATE modulq_jobs
          SET status = 'completed', completed_at = $1
          WHERE id = $2`,
         [now, jobId],
@@ -314,7 +314,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
         ? JSON.stringify({ message: opts.reason, retryable: false })
         : null
       await pool.query(
-        `UPDATE psyqueue_jobs SET status = 'dead', error = $1::jsonb WHERE id = $2`,
+        `UPDATE modulq_jobs SET status = 'dead', error = $1::jsonb WHERE id = $2`,
         [errorJson, jobId],
       )
       return
@@ -325,7 +325,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
         ? JSON.stringify({ message: opts.reason, retryable: false })
         : null
       await pool.query(
-        `UPDATE psyqueue_jobs SET status = 'failed', error = $1::jsonb WHERE id = $2`,
+        `UPDATE modulq_jobs SET status = 'failed', error = $1::jsonb WHERE id = $2`,
         [errorJson, jobId],
       )
       return
@@ -337,7 +337,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
       runAt = new Date(Date.now() + opts.delay)
     }
     await pool.query(
-      `UPDATE psyqueue_jobs
+      `UPDATE modulq_jobs
        SET status = 'pending', run_at = $1, attempt = attempt + 1
        WHERE id = $2`,
       [runAt, jobId],
@@ -347,7 +347,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
   async getJob(jobId: string): Promise<Job | null> {
     const pool = this.getPool()
     const result = await pool.query<JobRow>(
-      'SELECT * FROM psyqueue_jobs WHERE id = $1',
+      'SELECT * FROM modulq_jobs WHERE id = $1',
       [jobId],
     )
     if (result.rows.length === 0) return null
@@ -409,13 +409,13 @@ export class PostgresBackendAdapter implements BackendAdapter {
     const offset = filter.offset ?? 0
 
     const countResult = await pool.query<{ total: string }>(
-      `SELECT COUNT(*) as total FROM psyqueue_jobs ${whereClause}`,
+      `SELECT COUNT(*) as total FROM modulq_jobs ${whereClause}`,
       params,
     )
     const total = parseInt(countResult.rows[0]?.total ?? '0', 10)
 
     const dataResult = await pool.query<JobRow>(
-      `SELECT * FROM psyqueue_jobs ${whereClause}
+      `SELECT * FROM modulq_jobs ${whereClause}
        ORDER BY ${sortColumn} ${sortOrder}
        LIMIT $${paramIndex++} OFFSET $${paramIndex++}`,
       [...params, limit, offset],
@@ -449,7 +449,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
       await client.query('BEGIN')
 
       const selectResult = await client.query<JobRow>(
-        `SELECT * FROM psyqueue_jobs
+        `SELECT * FROM modulq_jobs
          WHERE status = 'scheduled' AND run_at <= $1
          ORDER BY run_at ASC
          LIMIT $2
@@ -465,7 +465,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
       const results: Job[] = []
       for (const row of selectResult.rows) {
         await client.query(
-          `UPDATE psyqueue_jobs SET status = 'pending' WHERE id = $1`,
+          `UPDATE modulq_jobs SET status = 'pending' WHERE id = $1`,
           [row.id],
         )
         const job = deserializeJobRow(row)
@@ -489,14 +489,14 @@ export class PostgresBackendAdapter implements BackendAdapter {
 
     // Delete expired lock first
     await pool.query(
-      `DELETE FROM psyqueue_locks WHERE key = $1 AND expires_at <= $2`,
+      `DELETE FROM modulq_locks WHERE key = $1 AND expires_at <= $2`,
       [key, now],
     )
 
     // Try to insert a new lock
     try {
       await pool.query(
-        `INSERT INTO psyqueue_locks (key, expires_at) VALUES ($1, $2)`,
+        `INSERT INTO modulq_locks (key, expires_at) VALUES ($1, $2)`,
         [key, expiresAt],
       )
       return true
@@ -511,7 +511,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
 
   async releaseLock(key: string): Promise<void> {
     const pool = this.getPool()
-    await pool.query(`DELETE FROM psyqueue_locks WHERE key = $1`, [key])
+    await pool.query(`DELETE FROM modulq_locks WHERE key = $1`, [key])
   }
 
   async atomic(ops: AtomicOp[]): Promise<void> {
@@ -540,7 +540,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
         case 'ack': {
           const now = new Date()
           await client.query(
-            `UPDATE psyqueue_jobs SET status = 'completed', completed_at = $1 WHERE id = $2`,
+            `UPDATE modulq_jobs SET status = 'completed', completed_at = $1 WHERE id = $2`,
             [now, op.jobId],
           )
           break
@@ -551,7 +551,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
               ? JSON.stringify({ message: op.opts.reason, retryable: false })
               : null
             await client.query(
-              `UPDATE psyqueue_jobs SET status = 'dead', error = $1::jsonb WHERE id = $2`,
+              `UPDATE modulq_jobs SET status = 'dead', error = $1::jsonb WHERE id = $2`,
               [errorJson, op.jobId],
             )
           } else if (op.opts?.requeue === false) {
@@ -559,7 +559,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
               ? JSON.stringify({ message: op.opts.reason, retryable: false })
               : null
             await client.query(
-              `UPDATE psyqueue_jobs SET status = 'failed', error = $1::jsonb WHERE id = $2`,
+              `UPDATE modulq_jobs SET status = 'failed', error = $1::jsonb WHERE id = $2`,
               [errorJson, op.jobId],
             )
           } else {
@@ -568,7 +568,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
               runAt = new Date(Date.now() + op.opts.delay)
             }
             await client.query(
-              `UPDATE psyqueue_jobs SET status = 'pending', run_at = $1, attempt = attempt + 1 WHERE id = $2`,
+              `UPDATE modulq_jobs SET status = 'pending', run_at = $1, attempt = attempt + 1 WHERE id = $2`,
               [runAt, op.jobId],
             )
           }
@@ -590,7 +590,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
           if (sets.length > 0) {
             values.push(op.jobId)
             await client.query(
-              `UPDATE psyqueue_jobs SET ${sets.join(', ')} WHERE id = $${idx}`,
+              `UPDATE modulq_jobs SET ${sets.join(', ')} WHERE id = $${idx}`,
               values,
             )
           }

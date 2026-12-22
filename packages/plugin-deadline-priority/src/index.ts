@@ -1,4 +1,4 @@
-import type { PsyPlugin, Kernel, Job } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel, Job } from '@modulq/core'
 import { linearCurve, exponentialCurve, stepCurve } from './curves.js'
 
 export { linearCurve, exponentialCurve, stepCurve } from './curves.js'
@@ -37,7 +37,7 @@ function getCurveFn(
   }
 }
 
-export function deadlinePriority(opts: DeadlinePriorityOpts): PsyPlugin {
+export function deadlinePriority(opts: DeadlinePriorityOpts): ModulqPlugin {
   const boostThreshold = opts.boostThreshold ?? 0.5
   const maxBoost = opts.maxBoost ?? 95
   const interval = opts.interval ?? 5000
@@ -85,7 +85,7 @@ export function deadlinePriority(opts: DeadlinePriorityOpts): PsyPlugin {
     }
   }
 
-  const plugin: PsyPlugin = {
+  const plugin: ModulqPlugin = {
     name: 'deadline-priority',
     version: '0.1.0',
     provides: 'deadline-priority',
@@ -163,7 +163,7 @@ export function deadlinePriority(opts: DeadlinePriorityOpts): PsyPlugin {
   }
 
   // Expose internal state for testing
-  const extended = plugin as PsyPlugin & {
+  const extended = plugin as ModulqPlugin & {
     computePriority(job: Pick<Job, 'createdAt' | 'deadline' | 'priority'>): number
     getTrackedCount(): number
   }

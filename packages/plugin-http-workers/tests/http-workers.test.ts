@@ -1,10 +1,10 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { httpWorkers } from '../src/index.js'
-import { PsyQueue } from '@psyqueue/core'
+import { Modulq } from '@modulq/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 
 describe('HTTP Workers Plugin', () => {
-  let q: PsyQueue
+  let q: Modulq
   let port: number
   let baseUrl: string
 
@@ -18,7 +18,7 @@ describe('HTTP Workers Plugin', () => {
   })
 
   it('starts server and responds to requests', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(httpWorkers({ port }))
     await q.start()
@@ -30,7 +30,7 @@ describe('HTTP Workers Plugin', () => {
   })
 
   it('fetches enqueued jobs via HTTP', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(httpWorkers({ port }))
     q.handle('send-email', async () => 'done')
@@ -48,7 +48,7 @@ describe('HTTP Workers Plugin', () => {
   })
 
   it('acks a job via POST /jobs/:id/ack', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(httpWorkers({ port }))
     q.handle('task', async () => 'ok')
@@ -74,7 +74,7 @@ describe('HTTP Workers Plugin', () => {
   })
 
   it('nacks a job via POST /jobs/:id/nack', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(httpWorkers({ port }))
     q.handle('task', async () => 'ok')
@@ -99,7 +99,7 @@ describe('HTTP Workers Plugin', () => {
   })
 
   it('registers a worker via POST /workers/register', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(httpWorkers({ port }))
     await q.start()
@@ -117,7 +117,7 @@ describe('HTTP Workers Plugin', () => {
   })
 
   it('rejects requests with invalid auth token', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(httpWorkers({
       port,
@@ -132,7 +132,7 @@ describe('HTTP Workers Plugin', () => {
   })
 
   it('accepts requests with valid auth token', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(httpWorkers({
       port,
@@ -147,7 +147,7 @@ describe('HTTP Workers Plugin', () => {
   })
 
   it('returns 404 for unknown routes', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(httpWorkers({ port }))
     await q.start()

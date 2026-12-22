@@ -1,5 +1,5 @@
 {
-  "name": "@psyqueue/plugin-otel-tracing",
+  "name": "@modulq/plugin-otel-tracing",
   "version": "0.1.0",
   "type": "module",
   "main": "dist/index.js",
@@ -14,5 +14,5 @@
   "devDependencies": {
     "vitest": "^3.0.0"
   },
-  "peerDependencies": { "@psyqueue/core": "workspace:*" }
+  "peerDependencies": { "@modulq/core": "workspace:*" }
 }

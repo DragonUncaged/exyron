@@ -17,15 +17,15 @@
  * Run: npx tsx examples/05-saga-compensation/index.ts
  */
 
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { workflows, workflow } from '@psyqueue/plugin-workflows'
-import { saga } from '@psyqueue/plugin-saga'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { workflows, workflow } from '@modulq/plugin-workflows'
+import { saga } from '@modulq/plugin-saga'
 
 async function main() {
   console.log('=== Saga Compensation: Booking Workflow ===\n')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
 
   const wfPlugin = workflows()

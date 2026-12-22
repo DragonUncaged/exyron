@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { PluginRegistry } from '../src/plugin-registry.js'
-import { DependencyError, CircularDependencyError, PsyQueueError } from '../src/errors.js'
-import type { Kernel, PsyPlugin } from '../src/types.js'
+import { DependencyError, CircularDependencyError, ModulqError } from '../src/errors.js'
+import type { Kernel, ModulqPlugin } from '../src/types.js'
 
 // Minimal stub kernel
 function makeKernel(): Kernel {
@@ -13,7 +13,7 @@ function makeKernel(): Kernel {
   }
 }
 
-function makePlugin(overrides: Partial<PsyPlugin> & { name: string; version?: string }): PsyPlugin {
+function makePlugin(overrides: Partial<ModulqPlugin> & { name: string; version?: string }): ModulqPlugin {
   return {
     name: overrides.name,
     version: overrides.version ?? '1.0.0',
@@ -54,10 +54,10 @@ describe('PluginRegistry', () => {
       expect(registry.getPlugin('nonexistent')).toBeUndefined()
     })
 
-    it('throws PsyQueueError with DUPLICATE_PLUGIN code when registering same name twice', () => {
+    it('throws ModulqError with DUPLICATE_PLUGIN code when registering same name twice', () => {
       const plugin = makePlugin({ name: 'dup-plugin' })
       registry.register(plugin)
-      expect(() => registry.register(plugin)).toThrowError(PsyQueueError)
+      expect(() => registry.register(plugin)).toThrowError(ModulqError)
       expect(() => registry.register(makePlugin({ name: 'dup-plugin' }))).toThrowError(
         expect.objectContaining({ code: 'DUPLICATE_PLUGIN' })
       )

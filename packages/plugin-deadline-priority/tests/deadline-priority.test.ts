@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { linearCurve, exponentialCurve, stepCurve } from '../src/curves.js'
 import { deadlinePriority } from '../src/index.js'
-import { PsyQueue } from '@psyqueue/core'
+import { Modulq } from '@modulq/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 
 // ============================================================================
@@ -163,14 +163,14 @@ describe('deadlinePriority plugin — computePriority', () => {
 })
 
 // ============================================================================
-// Integration tests: deadline-priority plugin with PsyQueue
+// Integration tests: deadline-priority plugin with Modulq
 // ============================================================================
 
 describe('Deadline Priority Integration', () => {
-  let q: PsyQueue
+  let q: Modulq
 
   beforeEach(() => {
-    q = new PsyQueue()
+    q = new Modulq()
     vi.useFakeTimers()
   })
 

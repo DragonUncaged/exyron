@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { PsyQueue } from '@psyqueue/core'
+import { Modulq } from '@modulq/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 import { workflows, workflow } from '../src/index.js'
 import type { WorkflowDefinition } from '../src/builder.js'
@@ -15,7 +15,7 @@ function tick(): Promise<void> {
 }
 
 describe('Workflow Engine', () => {
-  let q: PsyQueue
+  let q: Modulq
   let engine: WorkflowEngine
 
   function setup(wf: WorkflowDefinition): void {
@@ -24,7 +24,7 @@ describe('Workflow Engine', () => {
   }
 
   beforeEach(async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     const wfPlugin = workflows()
     engine = wfPlugin.engine
     q.use(sqlite({ path: ':memory:' }))

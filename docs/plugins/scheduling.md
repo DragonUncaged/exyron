@@ -7,13 +7,13 @@ Handles delayed jobs and cron-based recurring jobs.
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-scheduler
+npm install @modulq/plugin-scheduler
 ```
 
 ### Configuration
 
 ```typescript
-import { scheduler } from '@psyqueue/plugin-scheduler'
+import { scheduler } from '@modulq/plugin-scheduler'
 
 q.use(scheduler({
   pollInterval: 1000,
@@ -85,13 +85,13 @@ Dynamically boosts job priority as deadlines approach. Jobs that are about to mi
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-deadline-priority
+npm install @modulq/plugin-deadline-priority
 ```
 
 ### Configuration
 
 ```typescript
-import { deadlinePriority } from '@psyqueue/plugin-deadline-priority'
+import { deadlinePriority } from '@modulq/plugin-deadline-priority'
 
 q.use(deadlinePriority({
   urgencyCurve: 'exponential',
