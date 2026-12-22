@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { Exyron, createJob } from '@exyron/core'
+import { Exyron, createJob, defineJob } from '@exyron/core'
 import type { JobContext } from '@exyron/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 import { schemaVersioning } from '../src/index.js'
@@ -262,5 +262,40 @@ describe('Schema Versioning', () => {
 
     expect(v1Handler).not.toHaveBeenCalled()
     expect(v2Handler).toHaveBeenCalledOnce()
+  })
+
+  it('handles typed jobs: new payloads skip migration, old ones are still migrated', async () => {
+    const v2 = z.object({ to: z.array(z.string()), urgent: z.boolean().default(false) })
+    const email = defineJob('email', v2, { schemaVersion: 2 })
+    const seen: unknown[] = []
+
+    q.handle(
+      email,
+      schemaVersioning.versioned({
+        versions: {
+          1: { schema: z.object({ to: z.string() }), process: vi.fn() },
+          2: {
+            schema: email.schema,
+            process: async (ctx) => seen.push(ctx.job.payload),
+            migrate: (v1: unknown) => ({ to: [(v1 as { to: string }).to] }),
+          },
+        },
+        current: 2,
+      }),
+    )
+
+    await q.enqueue(email, { to: ['new@test.com'], urgent: true })
+    await q.enqueueBulk([{ name: email, payload: { to: ['bulk@test.com'] } }])
+    await q.enqueue('email', { to: 'old@test.com' })
+    for (let i = 0; i < 3; i++) await q.processNext('email')
+
+    expect(seen).toHaveLength(3)
+    expect(seen).toEqual(
+      expect.arrayContaining([
+        { to: ['new@test.com'], urgent: true },
+        { to: ['bulk@test.com'], urgent: false },
+        { to: ['old@test.com'], urgent: false },
+      ]),
+    )
   })
 })
