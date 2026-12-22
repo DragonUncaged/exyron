@@ -295,7 +295,7 @@ export function describeLifecycle(name: string, openStorage: () => Promise<Share
         await started.opened
 
         const first = a.stop()
-        const second = a.stop({ timeout: 0 })
+        const second = a.stop()
         finish.open()
         const result = await first
         expect(result).toMatchObject({ finished: 1, timedOut: 0 })

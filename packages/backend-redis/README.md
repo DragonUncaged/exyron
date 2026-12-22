@@ -42,7 +42,9 @@ await q.enqueue('email.send', { to: 'alice@example.com', subject: 'Hello' })
 | `password` | `string` | - | Redis password |
 | `db` | `number` | `0` | Redis database number |
 | `url` | `string` | - | Full Redis connection URL |
-| `keyPrefix` | `string` | `'modulq'` | Prefix for all Redis keys |
+| `keyPrefix` | `string` | `'modulq'` | Redis namespace prefix |
+
+Pause flags use `<prefix>/paused/<queue>`, with both the prefix and queue URL-encoded. A Redis ACL user restricted by key pattern needs access to both `<encoded-prefix>/paused/*` and `<prefix>:*`.
 
 ## Architecture
 
