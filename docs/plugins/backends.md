@@ -202,7 +202,7 @@ q.use(postgres({
 
 ## Migrating Between Backends
 
-Use the Modulq CLI to migrate jobs between backends:
+The Modulq CLI's `migrate` preview only prints a plan. It copies no jobs.
 
 ```bash
 node packages/cli/dist/index.js migrate \
@@ -210,13 +210,6 @@ node packages/cli/dist/index.js migrate \
   --to redis://localhost:6379 \
   --dry-run
 ```
-
-The migration tool:
-1. Connects to the source backend
-2. Reads all jobs (pending, scheduled, dead)
-3. Connects to the destination backend
-4. Bulk-enqueues jobs to the destination
-5. Verifies counts match
 
 ### Zero-Downtime Migration Pattern
 

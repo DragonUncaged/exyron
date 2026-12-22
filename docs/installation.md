@@ -183,8 +183,10 @@ export POSTGRES_URL=postgres://modulq:modulq@localhost:5432/modulq
 pnpm test                    # all tests including Redis/Postgres integration
 ```
 
-The Redis and Postgres tests write to the servers these variables name, and the Postgres tests
-truncate the queue tables, so point them at disposable databases.
+Point these variables at disposable test servers. The Postgres suite creates a unique
+throwaway schema, truncates only its fixture tables between tests, and drops the schema
+after the suite. The role in `POSTGRES_URL` needs the `CREATE` privilege on that database
+to create the schema.
 
 ```bash
 unset REDIS_URL POSTGRES_URL # skip the Redis/Postgres tests again

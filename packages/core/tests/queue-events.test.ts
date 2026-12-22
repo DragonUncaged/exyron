@@ -164,12 +164,10 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
 
     const jobId = await q.enqueue('wait-fail', {}, { maxRetries: 1 })
 
-    const resultPromise = events.waitUntilFinished(jobId, 5000)
-
-    await sleep(50)
-    await q.processNext('wait-fail')
-
-    await expect(resultPromise).rejects.toThrow()
+    await Promise.all([
+      expect(events.waitUntilFinished(jobId, 5000)).rejects.toThrow('boom'),
+      q.processNext('wait-fail'),
+    ])
   })
 
   it('waitUntilFinished times out', async () => {
