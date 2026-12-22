@@ -142,7 +142,7 @@ q.stopOnSignals({ timeout: 10_000, onStopped: (result, signal) => process.exit(0
 
 #### `q.pause(queue)`, `q.resume(queue)`: `Promise<void>`, `q.isPaused(queue): Promise<boolean>`
 
-Pause and resume one queue for every process that shares the storage. See [Pausing a queue](deployment.md#pausing-a-queue). Throws `PAUSE_UNSUPPORTED` if the storage adapter cannot pause. If this process cannot return its unstarted jobs within five seconds, `pause()` rejects with `PAUSE_RETURN_FAILED` while the queue stays paused and returns are retried.
+Pause and resume one queue for every process that shares the storage. See [Pausing a queue](deployment.md#pausing-a-queue). Throws `PAUSE_UNSUPPORTED` if the storage adapter cannot pause. If this process cannot return its unstarted jobs within five seconds, `pause()` rejects with `PAUSE_RETURN_FAILED` while the queue stays paused. Returns are retried if the adapter checks ownership and the failure was an error other than a timeout.
 
 #### `q.enqueue(name, payload, opts?): Promise<string>`
 

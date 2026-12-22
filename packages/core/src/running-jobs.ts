@@ -66,6 +66,58 @@ export function sleepUntilAborted(ms: number, signal: AbortSignal): Promise<numb
   })
 }
 
+export class QueueGate {
+  private generation = 0
+  private observation = 0
+  private storedPause = false
+  private updating = false
+  private stopping = false
+
+  get open(): boolean {
+    return !this.storedPause && !this.updating && !this.stopping
+  }
+
+  get pausedInStorage(): boolean {
+    return this.storedPause
+  }
+
+  ticket(signal?: AbortSignal): number | undefined {
+    if (this.open && !signal?.aborted) return this.generation
+  }
+
+  beginPause(): void {
+    this.updating = true
+    this.observation++
+    this.generation++
+  }
+
+  finishPause(paused = this.storedPause): boolean {
+    this.updating = false
+    this.observation++
+    const changed = paused !== this.storedPause
+    this.storedPause = paused
+    return changed
+  }
+
+  setStopping(stopping: boolean): void {
+    if (stopping && !this.stopping) {
+      this.observation++
+      this.generation++
+    }
+    this.stopping = stopping
+  }
+
+  async check(read: () => Promise<boolean>, changed: (paused: boolean) => void): Promise<void> {
+    if (this.updating || this.stopping) return
+    const observation = ++this.observation
+    const paused = await within(read(), STORAGE_GRACE, 'Checking for a pause')
+    if (observation !== this.observation || paused === this.storedPause) return
+    if (paused) this.generation++
+    this.storedPause = paused
+    changed(paused)
+  }
+}
+
 export interface ReturnOutcome {
   /** IDs the storage put back; a job someone else now holds is in neither list */
   returned: string[]
@@ -121,8 +173,11 @@ export async function returnJobs(
  * the worker that fetched them. Never run here: the storage may have them already.
  */
 export class FailedReturns {
-  /** Each job, and whether returning it uses up an attempt */
-  private readonly jobs = new Map<DequeuedJob, boolean>()
+  private readonly jobs = new Map<DequeuedJob, {
+    countAttempt: boolean
+    retryable: boolean
+    drain?: StopResult
+  }>()
   private retrying: Promise<ReturnOutcome> | undefined
   private timer: ReturnType<typeof setTimeout> | undefined
   private connected = true
@@ -136,27 +191,50 @@ export class FailedReturns {
     return [...this.jobs.keys()].some(job => job.queue === queue)
   }
 
-  add(jobs: DequeuedJob[], countAttempt: boolean): void {
-    for (const job of jobs) this.jobs.set(job, countAttempt)
+  add(outcome: ReturnOutcome, countAttempt: boolean, drain?: StopResult): void {
+    const retryable = outcome.failed.length > 0 && this.canRetry(outcome)
+    for (const job of outcome.failed) this.jobs.set(job, { countAttempt, retryable, drain })
     this.schedule()
   }
 
-  /** Try all of them again now, or join a try already under way. */
+  private canRetry(outcome: ReturnOutcome): boolean {
+    return !!this.getBackend().returnJobs && outcome.errors.every(error => {
+      const code = 'code' in error ? error.code : undefined
+      return !/tim(?:e|ed)[ _-]?out/i.test(`${String(code)} ${error.name} ${error.message}`)
+    })
+  }
+
+  /** Try all eligible jobs again now, or join a try already under way. */
   retry(): Promise<ReturnOutcome> {
-    return this.retrying ??= this.attempt([...this.jobs.keys()]).finally(() => {
+    if (!this.connected) return Promise.resolve({ returned: [], failed: [], errors: [] })
+    return this.retrying ??= this.attempt().finally(() => {
       this.retrying = undefined
       this.schedule()
     })
   }
 
-  /** One more try before the storage disconnects. No others follow until `resume`. */
-  async retryLast(): Promise<ReturnOutcome> {
+  suspend(): void {
     this.connected = false
     clearTimeout(this.timer)
     this.timer = undefined
-    const jobs = [...this.jobs.keys()]
+  }
+
+  async retryLast(drains: StopResult[]): Promise<StopResult> {
     await this.retrying
-    return this.attempt(jobs.filter(job => this.jobs.has(job)))
+    const pending = [...this.jobs]
+    const outcome = await this.attempt()
+    const result = mergeStopResults(drains)
+    result.returned += outcome.returned.length
+    result.errors.push(...outcome.errors)
+    const counted = new Set(drains)
+    for (const [job, { drain }] of pending) {
+      if (drain && counted.has(drain) && !this.jobs.has(job)) result.stranded--
+    }
+    for (const { drain } of this.jobs.values()) {
+      if (!drain || !counted.has(drain)) result.stranded++
+    }
+    this.jobs.clear()
+    return result
   }
 
   resume(): void {
@@ -171,13 +249,19 @@ export class FailedReturns {
     })
   }
 
-  private async attempt(jobs: DequeuedJob[]): Promise<ReturnOutcome> {
+  private async attempt(): Promise<ReturnOutcome> {
+    const pending = [...this.jobs].filter(([, entry]) => entry.retryable)
     const total: ReturnOutcome = { returned: [], failed: [], errors: [] }
     await Promise.all([false, true].map(async countAttempt => {
-      const group = jobs.filter(job => this.jobs.get(job) === countAttempt)
+      const group = pending.filter(([, entry]) => entry.countAttempt === countAttempt).map(([job]) => job)
       if (group.length === 0) return
       const outcome = await returnJobs(this.getBackend(), group, countAttempt)
-      for (const job of group) if (!outcome.failed.includes(job)) this.jobs.delete(job)
+      const retryable = outcome.failed.length > 0 && this.canRetry(outcome)
+      const failed = new Set(outcome.failed)
+      for (const job of group) {
+        if (!failed.has(job)) this.jobs.delete(job)
+        else this.jobs.get(job)!.retryable = retryable
+      }
       total.returned.push(...outcome.returned)
       total.failed.push(...outcome.failed)
       total.errors.push(...outcome.errors)
@@ -186,7 +270,7 @@ export class FailedReturns {
   }
 
   private schedule(): void {
-    if (this.timer || this.retrying || !this.connected || this.jobs.size === 0) return
+    if (this.timer || this.retrying || !this.connected || ![...this.jobs.values()].some(entry => entry.retryable)) return
     this.timer = setTimeout(() => {
       this.timer = undefined
       void this.retry().then(outcome => this.report(outcome))
@@ -214,8 +298,8 @@ export class JobRun {
     return this.state === 'fetched'
   }
 
-  enter(): boolean {
-    if (!this.isFetched) return false
+  enter(gate: QueueGate): boolean {
+    if (!this.isFetched || !gate.open) return false
     this.state = 'started'
     return true
   }
@@ -256,7 +340,6 @@ export class JobRun {
 
 interface PendingFetch {
   queue: string
-  invalidated: boolean
   holdsJobs: boolean
   settled: Promise<boolean>
 }
@@ -291,18 +374,21 @@ export class RunningJobs {
 
   async fetch<T>(
     queue: string,
+    gate: QueueGate,
     load: (claimed: () => void) => Promise<DequeuedJob[]>,
     accept: (jobs: DequeuedJob[]) => T,
     blocking = false,
   ): Promise<T | undefined> {
     const signal = this.stopSignal
-    if (signal.aborted) return
+    const ticket = gate.ticket(signal)
+    if (ticket === undefined) return
     let accepted: T | undefined
-    const claim: PendingFetch = { queue, invalidated: false, holdsJobs: !blocking, settled: Promise.resolve(true) }
+    const claim: PendingFetch = { queue, holdsJobs: !blocking, settled: Promise.resolve(true) }
     this.claims.add(claim)
     claim.settled = Promise.resolve().then(async () => {
+      if (gate.ticket(signal) !== ticket) return true
       const jobs = await load(() => { claim.holdsJobs = true })
-      if (signal.aborted || claim.invalidated) return this.returnFetched(queue, jobs, signal)
+      if (gate.ticket(signal) !== ticket) return this.returnFetched(queue, jobs, signal)
       accepted = accept(jobs)
       return true
     })
@@ -316,7 +402,6 @@ export class RunningJobs {
 
   async pause(queue: string, buffered: DequeuedJob[] = []): Promise<void> {
     const claims = [...this.claims].filter(claim => claim.queue === queue)
-    for (const claim of claims) claim.invalidated = true
     const signal = this.stopSignal
     const fetched = this.takeRuns(run => run.isFetched && run.job.queue === queue)
     const returns = [...this.returns].filter(([, name]) => name === queue).map(([work]) => work)
@@ -333,7 +418,7 @@ export class RunningJobs {
       settled = [false]
     }
     if (settled.includes(false) || this.failedReturns.has(queue)) {
-      throw new ModulqError('PAUSE_RETURN_FAILED', `Queue "${queue}" is paused. Jobs that could not be returned will be retried.`)
+      throw new ModulqError('PAUSE_RETURN_FAILED', `Queue "${queue}" is paused. Eligible returns will be retried.`)
     }
   }
 
@@ -354,7 +439,7 @@ export class RunningJobs {
       }
       throw err
     } finally {
-      this.runs.delete(run)
+      if (!run.isFetched) this.runs.delete(run)
       this.changed()
     }
   }
@@ -379,7 +464,7 @@ export class RunningJobs {
     result.timedOut = late.length
     const stopped = late.length === 0 ? undefined : returnJobs(this.getBackend(), late, true).then(outcome => {
       this.record(result, outcome)
-      this.failedReturns.add(outcome.failed, true)
+      this.failedReturns.add(outcome, true, result)
       for (const job of late) {
         if (!outcome.returned.includes(job.id)) continue
         this.eventBus.emit('job:requeued', { jobId: job.id, queue: job.queue, name: job.name, reason: 'shutdown-timeout' })
@@ -409,12 +494,13 @@ export class RunningJobs {
   private returnFetched(queue: string, jobs: DequeuedJob[], signal: AbortSignal): Promise<boolean> {
     if (jobs.length === 0) return Promise.resolve(true)
     const work = returnJobs(this.getBackend(), jobs).then(outcome => {
-      if (this.result && signal === this.stopSignal) {
-        this.record(this.result, outcome)
+      const result = signal === this.stopSignal ? this.result : undefined
+      if (result) {
+        this.record(result, outcome)
       } else {
         this.failedReturns.report(outcome)
       }
-      this.failedReturns.add(outcome.failed, false)
+      this.failedReturns.add(outcome, false, result)
       return outcome.failed.length === 0
     }).finally(() => { this.returns.delete(work) })
     this.returns.set(work, queue)

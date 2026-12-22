@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Modulq } from '../src/index.js'
-import type { BackendAdapter, Job, JobContext, ModulqPlugin } from '../src/index.js'
+import type { BackendAdapter, Job, JobContext, Kernel, ModulqPlugin } from '../src/index.js'
 import { gate } from './support/lifecycle-suite.js'
 
 /** In-memory adapter with only the required methods, as a third-party one may have. */
@@ -47,6 +47,20 @@ function plugin(backend: BackendAdapter): ModulqPlugin {
     version: '1.0.0',
     provides: 'backend',
     init: kernel => kernel.expose('backend', backend as unknown as Record<string, unknown>),
+  }
+}
+
+function enableOwnedReturns(backend: BackendAdapter): void {
+  backend.returnJobs = async (claims, opts) => {
+    const returned: string[] = []
+    for (const claim of claims) {
+      const job = await backend.getJob(claim.id)
+      if (job?.status !== 'active' || claim.completionToken !== `token-${job.id}`) continue
+      if (!opts?.countAttempt) job.attempt--
+      await backend.nack(claim.id, { requeue: true })
+      returned.push(claim.id)
+    }
+    return returned
   }
 }
 
@@ -307,11 +321,9 @@ describe('shutdown with a minimal adapter', () => {
     const fetched = gate()
     const deliver = gate()
     const dequeue = backend.dequeue
-    const atomic = backend.atomic
-    const returned = vi.fn()
-      .mockRejectedValueOnce(new Error('temporary storage failure'))
-      .mockImplementation(atomic)
-    backend.atomic = returned
+    enableOwnedReturns(backend)
+    const returned = vi.fn(backend.returnJobs!).mockRejectedValueOnce(new Error('temporary storage failure'))
+    backend.returnJobs = returned
     backend.dequeue = async (...args) => {
       const list = await dequeue(...args)
       fetched.open()
@@ -333,6 +345,119 @@ describe('shutdown with a minimal adapter', () => {
     await vi.advanceTimersByTimeAsync(1000)
     expect(returned).toHaveBeenCalledTimes(2)
     expect(jobs.get(id)).toMatchObject({ status: 'pending', attempt: 1 })
+  })
+
+  it.each([true, false])('gates new worker, inline and remote fetches while storing a pause (succeeds: %s)', async succeeds => {
+    enablePause()
+    const save = backend.pauseQueue!
+    const storing = gate()
+    const release = gate()
+    const fetch = vi.fn(backend.dequeue)
+    backend.dequeue = fetch
+    backend.pauseQueue = async queue => {
+      storing.open()
+      await release.opened
+      if (!succeeds) throw new Error('pause write failed')
+      return save(queue)
+    }
+    let kernel!: Kernel
+    q.use({ name: 'remote', version: '1.0.0', init: value => { kernel = value } })
+    const finished = gate()
+    const handler = vi.fn(async () => { finished.open() })
+    q.handle('work', handler)
+    await q.enqueue('work', {})
+
+    const pausing = q.pause('work')
+    await storing.opened
+    q.startWorker('work')
+    try {
+      expect(await q.processNext('work')).toBe(false)
+      expect(await kernel.fetchJobs!('work', 1)).toEqual([])
+      expect(fetch).not.toHaveBeenCalled()
+      expect(handler).not.toHaveBeenCalled()
+    } finally {
+      release.open()
+      if (succeeds) await pausing
+      else await expect(pausing).rejects.toThrow('pause write failed')
+    }
+
+    if (succeeds) {
+      expect(await q.isPaused('work')).toBe(true)
+      await q.resume('work')
+    }
+    await finished.opened
+    expect(handler).toHaveBeenCalledOnce()
+  })
+
+  it('returns a blocking claim even when its queue has resumed', async () => {
+    enablePause()
+    const waiting = gate()
+    const deliver = gate()
+    const drain = gate()
+    backend.supportsBlocking = true
+    backend.blockingDequeue = vi.fn<NonNullable<BackendAdapter['blockingDequeue']>>(async () => {
+      await drain.opened
+      return []
+    }).mockImplementationOnce(async queue => {
+      const claims = await backend.dequeue(queue, 1)
+      waiting.open()
+      await deliver.opened
+      return claims
+    })
+    const id = await q.enqueue('work', {})
+    const handler = vi.fn(async () => {})
+    q.handle('work', handler)
+    const returned = gate()
+    const atomic = backend.atomic
+    backend.atomic = async ops => { await atomic(ops); returned.open() }
+    q.startWorker('work')
+    await waiting.opened
+
+    try {
+      await q.pause('work')
+      await q.resume('work')
+    } finally {
+      deliver.open()
+    }
+    try {
+      await returned.opened
+      expect(handler).not.toHaveBeenCalled()
+      expect(jobs.get(id)).toMatchObject({ status: 'pending', attempt: 1 })
+    } finally {
+      drain.open()
+    }
+  })
+
+  it('checks the batch path for priority work when a blocking read returns empty', async () => {
+    const blocking = gate()
+    const release = gate()
+    const started = gate()
+    const secondBlock = gate()
+    const drain = gate()
+    backend.supportsBlocking = true
+    backend.batchDequeue = backend.dequeue
+    backend.blockingDequeue = vi.fn(async () => {
+      secondBlock.open()
+      await drain.opened
+      return []
+    }).mockImplementationOnce(async () => {
+      blocking.open()
+      await release.opened
+      return []
+    })
+    q.handle('work', async () => { started.open() })
+    q.startWorker('work', { batchSize: 1 })
+    await blocking.opened
+    try {
+      await q.enqueue('work', {}, { priority: 5 })
+      release.open()
+      expect(await Promise.race([
+        started.opened.then(() => 'started'),
+        secondBlock.opened.then(() => 'blocked'),
+      ])).toBe('started')
+    } finally {
+      drain.open()
+    }
   })
 
   it('refuses to pause instead of pausing only this process', async () => {
@@ -375,6 +500,7 @@ describe('shutdown with a minimal adapter', () => {
   })
 
   it('keeps retrying a failed return after its worker is gone', async () => {
+    enableOwnedReturns(backend)
     vi.useFakeTimers()
     const started = gate()
     q.handle('work', () => { started.open(); return new Promise(() => {}) })
@@ -393,6 +519,7 @@ describe('shutdown with a minimal adapter', () => {
   })
 
   it('tries a failed return once more when stopping, and says so', async () => {
+    enableOwnedReturns(backend)
     const started = gate()
     q.handle('work', () => { started.open(); return new Promise(() => {}) })
     const id = await q.enqueue('work', {})
@@ -403,6 +530,82 @@ describe('shutdown with a minimal adapter', () => {
     await q.stopWorkers({ timeout: 0 })
     backend.nack = nack
     expect(await q.stop()).toMatchObject({ timedOut: 0, returned: 1, stranded: 0, errors: [] })
+    expect(jobs.get(id)).toMatchObject({ status: 'pending', attempt: 2 })
+  })
+
+  it('retries a failed return from the current drain before stopping plugins', async () => {
+    enableOwnedReturns(backend)
+    const returned = vi.fn(backend.returnJobs!).mockRejectedValueOnce(new Error('temporary failure'))
+    backend.returnJobs = returned
+    await q.stop()
+    let id: string
+    const statusAtStop = vi.fn(() => jobs.get(id)?.status)
+    q.use({ name: 'observer', version: '1.0.0', init: () => {}, stop: () => { statusAtStop() } })
+    await q.start()
+    id = await hang()
+
+    expect(await q.stop({ timeout: 0 })).toMatchObject({ timedOut: 1, returned: 1, stranded: 0 })
+    expect(returned).toHaveBeenCalledTimes(2)
+    expect(statusAtStop).toHaveReturnedWith('pending')
+    expect(jobs.get(id)).toMatchObject({ status: 'pending', attempt: 2 })
+  })
+
+  it('leaves a failed fallback return stranded without retrying nack', async () => {
+    vi.useFakeTimers()
+    const id = await hang()
+    const nack = vi.fn(backend.nack).mockRejectedValueOnce(new Error('failed to return'))
+    backend.nack = nack
+    expect(await q.stopWorkers({ timeout: 0 })).toMatchObject({ stranded: 1 })
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(await q.stop()).toMatchObject({ returned: 0, stranded: 1 })
+    expect(nack).toHaveBeenCalledOnce()
+    expect(jobs.get(id)?.status).toBe('active')
+  })
+
+  it('leaves an ownership-checked return stranded after a timeout', async () => {
+    vi.useFakeTimers()
+    const id = await hang()
+    enableOwnedReturns(backend)
+    const returned = vi.fn(backend.returnJobs!).mockImplementationOnce(() => new Promise(() => {}))
+    backend.returnJobs = returned
+    const stoppingWorkers = q.stopWorkers({ timeout: 0 })
+    await vi.advanceTimersByTimeAsync(6000)
+    expect(await stoppingWorkers).toMatchObject({ returned: 0, stranded: 1 })
+    expect(await q.stop()).toMatchObject({ returned: 0, stranded: 1 })
+    expect(returned).toHaveBeenCalledOnce()
+    expect(jobs.get(id)?.status).toBe('active')
+  })
+
+  it('shares the active worker drain with an abort listener that stops workers', async () => {
+    const started = gate()
+    const returning = gate()
+    const release = gate()
+    const nack = backend.nack
+    backend.nack = async (...args) => {
+      returning.open()
+      await release.opened
+      await nack(...args)
+    }
+    let reentered: Promise<unknown> | undefined
+    q.handle('work', ctx => {
+      ctx.signal.addEventListener('abort', () => { reentered = q.stopWorkers({ timeout: 0 }) })
+      started.open()
+      return new Promise(() => {})
+    })
+    const id = await q.enqueue('work', {})
+    q.startWorker('work')
+    await started.opened
+
+    const stopping = q.stopWorkers({ timeout: 0 })
+    await returning.opened
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(() => q.startWorker('work')).toThrow('WORKER_EXISTS')
+    } finally {
+      release.open()
+      await stopping
+    }
+    expect(await reentered).toEqual(await stopping)
     expect(jobs.get(id)).toMatchObject({ status: 'pending', attempt: 2 })
   })
 

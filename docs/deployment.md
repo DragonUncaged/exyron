@@ -332,7 +332,7 @@ q.handle('report.build', async (ctx) => {
 
 Each plugin's `stop` and `destroy` hook gets five seconds. If a hook takes longer, `stop()` records a `PLUGIN_STOP_TIMEOUT` error and moves on, and the storage may disconnect before that plugin is done. A plugin that has to flush for longer should flush as it goes, or start on the `kernel:stopping` event.
 
-During the drain, HTTP and gRPC fetches return an empty job list. Acknowledgements and negative acknowledgements remain available until the plugins stop. Outside a drain, job storage failures emit `job:storage-error` with `jobId`, `queue`, and `error`.
+During the drain, HTTP and gRPC fetches return an empty job list. `stop()` does not wait for jobs held by HTTP or gRPC workers. The server may refuse their acknowledgements and negative acknowledgements after the plugins stop. Outside a drain, job storage failures emit `job:storage-error` with `jobId`, `queue`, and `error`.
 
 To handle shutdown signals, register a callback.
 
@@ -352,7 +352,7 @@ await q.resume('email.send')
 
 A pause stops new jobs from starting on that one queue. Running jobs finish, enqueueing still works and other queues carry on. It is kept in the storage, so it applies to every process using the queue and lasts until `resume`, across restarts.
 
-`pause()` gives this process up to five seconds to finish in-flight fetches and return jobs whose handlers have yet to start. An idle blocking fetch can stay open. A fetch that finishes late returns its jobs without dispatching them. If the hand-back fails or times out, `pause()` rejects with `PAUSE_RETURN_FAILED`. The queue stays paused and the process retries failed returns. Workers in other processes notice the pause or resume at their next `pauseCheckInterval` check, one second by default.
+`pause()` gives this process up to five seconds to finish in-flight fetches and return jobs whose handlers have yet to start. An idle blocking fetch can stay open. A fetch that finishes late returns its jobs without dispatching them. If the hand-back fails or times out, `pause()` rejects with `PAUSE_RETURN_FAILED`. The queue stays paused and the process retries failed returns when the adapter checks ownership and the return failed with an error other than a timeout. Workers in other processes notice the pause or resume at their next `pauseCheckInterval` check, one second by default.
 
 `q.processNext()` returns `false` for a paused queue. The HTTP and gRPC worker plugins get no jobs from it either. Every process must run a version with pausing; older ones ignore it.
 

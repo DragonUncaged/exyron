@@ -14,7 +14,10 @@ function tempPrefix() {
     keyPrefix,
     remove: async () => {
       const client = new Redis(REDIS_URL!)
-      const keys = await client.keys(`${keyPrefix}*`)
+      const keys = [
+        ...await client.keys(`${keyPrefix}*`),
+        ...await client.keys(`${encodeURIComponent(keyPrefix)}/paused/*`),
+      ]
       if (keys.length > 0) await client.del(...keys)
       await client.quit()
     },
@@ -57,6 +60,22 @@ describe.skipIf(!REDIS_URL)('Redis: fetching ahead', () => {
     await q.pause('ready')
     expect(await q.isPaused('paused')).toBe(false)
     expect(await backend.dequeue('paused', 1)).toHaveLength(1)
+  })
+
+  it('keeps pause flags separate from the ready list of another prefix', async () => {
+    const other = new Modulq()
+    other.use(redis({ url: REDIS_URL!, keyPrefix: `${area.keyPrefix}/paused` }))
+    await other.start()
+    try {
+      const id = await other.enqueue('work', {}, { queue: 'email' })
+      expect(await q.isPaused('email:ready')).toBe(false)
+      await q.pause('email:ready')
+      expect(await q.isPaused('email:ready')).toBe(true)
+      await q.resume('email:ready')
+      expect((await backendOf(other).dequeue('email', 1)).map(job => job.id)).toEqual([id])
+    } finally {
+      await other.stop()
+    }
   })
 
   it('returns a job that ackAndFetch delivers after stopping began', async () => {

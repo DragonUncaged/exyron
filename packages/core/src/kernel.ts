@@ -35,6 +35,7 @@ import { ModulqError } from './errors.js'
 import { WorkerPool } from './worker.js'
 import {
   FailedReturns,
+  QueueGate,
   RunningJobs,
   STORAGE_GRACE,
   mergeStopResults,
@@ -63,7 +64,7 @@ export class Modulq {
   private runningState = false
   private readonly workers = new Map<string, WorkerPool>()
   private readonly queueChanges = new Map<string, Promise<void>>()
-  private readonly pausing = new Set<string>()
+  private readonly gates = new Map<string, QueueGate>()
   /** Jobs started by processNext rather than by a worker */
   private readonly inlineJobs: RunningJobs
   private readonly failedReturns: FailedReturns
@@ -130,9 +131,10 @@ export class Modulq {
       },
       getBackend: () => this.getBackend(),
       fetchJobs: async (queue, count) => {
-        if (this.stopPromise || this.pausing.has(queue)) return []
         const backend = this.getBackend()
-        return await this.inlineJobs.fetch(queue, () => backend.dequeue(queue, count), jobs => jobs) ?? []
+        const gate = this.queueGate(queue)
+        if (gate.pausedInStorage) await this.checkPause(queue, backend)
+        return await this.inlineJobs.fetch(queue, gate, () => backend.dequeue(queue, count), jobs => jobs) ?? []
       },
       expose: (namespace: string, api: Record<string, unknown>) => {
         this.exposed.set(namespace, api)
@@ -263,8 +265,11 @@ export class Modulq {
 
     await this.backend.connect()
     if (signal.aborted) return
-    this.inlineJobs.reset()
-    this.failedReturns.resume()
+    if (!this.stopPromise) {
+      for (const gate of this.gates.values()) gate.setStopping(false)
+      this.inlineJobs.reset()
+      this.failedReturns.resume()
+    }
     await this.pluginRegistry.startAll(signal)
     if (signal.aborted || this.stopPromise) return
     this.runningState = true
@@ -282,7 +287,12 @@ export class Modulq {
   async stop(opts?: StopOpts): Promise<StopResult> {
     const limit = stopLimit(opts)
     // Deferred so the promise is in place before anything can call stop() again
-    return (this.stopPromise ??= Promise.resolve().then(() => this.shutdown(limit)))
+    if (!this.stopPromise) {
+      this.stopPromise = Promise.resolve().then(() => this.shutdown(limit))
+      for (const gate of this.gates.values()) gate.setStopping(true)
+      this.failedReturns.suspend()
+    }
+    return this.stopPromise
   }
 
   private async shutdown(limit: number): Promise<StopResult> {
@@ -300,15 +310,12 @@ export class Modulq {
     this.runningState = false
     this.eventBus.emit('kernel:stopping', {})
 
-    const [earlier, workers, inline] = await Promise.all([
-      this.failedReturns.retryLast(),
+    const [workers, inline] = await Promise.all([
       this.drainWorkers(limit),
       this.inlineJobs.drain(limit),
     ])
-    const result = mergeStopResults([...workers, inline])
-    result.returned += earlier.returned.length
-    result.stranded += earlier.failed.length
-    result.errors.push(...earlier.errors, ...startupErrors)
+    const result = await this.failedReturns.retryLast([...workers, inline])
+    result.errors.push(...startupErrors)
     try {
       await this.pluginRegistry.stopAll()
     } catch (err) {
@@ -390,29 +397,54 @@ export class Modulq {
 
   private async applyPause(queue: string, paused: boolean): Promise<void> {
     const backend = this.pausableBackend()
-    const worker = this.workers.get(queue)
+    const gate = this.queueGate(queue)
     if (!paused) {
       const changed = await backend.resumeQueue(queue)
-      const applied = await worker?.changePaused(false)
+      const applied = gate.finishPause(false)
+      this.workers.get(queue)?.wake()
       if (changed || applied) this.eventBus.emit('queue:resumed', { queue })
       return
     }
 
-    this.pausing.add(queue)
+    gate.beginPause()
     const storing = Promise.resolve().then(() => backend.pauseQueue(queue))
-    const inline = Promise.allSettled([this.inlineJobs.pause(queue), worker?.changePaused(true, storing)])
+    const returned = this.returnPausedJobs(queue)
+    let changed: boolean
     try {
-      const changed = await storing
-      if (changed) this.eventBus.emit('queue:paused', { queue })
-      const failures = await inline
-      for (const failure of failures) {
-        if (failure.status === 'rejected') throw failure.reason
-      }
-      const applied = failures[1]
-      if (!changed && applied?.status === 'fulfilled' && applied.value) this.eventBus.emit('queue:paused', { queue })
-    } finally {
-      this.pausing.delete(queue)
+      changed = await storing
+    } catch (err) {
+      gate.finishPause()
+      this.workers.get(queue)?.wake()
+      throw err
     }
+    const applied = gate.finishPause(true)
+    if (changed || applied) this.eventBus.emit('queue:paused', { queue })
+    for (const outcome of await returned) {
+      if (outcome.status === 'rejected') throw outcome.reason
+    }
+  }
+
+  private queueGate(queue: string): QueueGate {
+    let gate = this.gates.get(queue)
+    if (!gate) {
+      gate = new QueueGate()
+      gate.setStopping(this.stopPromise !== null)
+      this.gates.set(queue, gate)
+    }
+    return gate
+  }
+
+  private returnPausedJobs(queue: string) {
+    return Promise.allSettled([this.inlineJobs.pause(queue), this.workers.get(queue)?.returnPausedJobs()])
+  }
+
+  private async checkPause(queue: string, backend: BackendAdapter): Promise<void> {
+    if (!backend.isQueuePaused) return
+    await this.queueGate(queue).check(() => backend.isQueuePaused!(queue), paused => {
+      if (paused) void this.returnPausedJobs(queue)
+      this.workers.get(queue)?.wake()
+      this.eventBus.emit(paused ? 'queue:paused' : 'queue:resumed', { queue }, 'worker')
+    }).catch(() => {})
   }
 
   private pausableBackend() {
@@ -493,14 +525,15 @@ export class Modulq {
    */
   async processNext(queue: string): Promise<boolean> {
     const backend = this.getBackend()
-    if (this.stopPromise || this.pausing.has(queue)) return false
-    const run = await this.inlineJobs.fetch(queue, () => backend.dequeue(queue, 1),
+    const gate = this.queueGate(queue)
+    if (gate.pausedInStorage) await this.checkPause(queue, backend)
+    const run = await this.inlineJobs.fetch(queue, gate, () => backend.dequeue(queue, 1),
       ([job]) => job ? this.inlineJobs.hold(job) : undefined)
     if (!run || run.wasReturned) return false
-    return this.inlineJobs.track(run, this.processRun(run, backend))
+    return this.inlineJobs.track(run, this.processRun(run, backend, gate))
   }
 
-  private async processRun(run: JobRun, backend: BackendAdapter): Promise<boolean> {
+  private async processRun(run: JobRun, backend: BackendAdapter, gate: QueueGate): Promise<boolean> {
     const job = run.job as Job
     const completionToken = run.job.completionToken
 
@@ -546,7 +579,7 @@ export class Modulq {
       await this.middlewarePipeline.run('process', ctx)
 
       // Nothing may come between this check and the handler: the job may just have been returned
-      if (!run.enter()) return false
+      if (!run.enter(gate)) return false
       await handlerMiddleware(ctx, async () => {})
       // Before the job counts as ended, so a result that cannot be serialized fails the job
       const discarded = ctx.state['_deadLetter'] || ctx.state['_requeue']
@@ -677,6 +710,7 @@ export class Modulq {
 
     const pool = new WorkerPool(
       queue,
+      this.queueGate(queue),
       backend,
       this.middlewarePipeline,
       this.handlers,
@@ -684,6 +718,7 @@ export class Modulq {
       opts,
       {
         failedReturns: this.failedReturns,
+        checkPause: () => this.checkPause(queue, backend),
         enqueue: (name, payload, o) => this.enqueue(name, payload, o),
         classifyError: (error) => this.classifyError(error),
         calculateBackoff: (job) => this.calculateBackoff(job),

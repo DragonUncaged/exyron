@@ -331,14 +331,16 @@ export function describeLifecycle(name: string, openStorage: () => Promise<Share
         await until(async () => await count('hung', 'active') === 1, 'the hung job is running')
 
         const backend = backendOf(a)
-        for (const method of ['ack', 'nack', 'dequeue', 'atomic', 'ackAndFetch', 'batchDequeue', 'returnJobs', 'pollScheduled'] as const) {
+        for (const method of ['ack', 'nack', 'dequeue', 'atomic', 'ackAndFetch', 'batchDequeue', 'pollScheduled'] as const) {
           if (backend[method]) (backend as any)[method] = async () => { throw new Error('storage down') }
         }
+        let returns = 0
+        backend.returnJobs = async () => { throw new Error(`return failed on try ${++returns}`) }
         const stopping = a.stop({ timeout: 50 })
         finish.open()
         const result = await stopping
         expect(result).toMatchObject({ finished: 0, returned: 0, timedOut: 1, stranded: 2 })
-        expect(result.errors.map(e => e.message)).toEqual(['storage down', 'storage down'])
+        expect(result.errors.map(e => e.message)).toEqual(['storage down', 'return failed on try 1', 'return failed on try 2'])
       })
     })
 
