@@ -74,6 +74,7 @@ All critical operations are implemented as atomic Lua scripts:
 
 - **DEQUEUE_SCRIPT** -- RPOP N job IDs from the ready list and activate them atomically.
 - **ACK_AND_FETCH_SCRIPT** -- Ack the current job AND dequeue the next in a single call (reduces per-job round-trips from 3 to 2).
+- **RETURN_JOBS_SCRIPT** -- Put jobs this worker still holds back in the queue, on shutdown or when the queue is paused.
 - **NACK_SCRIPT** -- Handles requeue (immediate or delayed), dead-letter, and fail in one call.
 - **ENQUEUE_PRIORITY_SCRIPT** -- ZADD to the priority sorted set + promote to the ready list.
 - **POLL_SCHEDULED_SCRIPT** -- Move due jobs from the scheduled sorted set to the ready list.
@@ -81,6 +82,12 @@ All critical operations are implemented as atomic Lua scripts:
 ### Active Set
 
 Active job tracking uses a plain Redis set (SADD/SREM) instead of a sorted set, since active jobs don't need ordering.
+
+### Pausing and Shutdown
+
+A paused queue has a `<keyPrefix>:<queue>:paused` key, which the Lua scripts check before handing out a job. If a blocked worker pops a job from a paused queue, the job goes straight back.
+
+On `q.stop()`, a worker waiting in BRPOPLPUSH is woken with `CLIENT LIST` and `CLIENT UNBLOCK`. If the Redis user may not run those commands, stopping an idle worker takes up to `blockTimeout`. See [Shutdown and Pausing](../../docs/deployment.md#shutdown-and-pausing).
 
 ## Performance
 

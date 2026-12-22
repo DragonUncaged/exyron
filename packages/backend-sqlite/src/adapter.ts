@@ -28,6 +28,10 @@ import {
   ACQUIRE_LOCK,
   DELETE_EXPIRED_LOCK,
   RELEASE_LOCK,
+  RETURN_JOB,
+  PAUSE_QUEUE,
+  RESUME_QUEUE,
+  SELECT_PAUSED,
   buildListJobsQuery,
 } from './queries.js'
 
@@ -215,6 +219,8 @@ export class SQLiteBackendAdapter implements BackendAdapter {
     const now = new Date().toISOString()
 
     const dequeueTransaction = db.transaction((q: string, c: number) => {
+      if (db.prepare(SELECT_PAUSED).get(q)) return []
+
       // Select candidate job ids
       const rows = db.prepare(SELECT_FOR_DEQUEUE).all(q, c) as Array<{ id: string }>
       if (rows.length === 0) return []
@@ -273,6 +279,27 @@ export class SQLiteBackendAdapter implements BackendAdapter {
       runAt = new Date(Date.now() + opts.delay).toISOString()
     }
     db.prepare(NACK_REQUEUE).run(runAt, jobId)
+  }
+
+  async returnJobs(jobs: DequeuedJob[], opts?: { countAttempt?: boolean }): Promise<string[]> {
+    const db = this.getDb()
+    const stmt = db.prepare(RETURN_JOB)
+    const used = opts?.countAttempt ? 1 : 0
+    return db.transaction(() =>
+      jobs.filter(job => stmt.run(used, job.id, job.completionToken).changes > 0).map(job => job.id),
+    )()
+  }
+
+  async pauseQueue(queue: string): Promise<boolean> {
+    return this.getDb().prepare(PAUSE_QUEUE).run(queue, new Date().toISOString()).changes > 0
+  }
+
+  async resumeQueue(queue: string): Promise<boolean> {
+    return this.getDb().prepare(RESUME_QUEUE).run(queue).changes > 0
+  }
+
+  async isQueuePaused(queue: string): Promise<boolean> {
+    return this.getDb().prepare(SELECT_PAUSED).get(queue) !== undefined
   }
 
   async getJob(jobId: string): Promise<Job | null> {

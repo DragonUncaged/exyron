@@ -23,7 +23,7 @@ export interface CrashRecoveryOpts {
     | 'requeue'
     | 'fail'
     | ((job: { jobId: string; attempt: number }) => Promise<'requeue' | 'fail' | 'dead-letter'>)
-  /** Maximum time to wait for in-flight jobs to complete on stop (ms). Default: 30000 */
+  /** @deprecated Has no effect. Use `q.stop({ timeout })` to limit how long running jobs get. */
   shutdownTimeout?: number
 }
 

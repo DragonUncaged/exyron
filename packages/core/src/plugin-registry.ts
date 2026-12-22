@@ -30,16 +30,20 @@ export class PluginRegistry {
     }
   }
 
+  /** Stop every plugin, even if some fail. Throws an AggregateError afterwards if any did. */
   async stopAll(): Promise<void> {
     const reversed = [...this.startOrder].reverse()
-    for (const name of reversed) {
-      const plugin = this.plugins.get(name)!
-      if (plugin.stop) await plugin.stop()
+    const errors: unknown[] = []
+    for (const hook of ['stop', 'destroy'] as const) {
+      for (const name of reversed) {
+        try {
+          await this.plugins.get(name)![hook]?.()
+        } catch (err) {
+          errors.push(err)
+        }
+      }
     }
-    for (const name of reversed) {
-      const plugin = this.plugins.get(name)!
-      if (plugin.destroy) await plugin.destroy()
-    }
+    if (errors.length > 0) throw new AggregateError(errors, `${errors.length} plugin(s) failed to stop`)
   }
 
   getPlugin(name: string): ModulqPlugin | undefined {

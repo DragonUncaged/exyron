@@ -1,0 +1,116 @@
+import { randomUUID } from 'node:crypto'
+import { Redis } from 'ioredis'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { Modulq } from '../../core/src/index.js'
+import { backendOf, describeLifecycle, gate, until } from '../../core/tests/support/lifecycle-suite.js'
+import { redis } from '../src/index.js'
+
+// Real Redis tests run only against a server named explicitly in REDIS_URL.
+const REDIS_URL = process.env['REDIS_URL']
+
+function tempPrefix() {
+  const keyPrefix = `lifecycle-${randomUUID()}`
+  return {
+    keyPrefix,
+    remove: async () => {
+      const client = new Redis(REDIS_URL!)
+      const keys = await client.keys(`${keyPrefix}:*`)
+      if (keys.length > 0) await client.del(...keys)
+      await client.quit()
+    },
+  }
+}
+
+describeLifecycle('Redis', async () => {
+  const area = tempPrefix()
+  return { plugin: () => redis({ url: REDIS_URL!, keyPrefix: area.keyPrefix }), close: area.remove }
+}, { skip: !REDIS_URL })
+
+describe.skipIf(!REDIS_URL)('Redis: fetching ahead', () => {
+  let area: ReturnType<typeof tempPrefix>
+  let q: Modulq
+  let client: Redis
+
+  beforeEach(async () => {
+    area = tempPrefix()
+    client = new Redis(REDIS_URL!)
+    q = new Modulq()
+    q.use(redis({ url: REDIS_URL!, keyPrefix: area.keyPrefix }))
+    await q.start()
+  })
+
+  afterEach(async () => {
+    await q.stop({ timeout: 0 })
+    await client.quit()
+    await area.remove()
+  })
+
+  it('returns a job that ackAndFetch delivers after stopping began', async () => {
+    const backend = backendOf(q)
+    const ackAndFetch = backend.ackAndFetch!.bind(backend)
+    const fetched = gate()
+    const deliver = gate()
+    backend.ackAndFetch = async (...args) => {
+      const result = await ackAndFetch(...args)
+      expect(result.nextJob).not.toBeNull()
+      fetched.open()
+      await deliver.opened
+      return result
+    }
+    q.handle('work', async () => {})
+    await q.enqueueBulk(Array.from({ length: 3 }, (_, i) => ({ name: 'work', payload: i })))
+    q.startWorker('work', { batchSize: 1 })
+    await fetched.opened
+
+    const stopping = q.stopWorkers()
+    deliver.open()
+    expect(await stopping).toMatchObject({ finished: 1, returned: 1, stranded: 0 })
+    expect(await client.scard(`${area.keyPrefix}:work:active`)).toBe(0)
+    expect(await client.llen(`${area.keyPrefix}:work:ready`)).toBe(2)
+  })
+
+  it('does not hand out the next job with an ack while paused', async () => {
+    await q.enqueueBulk([{ name: 'work', payload: 1 }, { name: 'work', payload: 2 }])
+    const backend = backendOf(q)
+    const [job] = await backend.dequeue('work', 1)
+    await backend.pauseQueue!('work')
+    expect(await backend.ackAndFetch!(job!.id, job!.completionToken, 'work'))
+      .toEqual({ ackResult: { alreadyCompleted: false }, nextJob: null })
+    expect(await client.llen(`${area.keyPrefix}:work:ready`)).toBe(1)
+  })
+
+  it('puts returned jobs back in the order they came out', async () => {
+    await q.enqueueBulk(Array.from({ length: 8 }, (_, i) => ({ name: 'work', payload: i, opts: { priority: i < 4 ? i : 0 } })))
+    const backend = backendOf(q)
+    const first = await backend.dequeue('work', 8)
+    expect(first).toHaveLength(8)
+    expect(await backend.returnJobs!(first)).toHaveLength(8)
+    expect((await backend.dequeue('work', 8)).map(j => j.id)).toEqual(first.map(j => j.id))
+  })
+
+  it('stops with several idle workers without leaving a connection open', async () => {
+    // Both workers reach the blocking wait together and must share one connection
+    q.startWorker('one', { blockTimeout: 60_000 })
+    q.startWorker('two', { blockTimeout: 60_000 })
+    const name = (backendOf(q) as any).blockingName as string
+    const connections = async () => String(await client.client('LIST')).split('\n').filter(line => line.includes(`name=${name} `))
+    await until(async () => (await connections()).some(line => line.includes('cmd=brpoplpush')), 'a worker is blocked')
+    expect(await connections()).toHaveLength(1)
+    await q.stop()
+    await until(async () => (await connections()).length === 0, 'the connection is closed')
+  })
+
+  it('leaves nothing in the processing list when a pause catches a blocked worker', async () => {
+    q.handle('work', async () => { throw new Error('must not run') })
+    q.startWorker('work', { blockTimeout: 60_000, pauseCheckInterval: 60_000 })
+    await until(async () => String(await client.client('LIST')).includes(`name=${(backendOf(q) as any).blockingName}`), 'the worker connected')
+    // Set by "another process"; the worker's own timer will not notice for a minute
+    await client.set(`${area.keyPrefix}:work:paused`, '1')
+    const noticed = gate()
+    q.events.on('queue:paused', () => noticed.open())
+    const id = await q.enqueue('work', {})
+    await noticed.opened
+    expect(await client.lrange(`${area.keyPrefix}:work:processing`, 0, -1)).toEqual([])
+    expect(await client.lrange(`${area.keyPrefix}:work:ready`, 0, -1)).toEqual([id])
+  })
+})

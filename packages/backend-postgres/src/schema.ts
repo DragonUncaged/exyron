@@ -1,4 +1,8 @@
+// IF NOT EXISTS does not make concurrent CREATEs safe, so processes starting at the
+// same moment take turns. The lock ends with the implicit transaction of this script.
 export const SCHEMA_SQL = `
+SELECT pg_advisory_xact_lock(hashtext('modulq_schema'));
+
 CREATE TABLE IF NOT EXISTS modulq_jobs (
   id TEXT PRIMARY KEY,
   queue TEXT NOT NULL,
@@ -58,5 +62,10 @@ CREATE TABLE IF NOT EXISTS modulq_locks (
   key TEXT PRIMARY KEY,
   expires_at TIMESTAMPTZ NOT NULL,
   acquired_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS modulq_paused_queues (
+  queue TEXT PRIMARY KEY,
+  paused_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 `

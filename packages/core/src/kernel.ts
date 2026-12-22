@@ -1,6 +1,5 @@
 import type {
   BackendAdapter,
-  DequeuedJob,
   EnqueueOpts,
   EventBusInterface,
   Job,
@@ -13,6 +12,9 @@ import type {
   MiddlewarePhase,
   PaginatedResult,
   ModulqPlugin,
+  StopOnSignalsOpts,
+  StopOpts,
+  StopResult,
   WorkerOpts,
 } from './types.js'
 import { EventBus } from './event-bus.js'
@@ -22,6 +24,16 @@ import { createJob } from './job.js'
 import { createContext } from './context.js'
 import { ModulqError } from './errors.js'
 import { WorkerPool } from './worker.js'
+import {
+  RunningJobs,
+  STORAGE_GRACE,
+  mergeStopResults,
+  sleepUntilAborted,
+  stopLimit,
+  toError,
+  within,
+  type JobRun,
+} from './running-jobs.js'
 import { presets, type PresetConfig } from './presets.js'
 
 interface RegisteredHandler {
@@ -40,6 +52,10 @@ export class Modulq {
   private backend: BackendAdapter | null = null
   private runningState = false
   private readonly workers = new Map<string, WorkerPool>()
+  /** Jobs started by processNext rather than by a worker */
+  private readonly inlineJobs: RunningJobs
+  private stopPromise: Promise<StopResult> | null = null
+  private readonly signalCleanups = new Set<() => void>()
 
   get isRunning(): boolean {
     return this.runningState
@@ -87,6 +103,7 @@ export class Modulq {
   constructor() {
     this.eventBus = new EventBus()
     this.middlewarePipeline = new MiddlewarePipeline()
+    this.inlineJobs = new RunningJobs(() => this.getBackend(), this.eventBus)
 
     this.kernel = {
       events: this.eventBus,
@@ -203,6 +220,11 @@ export class Modulq {
       }, { phase: 'execute', pluginName: '__core__' })
     }
 
+    // A stop still under way must not tear down what is started here
+    await this.stopPromise
+    this.stopPromise = null
+    this.inlineJobs.reset()
+
     await this.backend.connect()
     await this.pluginRegistry.startAll()
     this.runningState = true
@@ -210,16 +232,110 @@ export class Modulq {
   }
 
   /**
-   * Stop the queue: stop all workers, plugins, and disconnect the backend.
+   * Stop the queue. Takes no new jobs, returns fetched jobs that never started,
+   * gives running handlers until `timeout` (default 25 seconds), returns the jobs
+   * of those still running, then stops the plugins and disconnects.
+   *
+   * Resolves even if the storage or a plugin fails; see `errors` in the result.
+   * Repeated calls share the first call's result.
    */
-  async stop(): Promise<void> {
+  async stop(opts?: StopOpts): Promise<StopResult> {
+    const limit = stopLimit(opts)
+    // Deferred so the promise is in place before anything can call stop() again
+    return (this.stopPromise ??= Promise.resolve().then(() => this.shutdown(limit)))
+  }
+
+  private async shutdown(limit: number): Promise<StopResult> {
     this.runningState = false
-    await this.stopWorkers()
-    await this.pluginRegistry.stopAll()
-    if (this.backend) {
-      await this.backend.disconnect()
+    this.eventBus.emit('kernel:stopping', {})
+
+    const result = mergeStopResults(
+      (await Promise.all([this.drainWorkers(limit), this.inlineJobs.drain(limit).then(r => [r])])).flat(),
+    )
+
+    try {
+      await this.pluginRegistry.stopAll()
+    } catch (err) {
+      result.errors.push(...(err instanceof AggregateError ? err.errors.map(toError) : [toError(err)]))
     }
-    this.eventBus.emit('kernel:stopped', {})
+    if (this.backend) {
+      try {
+        await within(this.backend.disconnect(), STORAGE_GRACE, 'Disconnecting the storage')
+      } catch (err) {
+        result.errors.push(toError(err))
+      }
+    }
+
+    for (const cleanup of this.signalCleanups) cleanup()
+    this.eventBus.emit('kernel:stopped', result)
+    return result
+  }
+
+  /**
+   * Call `stop()` when the process receives SIGTERM or SIGINT. Opt-in: without this
+   * call no signal listener is ever installed. The listeners are removed once
+   * stopping has finished, or when the returned function is called.
+   *
+   * Does not exit the process; a handler that ignored its time limit can keep it
+   * alive, so call `process.exit()` in `onStopped` if it must end.
+   */
+  stopOnSignals(opts: StopOnSignalsOpts = {}): () => void {
+    stopLimit(opts) // Reject a bad limit now, not in the middle of a shutdown
+
+    let received = false
+    const onSignal = (signal: NodeJS.Signals) => {
+      if (received) return
+      received = true
+      void this.stop(opts).then(result => opts.onStopped?.(result, signal as 'SIGTERM' | 'SIGINT'))
+    }
+    const cleanup = () => {
+      process.off('SIGTERM', onSignal)
+      process.off('SIGINT', onSignal)
+      this.signalCleanups.delete(cleanup)
+    }
+    process.on('SIGTERM', onSignal)
+    process.on('SIGINT', onSignal)
+    this.signalCleanups.add(cleanup)
+    return cleanup
+  }
+
+  /**
+   * Stop new jobs from starting on one queue, in every process that shares the
+   * storage, until `resume`. Running jobs finish and enqueueing still works.
+   * Jobs this process had fetched but not started are back in the queue once this
+   * resolves; other processes follow within their `pauseCheckInterval`.
+   */
+  async pause(queue: string): Promise<void> {
+    await this.setPaused(queue, true)
+  }
+
+  /** Let jobs on a paused queue start again, in every process that shares the storage. */
+  async resume(queue: string): Promise<void> {
+    await this.setPaused(queue, false)
+  }
+
+  /** Whether a queue is paused, by this process or any other. */
+  async isPaused(queue: string): Promise<boolean> {
+    return this.pausableBackend().isQueuePaused(queue)
+  }
+
+  private async setPaused(queue: string, paused: boolean): Promise<void> {
+    const backend = this.pausableBackend()
+    const store = () => paused ? backend.pauseQueue(queue) : backend.resumeQueue(queue)
+    const worker = this.workers.get(queue)
+    const changed = worker ? await worker.changePaused(paused, store) : await store()
+    if (changed) this.eventBus.emit(paused ? 'queue:paused' : 'queue:resumed', { queue })
+  }
+
+  private pausableBackend() {
+    const backend = this.getBackend()
+    if (!backend.pauseQueue || !backend.resumeQueue || !backend.isQueuePaused) {
+      throw new ModulqError(
+        'PAUSE_UNSUPPORTED',
+        `Storage "${backend.name}" cannot pause queues: its adapter does not implement pauseQueue, resumeQueue and isQueuePaused`,
+      )
+    }
+    return backend as BackendAdapter & Required<Pick<BackendAdapter, 'pauseQueue' | 'resumeQueue' | 'isQueuePaused'>>
   }
 
   /**
@@ -258,23 +374,23 @@ export class Modulq {
 
   /**
    * Dequeue and process the next job from a queue.
-   * Returns true if a job was processed, false if the queue was empty.
+   * Returns true if a job was processed, false if the queue was empty, paused, or stopping.
    */
   async processNext(queue: string): Promise<boolean> {
     const backend = this.getBackend()
-    const dequeued = await backend.dequeue(queue, 1)
+    const run = await this.inlineJobs.claim(() => backend.dequeue(queue, 1))
+    if (!run) return false
+    return this.inlineJobs.track(run, this.processRun(run, backend))
+  }
 
-    if (dequeued.length === 0) {
-      return false
-    }
-
-    const dequeuedJob = dequeued[0]! as DequeuedJob
-    const job = dequeuedJob as Job
-    const completionToken = dequeuedJob.completionToken
+  private async processRun(run: JobRun, backend: BackendAdapter): Promise<boolean> {
+    const job = run.job as Job
+    const completionToken = run.job.completionToken
 
     const registered = this.handlers.get(job.name)
     if (!registered) {
       // No handler registered for this job name — nack with dead letter
+      run.end()
       await backend.nack(job.id, {
         requeue: false,
         deadLetter: true,
@@ -291,7 +407,9 @@ export class Modulq {
 
     const ctx = createContext(job, 'process', {
       enqueue: (n, p, o) => this.enqueue(n, p, o),
+      signal: run.signal,
       updateJob: async (id, updates) => {
+        run.assertHeld()
         await backend.atomic([{ type: 'update', jobId: id, updates }])
         Object.assign(job, updates)
       },
@@ -312,6 +430,7 @@ export class Modulq {
 
       // Run the handler
       await handlerMiddleware(ctx, async () => {})
+      if (!run.end()) return true
 
       // Check if middleware requested dead letter
       if (ctx.state['_deadLetter']) {
@@ -350,6 +469,8 @@ export class Modulq {
       })
       return true
     } catch (err) {
+      if (!run.end()) return true
+
       // Failure path
       const error = err instanceof Error ? err : new Error(String(err))
 
@@ -371,8 +492,8 @@ export class Modulq {
         if (delay > 0 && delay <= 1000) {
           // Short delay: wait in-process then requeue immediately.
           // This avoids needing the scheduler plugin for quick retries.
-          await new Promise(r => setTimeout(r, delay))
-          await backend.nack(job.id, { requeue: true, delay: 0 })
+          const remaining = await sleepUntilAborted(delay, this.inlineJobs.stopSignal)
+          await backend.nack(job.id, { requeue: true, delay: remaining })
         } else if (delay > 1000) {
           // Long delay: use scheduled set. Warn if no scheduler.
           await backend.nack(job.id, { requeue: true, delay })
@@ -424,6 +545,9 @@ export class Modulq {
    * Uses blocking reads (BRPOPLPUSH) for Redis, polling for other backends.
    */
   startWorker(queue: string, opts: WorkerOpts = {}): void {
+    if (this.stopPromise) {
+      throw new ModulqError('STOPPED', `Cannot start a worker for queue "${queue}" after stop(); call start() first`)
+    }
     if (this.workers.has(queue)) {
       throw new ModulqError('WORKER_EXISTS', `Worker already running for queue "${queue}"`)
     }
@@ -449,12 +573,19 @@ export class Modulq {
   }
 
   /**
-   * Stop all worker pools.
+   * Stop all worker pools without disconnecting, with the same time limit and
+   * result as `stop()`.
    */
-  async stopWorkers(): Promise<void> {
-    const stops = [...this.workers.values()].map(w => w.stop())
-    await Promise.allSettled(stops)
-    this.workers.clear()
+  async stopWorkers(opts?: StopOpts): Promise<StopResult> {
+    return mergeStopResults(await this.drainWorkers(stopLimit(opts)))
+  }
+
+  private drainWorkers(limit: number): Promise<StopResult[]> {
+    return Promise.all([...this.workers].map(async ([queue, pool]) => {
+      const result = await pool.stop({ timeout: limit })
+      if (this.workers.get(queue) === pool) this.workers.delete(queue)
+      return result
+    }))
   }
 
   /**

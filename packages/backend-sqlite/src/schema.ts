@@ -44,4 +44,9 @@ CREATE TABLE IF NOT EXISTS locks (
   key TEXT PRIMARY KEY,
   expires_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS paused_queues (
+  queue TEXT PRIMARY KEY,
+  paused_at TEXT NOT NULL
+);
 `

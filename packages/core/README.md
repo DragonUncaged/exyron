@@ -49,12 +49,28 @@ await q.stop()
 | `q.enqueueBulk(items)` | Bulk enqueue jobs |
 | `q.processNext(queue)` | Dequeue and process the next job |
 | `q.startWorker(queue, opts?)` | Start a continuous worker pool for a queue |
-| `q.stopWorkers()` | Stop all running worker pools |
+| `q.stopWorkers(opts?)` | Stop all running worker pools |
+| `q.pause(queue)` / `q.resume(queue)` | Pause or resume one queue in every process |
+| `q.isPaused(queue)` | Whether a queue is paused |
 | `q.pipeline(event, fn, opts?)` | Register middleware |
 | `q.start()` | Start the queue |
-| `q.stop()` | Stop the queue (also stops all workers) |
+| `q.stop(opts?)` | Stop the queue and its workers; running jobs get a limited time to finish |
+| `q.stopOnSignals(opts?)` | Call `q.stop()` on SIGTERM and SIGINT |
 | `q.events` | Event bus for lifecycle events |
 | `q.deadLetter` | Dead letter queue management |
+
+## Shutdown and Pausing
+
+```typescript
+// Running jobs get up to 10 seconds; the rest go back to the queue for another worker
+const { finished, returned } = await q.stop({ timeout: 10_000 })
+
+// Hold one queue in every process that uses it, across restarts
+await q.pause('email.send')
+await q.resume('email.send')
+```
+
+See [Shutdown and Pausing](../../docs/deployment.md#shutdown-and-pausing).
 
 ## Exports
 
