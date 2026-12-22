@@ -56,12 +56,14 @@ cd ../backend-redis && npm publish --access public
 
 ## Deploying Modulq in Your Application
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](installation.md#quick-install) first.
+
 ### Minimal Setup (SQLite, single server)
 
 Best for: prototyping, small apps, single-server deployments.
 
 ```bash
-npm install @modulq/core @modulq/backend-sqlite
+pnpm add --workspace @modulq/core @modulq/backend-sqlite
 ```
 
 ```ts
@@ -91,7 +93,7 @@ process.on('SIGTERM', async () => {
 Best for: multi-server, high throughput, distributed workers.
 
 ```bash
-npm install @modulq/core @modulq/backend-redis @modulq/plugin-scheduler @modulq/plugin-crash-recovery @modulq/dashboard
+pnpm add --workspace @modulq/core @modulq/backend-redis @modulq/plugin-scheduler @modulq/plugin-crash-recovery @modulq/dashboard
 ```
 
 ```ts

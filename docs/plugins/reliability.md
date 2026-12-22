@@ -1,5 +1,7 @@
 # Reliability Plugins
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../installation.md#quick-install) first.
+
 ## Circuit Breaker
 
 Protects downstream services from cascading failures. When a service starts failing, the circuit opens and jobs are requeued or dead-lettered instead of hammering the failing service.
@@ -7,7 +9,7 @@ Protects downstream services from cascading failures. When a service starts fail
 ### Installation
 
 ```bash
-npm install @modulq/plugin-circuit-breaker
+pnpm add --workspace @modulq/plugin-circuit-breaker
 ```
 
 ### Configuration
@@ -110,7 +112,7 @@ Adaptive load shedding based on system health signals. Automatically reduces thr
 ### Installation
 
 ```bash
-npm install @modulq/plugin-backpressure
+pnpm add --workspace @modulq/plugin-backpressure
 ```
 
 ### Configuration
@@ -203,7 +205,7 @@ Deduplicates jobs using idempotency keys. Prevents duplicate processing when the
 ### Installation
 
 ```bash
-npm install @modulq/plugin-exactly-once
+pnpm add --workspace @modulq/plugin-exactly-once
 ```
 
 ### Configuration
@@ -283,7 +285,7 @@ Write-ahead log (WAL) based recovery of orphaned jobs. If the process crashes mi
 ### Installation
 
 ```bash
-npm install @modulq/plugin-crash-recovery
+pnpm add --workspace @modulq/plugin-crash-recovery
 ```
 
 ### Configuration

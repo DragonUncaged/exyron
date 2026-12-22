@@ -1,5 +1,7 @@
 # Advanced Plugins
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../installation.md#quick-install) first.
+
 ## Chaos Testing
 
 Inject controlled failures into job processing for resilience testing. Validate that your retry logic, circuit breakers, and compensation handlers work correctly under adverse conditions.
@@ -7,7 +9,7 @@ Inject controlled failures into job processing for resilience testing. Validate 
 ### Installation
 
 ```bash
-npm install @modulq/plugin-chaos
+pnpm add --workspace @modulq/plugin-chaos
 ```
 
 ### Configuration
@@ -128,7 +130,7 @@ Local-first job queue with background synchronization. When the remote backend i
 ### Installation
 
 ```bash
-npm install @modulq/plugin-offline-sync
+pnpm add --workspace @modulq/plugin-offline-sync
 ```
 
 ### Configuration
@@ -199,7 +201,7 @@ Batches multiple similar jobs into a single fused job. Reduces database writes a
 ### Installation
 
 ```bash
-npm install @modulq/plugin-job-fusion
+pnpm add --workspace @modulq/plugin-job-fusion
 ```
 
 ### Configuration
@@ -301,7 +303,7 @@ Payload migration and validation for evolving job schemas. When your payload for
 ### Installation
 
 ```bash
-npm install @modulq/plugin-schema-versioning
+pnpm add --workspace @modulq/plugin-schema-versioning
 ```
 
 ### Configuration

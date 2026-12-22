@@ -1,5 +1,7 @@
 # Workflow Plugins
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../installation.md#quick-install) first.
+
 ## Workflows
 
 DAG-based workflow orchestration. Define multi-step workflows with dependencies, conditional branching, and automatic step scheduling.
@@ -7,7 +9,7 @@ DAG-based workflow orchestration. Define multi-step workflows with dependencies,
 ### Installation
 
 ```bash
-npm install @modulq/plugin-workflows
+pnpm add --workspace @modulq/plugin-workflows
 ```
 
 ### Configuration
@@ -200,7 +202,7 @@ Automatic rollback when a workflow fails. When a step is dead-lettered, the saga
 ### Installation
 
 ```bash
-npm install @modulq/plugin-saga
+pnpm add --workspace @modulq/plugin-saga
 ```
 
 ### Configuration

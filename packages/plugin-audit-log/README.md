@@ -4,8 +4,10 @@
 
 ## Installation
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../../docs/installation.md#quick-install) first.
+
 ```bash
-npm install @modulq/plugin-audit-log
+pnpm add --workspace @modulq/plugin-audit-log
 ```
 
 ## Usage

@@ -2,6 +2,8 @@
 
 Modulq supports three storage backends. All implement the same `BackendAdapter` interface, so you can swap between them without changing application code.
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../installation.md#quick-install) first.
+
 ## When to Use Which
 
 | Backend | Best For | Tradeoffs |
@@ -19,7 +21,7 @@ Embedded storage using [better-sqlite3](https://github.com/WiseLibs/better-sqlit
 ### Installation
 
 ```bash
-npm install @modulq/backend-sqlite
+pnpm add --workspace @modulq/backend-sqlite
 ```
 
 ### Configuration
@@ -58,7 +60,7 @@ High-performance backend using [ioredis](https://github.com/redis/ioredis). Desi
 ### Installation
 
 ```bash
-npm install @modulq/backend-redis
+pnpm add --workspace @modulq/backend-redis
 ```
 
 ### Configuration
@@ -146,7 +148,7 @@ ACID-compliant relational backend using [pg](https://node-postgres.com/). Best f
 ### Installation
 
 ```bash
-npm install @modulq/backend-postgres
+pnpm add --workspace @modulq/backend-postgres
 ```
 
 ### Configuration
@@ -203,7 +205,7 @@ q.use(postgres({
 Use the Modulq CLI to migrate jobs between backends:
 
 ```bash
-npx modulq migrate \
+node packages/cli/dist/index.js migrate \
   --from sqlite:./jobs.db \
   --to redis://localhost:6379 \
   --dry-run

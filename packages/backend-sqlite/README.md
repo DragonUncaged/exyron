@@ -4,8 +4,10 @@
 
 ## Installation
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../../docs/installation.md#quick-install) first.
+
 ```bash
-npm install @modulq/core @modulq/backend-sqlite
+pnpm add --workspace @modulq/core @modulq/backend-sqlite
 ```
 
 ## Usage

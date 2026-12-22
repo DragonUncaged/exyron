@@ -2,10 +2,12 @@
 
 Provides per-tenant rate limiting, tiered configuration, and fair scheduling to prevent noisy-neighbor problems in SaaS applications.
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../installation.md#quick-install) first.
+
 ## Installation
 
 ```bash
-npm install @modulq/plugin-tenancy
+pnpm add --workspace @modulq/plugin-tenancy
 ```
 
 ## Configuration

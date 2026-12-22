@@ -2,6 +2,8 @@
 
 Transport plugins let you distribute job processing to remote workers over the network. The Modulq server manages the queue, while workers connect via gRPC or HTTP to fetch and complete jobs.
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../installation.md#quick-install) first.
+
 ## gRPC Workers
 
 Runs a gRPC server that remote workers connect to for dequeuing, acking, and nacking jobs.
@@ -9,7 +11,7 @@ Runs a gRPC server that remote workers connect to for dequeuing, acking, and nac
 ### Installation
 
 ```bash
-npm install @modulq/plugin-grpc-workers
+pnpm add --workspace @modulq/plugin-grpc-workers
 ```
 
 ### Configuration
@@ -73,7 +75,7 @@ Runs an HTTP server that remote workers connect to for dequeuing and completing 
 ### Installation
 
 ```bash
-npm install @modulq/plugin-http-workers
+pnpm add --workspace @modulq/plugin-http-workers
 ```
 
 ### Configuration

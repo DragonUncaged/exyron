@@ -1,5 +1,7 @@
 # Observability Plugins
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../installation.md#quick-install) first.
+
 ## OpenTelemetry Tracing
 
 Adds distributed tracing to job enqueue and process operations using the OpenTelemetry SDK. Trace context is propagated from producer (enqueue) to consumer (process) via job metadata.
@@ -7,7 +9,8 @@ Adds distributed tracing to job enqueue and process operations using the OpenTel
 ### Installation
 
 ```bash
-npm install @modulq/plugin-otel-tracing @opentelemetry/api @opentelemetry/sdk-trace-node @opentelemetry/sdk-trace-base
+pnpm add --workspace @modulq/plugin-otel-tracing
+pnpm add @opentelemetry/api @opentelemetry/sdk-trace-node @opentelemetry/sdk-trace-base
 ```
 
 ### Configuration
@@ -88,7 +91,8 @@ Exposes Prometheus-compatible metrics using [prom-client](https://github.com/sii
 ### Installation
 
 ```bash
-npm install @modulq/plugin-metrics prom-client
+pnpm add --workspace @modulq/plugin-metrics
+pnpm add prom-client
 ```
 
 ### Configuration
@@ -166,7 +170,7 @@ Tamper-evident, hash-chained audit trail for every job lifecycle event. Useful f
 ### Installation
 
 ```bash
-npm install @modulq/plugin-audit-log
+pnpm add --workspace @modulq/plugin-audit-log
 ```
 
 ### Configuration
@@ -273,7 +277,7 @@ Web-based monitoring UI for Modulq. View queues, jobs, and system health.
 ### Installation
 
 ```bash
-npm install @modulq/dashboard
+pnpm add --workspace @modulq/dashboard
 ```
 
 ### Configuration
