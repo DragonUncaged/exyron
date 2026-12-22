@@ -297,6 +297,13 @@ describe.skipIf(!POSTGRES_URL)('PostgresBackendAdapter – real Postgres', () =>
     pool = new Pool({ connectionString })
     await pool.query(`CREATE SCHEMA ${schema}`)
     schemaCreated = true
+
+    const { rows: [row] } = await pool.query<{ schema: string | null }>(
+      'SELECT current_schema() AS schema',
+    )
+    if (row?.schema !== schema) {
+      throw new Error(`Postgres test schema isolation failed: expected ${schema}, got ${row?.schema ?? 'no schema'}`)
+    }
   })
 
   afterAll(async () => {
