@@ -1,7 +1,7 @@
-import { PsyQueue } from 'psyqueue'
-import { redis } from '@psyqueue/backend-redis'
+import { Modulq } from '@modulq/core'
+import { redis } from '@modulq/backend-redis'
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(redis({ url: 'redis://127.0.0.1:6381' }))
 q.handle('x', async () => ({}))
 

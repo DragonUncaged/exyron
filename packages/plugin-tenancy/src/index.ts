@@ -1,5 +1,5 @@
-import type { PsyPlugin, Kernel } from '@psyqueue/core'
-import { RateLimitError } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel } from '@modulq/core'
+import { RateLimitError } from '@modulq/core'
 import { TierManager, type TierConfig } from './tiers.js'
 import { SlidingWindowRateLimiter } from './rate-limiter.js'
 import { FairScheduler, type SchedulingMode } from './fair-scheduler.js'
@@ -16,7 +16,7 @@ export interface TenancyOpts {
   scheduling: SchedulingMode
 }
 
-export function tenancy(opts: TenancyOpts): PsyPlugin {
+export function tenancy(opts: TenancyOpts): ModulqPlugin {
   const tierManager = new TierManager(opts.tiers, opts.resolveTier)
   const rateLimiter = new SlidingWindowRateLimiter()
 

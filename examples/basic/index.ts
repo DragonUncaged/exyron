@@ -1,18 +1,18 @@
 /**
- * Basic PsyQueue Example — Simple enqueue + process with SQLite
+ * Basic Modulq Example — Simple enqueue + process with SQLite
  *
  * Demonstrates:
- *   - Creating a PsyQueue instance
+ *   - Creating a Modulq instance
  *   - Registering the SQLite backend
  *   - Defining a job handler
  *   - Enqueueing and processing jobs
  */
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
 
 async function main() {
   // 1. Create queue instance
-  const q = new PsyQueue()
+  const q = new Modulq()
 
   // 2. Register the SQLite backend (in-memory for this demo)
   q.use(sqlite({ path: ':memory:' }))

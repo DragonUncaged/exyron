@@ -1,4 +1,4 @@
-import type { PsyPlugin, Kernel } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel } from '@modulq/core'
 import {
   Registry,
   Counter,
@@ -13,12 +13,12 @@ export interface MetricsOpts {
   registry?: Registry
 }
 
-export type MetricsPlugin = PsyPlugin & {
+export type MetricsPlugin = ModulqPlugin & {
   getRegistry(): Registry
 }
 
 export function metrics(opts?: MetricsOpts): MetricsPlugin {
-  const prefix = opts?.prefix ?? 'psyqueue'
+  const prefix = opts?.prefix ?? 'modulq'
   const registry = opts?.registry ?? new Registry()
 
   if (opts?.defaultLabels) {

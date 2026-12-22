@@ -1,8 +1,8 @@
-# PsyQueue vs Alternatives
+# Modulq vs Alternatives
 
 ## Feature Matrix
 
-| Feature | PsyQueue | BullMQ | Celery | Temporal | pg-boss |
+| Feature | Modulq | BullMQ | Celery | Temporal | pg-boss |
 |---------|----------|--------|--------|----------|---------|
 | **Language** | TypeScript | TypeScript | Python | Go/Java/TS | TypeScript |
 | **Storage** | SQLite/Redis/Postgres | Redis only | Redis/RabbitMQ | Custom (Cassandra/SQL) | Postgres only |
@@ -31,16 +31,16 @@
 
 ## Benchmark Results
 
-Measured with 5,000 jobs, concurrency:10, timing from enqueue to `job:completed` event (after ack). Both PsyQueue and BullMQ use the same methodology: enqueue all jobs first, then start a worker with concurrency:10 and measure until all `job:completed` events have fired.
+Measured with 5,000 jobs, concurrency:10, timing from enqueue to `job:completed` event (after ack). Both Modulq and BullMQ use the same methodology: enqueue all jobs first, then start a worker with concurrency:10 and measure until all `job:completed` events have fired.
 
-| Metric | PsyQueue (Redis) | BullMQ (Redis) |
+| Metric | Modulq (Redis) | BullMQ (Redis) |
 |--------|-------------------|----------------|
 | **Processing throughput** | **7,989 jobs/sec** | 6,187 jobs/sec |
 | Ratio | **1.29x faster** | baseline |
 
-### Why PsyQueue is faster
+### Why Modulq is faster
 
-1. **ackAndFetch fusion** -- PsyQueue acks the current job and dequeues the next in a single Lua script call (2 Redis round-trips per job vs 3 for separate ack + dequeue).
+1. **ackAndFetch fusion** -- Modulq acks the current job and dequeues the next in a single Lua script call (2 Redis round-trips per job vs 3 for separate ack + dequeue).
 2. **Hybrid list + sorted set** -- Default-priority jobs use RPUSH/RPOP lists (O(1)), priority jobs use sorted sets. BullMQ uses sorted sets for everything.
 3. **Hash field packing** -- Hot fields (id, status, priority, attempt) stay as individual hash fields for fast Lua access. Cold fields (backoff settings, workflow IDs, metadata) are packed into a single `_ext` JSON blob, reducing per-job hash fields from ~30 to 13.
 4. **Single dequeue loop** -- One loop with semaphore-controlled concurrency and a local job buffer, avoiding overhead of multiple independent polling loops.
@@ -52,13 +52,13 @@ Both systems are tested identically:
 1. Enqueue 5,000 jobs with a no-op handler.
 2. Start a worker with concurrency:10.
 3. Measure wall time until all jobs emit a `completed` event.
-4. For PsyQueue Redis: uses `startWorker()` with poll mode to match BullMQ's event-driven model.
+4. For Modulq Redis: uses `startWorker()` with poll mode to match BullMQ's event-driven model.
 
 Run the benchmark yourself: `npx tsx benchmarks/comparison.ts`
 
-## When to Choose PsyQueue
+## When to Choose Modulq
 
-**Choose PsyQueue when:**
+**Choose Modulq when:**
 
 - You want to start simple (SQLite) and grow to production (Redis/Postgres) without rewriting code.
 - You need a modular system where you only pay for what you use.
@@ -66,7 +66,7 @@ Run the benchmark yourself: `npx tsx benchmarks/comparison.ts`
 - You want DAG workflows with Saga compensation in your job queue.
 - You need enterprise features (audit logs, circuit breakers, schema versioning) that aren't available in simpler queues.
 - You prefer TypeScript-first tooling with full type safety.
-- You need high throughput -- PsyQueue beats BullMQ on Redis processing benchmarks.
+- You need high throughput -- Modulq beats BullMQ on Redis processing benchmarks.
 
 **Choose BullMQ when:**
 
@@ -95,11 +95,11 @@ Run the benchmark yourself: `npx tsx benchmarks/comparison.ts`
 
 ## Migration from BullMQ
 
-BullMQ and PsyQueue share similar concepts. Here's a mapping:
+BullMQ and Modulq share similar concepts. Here's a mapping:
 
-| BullMQ | PsyQueue |
+| BullMQ | Modulq |
 |--------|----------|
-| `new Queue('name')` | `new PsyQueue()` |
+| `new Queue('name')` | `new Modulq()` |
 | `queue.add('job', data)` | `q.enqueue('job', data)` |
 | `new Worker('name', handler, { concurrency: 10 })` | `q.handle('name', handler)` + `q.startWorker('name', { concurrency: 10 })` |
 | `worker.on('completed', ...)` | `q.events.on('job:completed', ...)` |
@@ -111,17 +111,17 @@ BullMQ and PsyQueue share similar concepts. Here's a mapping:
 
 ### Key Differences
 
-1. **Backend**: BullMQ is Redis-only. PsyQueue supports SQLite, Redis, and Postgres.
-2. **Worker model**: BullMQ has a separate `Worker` class with built-in polling. PsyQueue uses `q.handle()` + `q.startWorker()` for production or `q.processNext()` for simple use cases.
-3. **Plugins**: BullMQ features are built-in. PsyQueue features are opt-in plugins.
-4. **Multi-tenancy**: BullMQ has no native multi-tenancy. PsyQueue has a dedicated tenancy plugin.
-5. **Performance**: PsyQueue processes 7,989 jobs/sec vs BullMQ's 6,187 jobs/sec (1.29x faster) thanks to ackAndFetch fusion and the hybrid list + sorted-set model.
+1. **Backend**: BullMQ is Redis-only. Modulq supports SQLite, Redis, and Postgres.
+2. **Worker model**: BullMQ has a separate `Worker` class with built-in polling. Modulq uses `q.handle()` + `q.startWorker()` for production or `q.processNext()` for simple use cases.
+3. **Plugins**: BullMQ features are built-in. Modulq features are opt-in plugins.
+4. **Multi-tenancy**: BullMQ has no native multi-tenancy. Modulq has a dedicated tenancy plugin.
+5. **Performance**: Modulq processes 7,989 jobs/sec vs BullMQ's 6,187 jobs/sec (1.29x faster) thanks to ackAndFetch fusion and the hybrid list + sorted-set model.
 
 ## Migration from pg-boss
 
-| pg-boss | PsyQueue |
+| pg-boss | Modulq |
 |---------|----------|
-| `new PgBoss(config)` | `new PsyQueue()` + `q.use(postgres(config))` |
+| `new PgBoss(config)` | `new Modulq()` + `q.use(postgres(config))` |
 | `boss.send('queue', data)` | `q.enqueue('queue', data)` |
 | `boss.work('queue', handler)` | `q.handle('queue', handler)` |
 | `boss.schedule('queue', '* * * * *')` | `q.enqueue('queue', {}, { cron: '* * * * *' })` |
@@ -129,6 +129,6 @@ BullMQ and PsyQueue share similar concepts. Here's a mapping:
 
 ### Key Differences
 
-1. **Storage**: pg-boss is Postgres-only. PsyQueue supports multiple backends.
-2. **Polling**: pg-boss handles polling internally. With PsyQueue you use `startWorker()` for continuous processing or `processNext()` for simple use cases.
-3. **Features**: PsyQueue offers workflows, tenancy, circuit breakers, and many other features not available in pg-boss.
+1. **Storage**: pg-boss is Postgres-only. Modulq supports multiple backends.
+2. **Polling**: pg-boss handles polling internally. With Modulq you use `startWorker()` for continuous processing or `processNext()` for simple use cases.
+3. **Features**: Modulq offers workflows, tenancy, circuit breakers, and many other features not available in pg-boss.

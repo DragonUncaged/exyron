@@ -45,49 +45,49 @@ importers:
 
   benchmarks:
     dependencies:
-      '@psyqueue/backend-redis':
+      '@modulq/backend-redis':
         specifier: workspace:*
         version: link:../packages/backend-redis
-      '@psyqueue/backend-sqlite':
+      '@modulq/backend-sqlite':
         specifier: workspace:*
         version: link:../packages/backend-sqlite
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../packages/core
-      '@psyqueue/dashboard':
+      '@modulq/dashboard':
         specifier: workspace:*
         version: link:../packages/dashboard
-      '@psyqueue/plugin-audit-log':
+      '@modulq/plugin-audit-log':
         specifier: workspace:*
         version: link:../packages/plugin-audit-log
-      '@psyqueue/plugin-chaos':
+      '@modulq/plugin-chaos':
         specifier: workspace:*
         version: link:../packages/plugin-chaos
-      '@psyqueue/plugin-circuit-breaker':
+      '@modulq/plugin-circuit-breaker':
         specifier: workspace:*
         version: link:../packages/plugin-circuit-breaker
-      '@psyqueue/plugin-exactly-once':
+      '@modulq/plugin-exactly-once':
         specifier: workspace:*
         version: link:../packages/plugin-exactly-once
-      '@psyqueue/plugin-job-fusion':
+      '@modulq/plugin-job-fusion':
         specifier: workspace:*
         version: link:../packages/plugin-job-fusion
-      '@psyqueue/plugin-metrics':
+      '@modulq/plugin-metrics':
         specifier: workspace:*
         version: link:../packages/plugin-metrics
-      '@psyqueue/plugin-saga':
+      '@modulq/plugin-saga':
         specifier: workspace:*
         version: link:../packages/plugin-saga
-      '@psyqueue/plugin-scheduler':
+      '@modulq/plugin-scheduler':
         specifier: workspace:*
         version: link:../packages/plugin-scheduler
-      '@psyqueue/plugin-schema-versioning':
+      '@modulq/plugin-schema-versioning':
         specifier: workspace:*
         version: link:../packages/plugin-schema-versioning
-      '@psyqueue/plugin-tenancy':
+      '@modulq/plugin-tenancy':
         specifier: workspace:*
         version: link:../packages/plugin-tenancy
-      '@psyqueue/plugin-workflows':
+      '@modulq/plugin-workflows':
         specifier: workspace:*
         version: link:../packages/plugin-workflows
       express:
@@ -116,10 +116,10 @@ importers:
 
   benchmarks/k6:
     dependencies:
-      '@psyqueue/backend-redis':
+      '@modulq/backend-redis':
         specifier: workspace:*
         version: link:../../packages/backend-redis
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../../packages/core
       bullmq:
@@ -138,43 +138,43 @@ importers:
 
   examples/basic:
     dependencies:
-      '@psyqueue/backend-sqlite':
+      '@modulq/backend-sqlite':
         specifier: workspace:*
         version: link:../../packages/backend-sqlite
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../../packages/core
 
   examples/saas-multi-tenant:
     dependencies:
-      '@psyqueue/backend-sqlite':
+      '@modulq/backend-sqlite':
         specifier: workspace:*
         version: link:../../packages/backend-sqlite
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@psyqueue/plugin-tenancy':
+      '@modulq/plugin-tenancy':
         specifier: workspace:*
         version: link:../../packages/plugin-tenancy
 
   examples/workflow-saga:
     dependencies:
-      '@psyqueue/backend-sqlite':
+      '@modulq/backend-sqlite':
         specifier: workspace:*
         version: link:../../packages/backend-sqlite
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../../packages/core
-      '@psyqueue/plugin-saga':
+      '@modulq/plugin-saga':
         specifier: workspace:*
         version: link:../../packages/plugin-saga
-      '@psyqueue/plugin-workflows':
+      '@modulq/plugin-workflows':
         specifier: workspace:*
         version: link:../../packages/plugin-workflows
 
   packages/backend-postgres:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
       pg:
@@ -190,7 +190,7 @@ importers:
 
   packages/backend-redis:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
       ioredis:
@@ -203,7 +203,7 @@ importers:
 
   packages/backend-sqlite:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
       better-sqlite3:
@@ -219,7 +219,7 @@ importers:
 
   packages/cli:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
       commander:
@@ -245,7 +245,7 @@ importers:
 
   packages/dashboard:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
       express:
@@ -282,7 +282,7 @@ importers:
 
   packages/plugin-audit-log:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
     devDependencies:
@@ -292,7 +292,7 @@ importers:
 
   packages/plugin-backpressure:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
     devDependencies:
@@ -302,7 +302,7 @@ importers:
 
   packages/plugin-chaos:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
     devDependencies:
@@ -312,7 +312,7 @@ importers:
 
   packages/plugin-circuit-breaker:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
     devDependencies:
@@ -322,7 +322,7 @@ importers:
 
   packages/plugin-crash-recovery:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
     devDependencies:
@@ -332,7 +332,7 @@ importers:
 
   packages/plugin-deadline-priority:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
     devDependencies:
@@ -342,7 +342,7 @@ importers:
 
   packages/plugin-exactly-once:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
     devDependencies:
@@ -358,7 +358,7 @@ importers:
       '@grpc/proto-loader':
         specifier: ^0.7.13
         version: 0.7.15
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
     devDependencies:
@@ -368,7 +368,7 @@ importers:
 
   packages/plugin-http-workers:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
     devDependencies:
@@ -378,7 +378,7 @@ importers:
 
   packages/plugin-job-fusion:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
     devDependencies:
@@ -388,7 +388,7 @@ importers:
 
   packages/plugin-metrics:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
       prom-client:
@@ -401,7 +401,7 @@ importers:
 
   packages/plugin-offline-sync:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
       better-sqlite3:
@@ -417,6 +417,9 @@ importers:
 
   packages/plugin-otel-tracing:
     dependencies:
+      '@modulq/core':
+        specifier: workspace:*
+        version: link:../core
       '@opentelemetry/api':
         specifier: ^1.9.0
         version: 1.9.0
@@ -426,9 +429,6 @@ importers:
       '@opentelemetry/sdk-trace-node':
         specifier: ^1.30.0
         version: 1.30.1(@opentelemetry/api@1.9.0)
-      '@psyqueue/core':
-        specifier: workspace:*
-        version: link:../core
     devDependencies:
       vitest:
         specifier: ^3.0.0
@@ -436,10 +436,10 @@ importers:
 
   packages/plugin-saga:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
-      '@psyqueue/plugin-workflows':
+      '@modulq/plugin-workflows':
         specifier: workspace:*
         version: link:../plugin-workflows
     devDependencies:
@@ -449,7 +449,7 @@ importers:
 
   packages/plugin-scheduler:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
       cron-parser:
@@ -462,7 +462,7 @@ importers:
 
   packages/plugin-schema-versioning:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
       zod:
@@ -475,7 +475,7 @@ importers:
 
   packages/plugin-tenancy:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
     devDependencies:
@@ -485,7 +485,7 @@ importers:
 
   packages/plugin-workflows:
     dependencies:
-      '@psyqueue/core':
+      '@modulq/core':
         specifier: workspace:*
         version: link:../core
     devDependencies:

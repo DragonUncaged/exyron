@@ -1,5 +1,5 @@
-import { PsyQueue } from 'psyqueue'
-import { redis } from '@psyqueue/backend-redis'
+import { Modulq } from '@modulq/core'
+import { redis } from '@modulq/backend-redis'
 import RedisModule from 'ioredis'
 const Redis = (RedisModule as any).default ?? RedisModule
 
@@ -17,11 +17,11 @@ async function flushRedis() {
 
 process.stdout.write('\n=== Battle 9: Stale Job Recovery ===\n\n')
 
-// ── PsyQueue ──
-process.stdout.write('PsyQueue: ')
+// ── Modulq ──
+process.stdout.write('Modulq: ')
 await flushRedis()
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(redis({ url: `redis://${REDIS_HOST}:${REDIS_PORT}` }))
 q.handle('stale', async () => ({ ok: true }))
 await q.start()
@@ -49,11 +49,11 @@ for (let i = 0; i < STALE; i++) {
 }
 await q.stop()
 
-const psyPass = active.length === STALE && recovered.length === STALE && processed === STALE
-process.stdout.write(`${processed} re-processed → ${psyPass ? 'PASS' : 'FAIL'}\n`)
+const modulqPass = active.length === STALE && recovered.length === STALE && processed === STALE
+process.stdout.write(`${processed} re-processed → ${modulqPass ? 'PASS' : 'FAIL'}\n`)
 
 // ── BullMQ ──
-process.stdout.write('BullMQ:   ')
+process.stdout.write('BullMQ: ')
 await flushRedis()
 
 const { Queue, Worker } = await import('bullmq')
@@ -85,7 +85,7 @@ w.on('completed', () => { completed++ })
 const deadline = Date.now() + 30_000
 while (completed < STALE && Date.now() < deadline) {
   await sleep(500)
-  process.stdout.write(`\rBullMQ:   ${picked} picked, ${stalled} stalled, ${completed}/${STALE} completed...`)
+  process.stdout.write(`\rBullMQ: ${picked} picked, ${stalled} stalled, ${completed}/${STALE} completed...`)
 }
 
 await w.close().catch(() => {})
@@ -93,7 +93,7 @@ await bq.obliterate({ force: true }).catch(() => {})
 await bq.close()
 
 const bmqPass = completed === STALE
-process.stdout.write(`\rBullMQ:   ${picked} picked, ${stalled} stalled, ${completed}/${STALE} completed → ${bmqPass ? 'PASS' : 'FAIL'}    \n`)
+process.stdout.write(`\rBullMQ: ${picked} picked, ${stalled} stalled, ${completed}/${STALE} completed → ${bmqPass ? 'PASS' : 'FAIL'}    \n`)
 
-process.stdout.write(`\nResult: PsyQueue ${psyPass ? 'PASS' : 'FAIL'} | BullMQ ${bmqPass ? 'PASS' : 'FAIL'}\n`)
+process.stdout.write(`\nResult: Modulq ${modulqPass ? 'PASS' : 'FAIL'} | BullMQ ${bmqPass ? 'PASS' : 'FAIL'}\n`)
 process.exit(0)

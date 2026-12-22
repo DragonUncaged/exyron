@@ -1,20 +1,22 @@
-# @psyqueue/backend-sqlite
+# @modulq/backend-sqlite
 
-> SQLite backend for PsyQueue. Zero-infrastructure embedded storage using better-sqlite3.
+> SQLite backend for Modulq. Zero-infrastructure embedded storage using better-sqlite3.
 
 ## Installation
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../../docs/installation.md#quick-install) first.
+
 ```bash
-npm install psyqueue @psyqueue/backend-sqlite
+pnpm add --workspace @modulq/core @modulq/backend-sqlite
 ```
 
 ## Usage
 
 ```typescript
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(sqlite({ path: './jobs.db' }))
 
 await q.start()

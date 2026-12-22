@@ -1,12 +1,12 @@
 /**
- * EDGE CASE TORTURE TEST — PsyQueue on Redis
+ * EDGE CASE TORTURE TEST — Modulq on Redis
  *
  * Tests every weird, broken, and adversarial scenario we can think of.
  * All on real Redis. Every test must PASS or we have a bug.
  */
 
-import { PsyQueue } from 'psyqueue'
-import { redis } from '@psyqueue/backend-redis'
+import { Modulq } from '@modulq/core'
+import { redis } from '@modulq/backend-redis'
 import RedisModule from 'ioredis'
 const Redis = (RedisModule as any).default ?? RedisModule
 
@@ -27,7 +27,7 @@ function assert(ok: boolean, name: string, detail = '') {
 }
 
 async function makeQ() {
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(redis({ url: REDIS }))
   return q
 }
@@ -138,8 +138,8 @@ async function test_queueNames() {
 async function test_concurrentDedup() {
   process.stdout.write('\n=== Concurrent Idempotency ===\n')
   await flush()
-  const { exactlyOnce } = await import('@psyqueue/plugin-exactly-once')
-  const q = new PsyQueue()
+  const { exactlyOnce } = await import('@modulq/plugin-exactly-once')
+  const q = new Modulq()
   q.use(redis({ url: REDIS }))
   q.use(exactlyOnce({ window: '1h' }))
   let execCount = 0
@@ -204,8 +204,8 @@ async function test_undefinedReturn() {
 async function test_throwNonError() {
   process.stdout.write('\n=== Throw Non-Error (string, number, object) ===\n')
   await flush()
-  const { scheduler } = await import('@psyqueue/plugin-scheduler')
-  const q = new PsyQueue()
+  const { scheduler } = await import('@modulq/plugin-scheduler')
+  const q = new Modulq()
   q.use(redis({ url: REDIS }))
   q.use(scheduler({ pollInterval: 5 })) // need scheduler for retry delay → ready promotion
   let attempt = 0
@@ -427,8 +427,8 @@ async function test_enqueueAfterStop() {
 async function test_uniqueIdempotency() {
   process.stdout.write('\n=== 1000 Unique Idempotency Keys ===\n')
   await flush()
-  const { exactlyOnce } = await import('@psyqueue/plugin-exactly-once')
-  const q = new PsyQueue()
+  const { exactlyOnce } = await import('@modulq/plugin-exactly-once')
+  const q = new Modulq()
   q.use(redis({ url: REDIS }))
   q.use(exactlyOnce({ window: '1h' }))
   let count = 0
@@ -487,8 +487,8 @@ async function test_bulkEnqueue() {
 async function test_circuitFlapping() {
   process.stdout.write('\n=== Circuit Breaker Flapping ===\n')
   await flush()
-  const { circuitBreaker } = await import('@psyqueue/plugin-circuit-breaker')
-  const q = new PsyQueue()
+  const { circuitBreaker } = await import('@modulq/plugin-circuit-breaker')
+  const q = new Modulq()
   q.use(redis({ url: REDIS }))
   q.use(circuitBreaker({
     breakers: {
@@ -557,7 +557,7 @@ async function test_contextModification() {
 // ================================================================
 async function main() {
   process.stdout.write('\n╔══════════════════════════════════════════════════════╗\n')
-  process.stdout.write('║        EDGE CASE TORTURE TEST — PsyQueue on Redis    ║\n')
+  process.stdout.write('║        EDGE CASE TORTURE TEST — Modulq on Redis      ║\n')
   process.stdout.write('╚══════════════════════════════════════════════════════╝\n')
 
   await test_payloads()

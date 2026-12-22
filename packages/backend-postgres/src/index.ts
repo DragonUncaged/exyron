@@ -1,10 +1,10 @@
-import type { PsyPlugin, Kernel } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel } from '@modulq/core'
 import { PostgresBackendAdapter } from './adapter.js'
 import type { PostgresAdapterOpts } from './adapter.js'
 
 export type { PostgresAdapterOpts }
 
-export function postgres(opts: PostgresAdapterOpts = {}): PsyPlugin {
+export function postgres(opts: PostgresAdapterOpts = {}): ModulqPlugin {
   const adapter = new PostgresBackendAdapter(opts)
   return {
     name: 'backend-postgres',

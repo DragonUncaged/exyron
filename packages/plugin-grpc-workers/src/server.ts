@@ -3,7 +3,7 @@ import * as protoLoader from '@grpc/proto-loader'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import type { BackendAdapter, DequeuedJob } from '@psyqueue/core'
+import type { BackendAdapter, DequeuedJob } from '@modulq/core'
 
 export interface GrpcServerOpts {
   port: number
@@ -41,7 +41,7 @@ function buildProtoDefinition(): string {
   return `
 syntax = "proto3";
 
-package psyqueue;
+package modulq;
 
 service WorkerService {
   rpc FetchJobs (FetchRequest) returns (FetchResponse);
@@ -134,7 +134,7 @@ export class GrpcWorkerServer {
     const protoContent = buildProtoDefinition()
 
     const tmpDir = os.tmpdir()
-    const protoPath = path.join(tmpDir, `psyqueue-worker-${Date.now()}.proto`)
+    const protoPath = path.join(tmpDir, `modulq-worker-${Date.now()}.proto`)
     fs.writeFileSync(protoPath, protoContent)
 
     const packageDefinition = protoLoader.loadSync(protoPath, {
@@ -148,8 +148,8 @@ export class GrpcWorkerServer {
     try { fs.unlinkSync(protoPath) } catch { /* ignore */ }
 
     const proto = grpc.loadPackageDefinition(packageDefinition) as Record<string, unknown>
-    const psyqueuePkg = proto['psyqueue'] as Record<string, unknown>
-    const WorkerService = psyqueuePkg['WorkerService'] as grpc.ServiceClientConstructor
+    const modulqPkg = proto['modulq'] as Record<string, unknown>
+    const WorkerService = modulqPkg['WorkerService'] as grpc.ServiceClientConstructor
 
     this.server.addService(WorkerService.service, {
       FetchJobs: this.handleFetchJobs.bind(this),

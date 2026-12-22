@@ -1,28 +1,14 @@
-import { describe, it, expect, beforeAll, afterEach } from 'vitest'
-import { PsyQueue } from '../src/kernel.js'
+import { randomUUID } from 'node:crypto'
+import { Redis } from 'ioredis'
+import { describe, it, expect, afterAll, afterEach } from 'vitest'
+import { Modulq } from '../src/kernel.js'
 import { QueueEvents } from '../src/queue-events.js'
 import { redis } from '../../backend-redis/src/index.js'
 import type { QueueEventData } from '../src/queue-events.js'
 
-const REDIS = 'redis://127.0.0.1:6381'
-
-// ─── Availability check ─────────────────────────────────────────────────────
-
-let redisAvailable = false
-
-beforeAll(async () => {
-  try {
-    const IORedis = (await import('ioredis')).default
-    const Redis = (IORedis as any).default ?? IORedis
-    const client = new Redis({ host: '127.0.0.1', port: 6381, connectTimeout: 2000, lazyConnect: true, maxRetriesPerRequest: 1, retryStrategy: () => null })
-    await client.connect()
-    await client.ping()
-    await client.quit()
-    redisAvailable = true
-  } catch {
-    // Redis not available on port 6381 — tests will be skipped
-  }
-})
+// These tests run only against a server named explicitly in REDIS_URL.
+const REDIS_URL = process.env['REDIS_URL']
+const REDIS = REDIS_URL ?? ''
 
 function sleep(ms: number): Promise<void> {
   return new Promise(r => setTimeout(r, ms))
@@ -30,7 +16,11 @@ function sleep(ms: number): Promise<void> {
 
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
-describe('QueueEvents (cross-process)', () => {
+describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
+  const prefix = `modulq-queue-events-test-${randomUUID()}`
+  const redisOptions = { url: REDIS, keyPrefix: prefix }
+  const eventOptions = { url: REDIS, prefix }
+  const client = new Redis(REDIS, { lazyConnect: true })
   const cleanups: Array<() => Promise<void>> = []
 
   afterEach(async () => {
@@ -40,26 +30,37 @@ describe('QueueEvents (cross-process)', () => {
     cleanups.length = 0
   })
 
-  it('receives completed event from a different PsyQueue instance', async () => {
-    if (!redisAvailable) return
+  afterAll(async () => {
+    try {
+      let cursor = '0'
+      do {
+        const [nextCursor, keys] = await client.scan(cursor, 'MATCH', `${prefix}:*`)
+        if (keys.length > 0) await client.del(...keys)
+        cursor = nextCursor
+      } while (cursor !== '0')
+    } finally {
+      client.disconnect()
+    }
+  })
 
+  it('receives completed event from a different Modulq instance', async () => {
     // Instance A: enqueuer
-    const enqueuer = new PsyQueue()
-    enqueuer.use(redis({ url: REDIS }))
-    await enqueuer.start()
+    const enqueuer = new Modulq()
+    enqueuer.use(redis(redisOptions))
     cleanups.push(() => enqueuer.stop())
+    await enqueuer.start()
 
     // Instance B: worker
-    const worker = new PsyQueue()
-    worker.use(redis({ url: REDIS }))
+    const worker = new Modulq()
+    worker.use(redis(redisOptions))
     worker.handle('cross-complete', async () => ({ result: 42 }))
-    await worker.start()
     cleanups.push(() => worker.stop())
+    await worker.start()
 
     // QueueEvents: subscriber (could be on Server C)
-    const events = new QueueEvents({ url: REDIS, queue: 'cross-complete' })
-    await events.start()
+    const events = new QueueEvents({ ...eventOptions, queue: 'cross-complete' })
     cleanups.push(() => events.stop())
+    await events.start()
 
     let received: QueueEventData | null = null
     events.on('completed', (data) => { received = data })
@@ -79,17 +80,15 @@ describe('QueueEvents (cross-process)', () => {
   })
 
   it('receives failed event when job goes to dead letter', async () => {
-    if (!redisAvailable) return
-
-    const q = new PsyQueue()
-    q.use(redis({ url: REDIS }))
+    const q = new Modulq()
+    q.use(redis(redisOptions))
     q.handle('cross-fail', async () => { throw new Error('boom') })
-    await q.start()
     cleanups.push(() => q.stop())
+    await q.start()
 
-    const events = new QueueEvents({ url: REDIS, queue: 'cross-fail' })
-    await events.start()
+    const events = new QueueEvents({ ...eventOptions, queue: 'cross-fail' })
     cleanups.push(() => events.stop())
+    await events.start()
 
     let received: QueueEventData | null = null
     events.on('failed', (data) => { received = data })
@@ -106,17 +105,15 @@ describe('QueueEvents (cross-process)', () => {
   })
 
   it('wildcard listener receives all event types', async () => {
-    if (!redisAvailable) return
-
-    const q = new PsyQueue()
-    q.use(redis({ url: REDIS }))
+    const q = new Modulq()
+    q.use(redis(redisOptions))
     q.handle('cross-wildcard', async () => ({ ok: true }))
-    await q.start()
     cleanups.push(() => q.stop())
+    await q.start()
 
-    const events = new QueueEvents({ url: REDIS, queue: 'cross-wildcard' })
-    await events.start()
+    const events = new QueueEvents({ ...eventOptions, queue: 'cross-wildcard' })
     cleanups.push(() => events.stop())
+    await events.start()
 
     const received: QueueEventData[] = []
     events.on('*', (data) => { received.push(data) })
@@ -131,17 +128,15 @@ describe('QueueEvents (cross-process)', () => {
   })
 
   it('waitUntilFinished resolves with job result', async () => {
-    if (!redisAvailable) return
-
-    const q = new PsyQueue()
-    q.use(redis({ url: REDIS }))
+    const q = new Modulq()
+    q.use(redis(redisOptions))
     q.handle('wait-test', async () => ({ answer: 42 }))
-    await q.start()
     cleanups.push(() => q.stop())
+    await q.start()
 
-    const events = new QueueEvents({ url: REDIS, queue: 'wait-test' })
-    await events.start()
+    const events = new QueueEvents({ ...eventOptions, queue: 'wait-test' })
     cleanups.push(() => events.stop())
+    await events.start()
 
     const jobId = await q.enqueue('wait-test', {})
 
@@ -157,50 +152,42 @@ describe('QueueEvents (cross-process)', () => {
   })
 
   it('waitUntilFinished rejects on failure', async () => {
-    if (!redisAvailable) return
-
-    const q = new PsyQueue()
-    q.use(redis({ url: REDIS }))
+    const q = new Modulq()
+    q.use(redis(redisOptions))
     q.handle('wait-fail', async () => { throw new Error('boom') })
-    await q.start()
     cleanups.push(() => q.stop())
+    await q.start()
 
-    const events = new QueueEvents({ url: REDIS, queue: 'wait-fail' })
-    await events.start()
+    const events = new QueueEvents({ ...eventOptions, queue: 'wait-fail' })
     cleanups.push(() => events.stop())
+    await events.start()
 
     const jobId = await q.enqueue('wait-fail', {}, { maxRetries: 1 })
 
-    const resultPromise = events.waitUntilFinished(jobId, 5000)
-
-    await sleep(50)
-    await q.processNext('wait-fail')
-
-    await expect(resultPromise).rejects.toThrow()
+    await Promise.all([
+      expect(events.waitUntilFinished(jobId, 5000)).rejects.toThrow('boom'),
+      q.processNext('wait-fail'),
+    ])
   })
 
   it('waitUntilFinished times out', async () => {
-    if (!redisAvailable) return
-
-    const events = new QueueEvents({ url: REDIS, queue: 'timeout-test' })
-    await events.start()
+    const events = new QueueEvents({ ...eventOptions, queue: 'timeout-test' })
     cleanups.push(() => events.stop())
+    await events.start()
 
     await expect(events.waitUntilFinished('nonexistent', 500)).rejects.toThrow('did not finish')
   })
 
   it('off() removes a handler', async () => {
-    if (!redisAvailable) return
-
-    const q = new PsyQueue()
-    q.use(redis({ url: REDIS }))
+    const q = new Modulq()
+    q.use(redis(redisOptions))
     q.handle('off-test', async () => ({ ok: true }))
-    await q.start()
     cleanups.push(() => q.stop())
+    await q.start()
 
-    const events = new QueueEvents({ url: REDIS, queue: 'off-test' })
-    await events.start()
+    const events = new QueueEvents({ ...eventOptions, queue: 'off-test' })
     cleanups.push(() => events.stop())
+    await events.start()
 
     let count = 0
     const handler = () => { count++ }
@@ -216,25 +203,24 @@ describe('QueueEvents (cross-process)', () => {
   })
 
   it('stream backup stores events for reconnect catch-up', async () => {
-    if (!redisAvailable) return
-
-    const q = new PsyQueue()
-    q.use(redis({ url: REDIS }))
+    const q = new Modulq()
+    q.use(redis(redisOptions))
     q.handle('stream-test', async () => ({ streamed: true }))
-    await q.start()
     cleanups.push(() => q.stop())
+    await q.start()
 
     // Process a job to generate a stream entry
-    await q.enqueue('stream-test', {})
+    const jobId = await q.enqueue('stream-test', {})
     await q.processNext('stream-test')
 
-    // Verify stream has entries
-    const IORedis = (await import('ioredis')).default
-    const Redis = (IORedis as any).default ?? IORedis
-    const verifyClient = new Redis(REDIS)
-    cleanups.push(async () => { await verifyClient.quit() })
-
-    const streamLen = await verifyClient.xlen('psyqueue:stream-test:events:stream')
-    expect(streamLen).toBeGreaterThanOrEqual(1)
+    const entries = await client.xrange(`${prefix}:stream-test:events:stream`, '-', '+')
+    const events = entries.map(([, fields]) => {
+      const event: Record<string, string> = {}
+      for (let i = 0; i < fields.length; i += 2) {
+        event[fields[i]!] = fields[i + 1]!
+      }
+      return event
+    })
+    expect(events).toContainEqual(expect.objectContaining({ event: 'completed', jobId }))
   })
 })

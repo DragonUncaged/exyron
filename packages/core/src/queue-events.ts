@@ -1,10 +1,10 @@
 /**
- * Cross-process event listener for PsyQueue.
+ * Cross-process event listener for Modulq.
  *
  * Unlike q.events.on() which is in-process only, QueueEvents works across
  * multiple servers/processes via Redis Pub/Sub + Stream backup.
  *
- * Primary path: SUBSCRIBE psyqueue:{queue}:events -> instant delivery via Pub/Sub.
+ * Primary path: SUBSCRIBE modulq:{queue}:events -> instant delivery via Pub/Sub.
  * On reconnect: XREAD from lastStreamId to catch up on missed events.
  *
  * Requires 1 dedicated Redis connection (SUBSCRIBE blocks the connection) and
@@ -22,7 +22,7 @@ export interface QueueEventsOpts {
   url: string
   /** Queue name to subscribe to */
   queue: string
-  /** Key prefix (default: 'psyqueue') */
+  /** Key prefix (default: 'modulq') */
   prefix?: string
   /** Stream MAXLEN for backup (default: 500) */
   streamMaxLen?: number
@@ -51,7 +51,7 @@ export class QueueEvents {
   private streamKey: string
 
   constructor(private opts: QueueEventsOpts) {
-    const prefix = opts.prefix ?? 'psyqueue'
+    const prefix = opts.prefix ?? 'modulq'
     this.channel = `${prefix}:${opts.queue}:events`
     this.streamKey = `${prefix}:${opts.queue}:events:stream`
   }

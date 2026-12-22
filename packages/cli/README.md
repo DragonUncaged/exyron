@@ -1,35 +1,40 @@
-# @psyqueue/cli
+# @modulq/cli
 
-> Command-line tools for PsyQueue. Migrate backends, replay dead letters, and verify audit logs.
+> Command-line previews for Modulq.
 
 ## Installation
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../../docs/installation.md#quick-install) first.
+
 ```bash
-npm install -g @psyqueue/cli
+# From the repo root
+node packages/cli/dist/index.js --help
 ```
 
 ## Commands
 
+The `migrate`, `audit verify`, and `replay` previews only print a plan.
+
 ### migrate
 
-Migrate jobs between backends.
+Preview a job migration between backends.
 
 ```bash
-psyqueue migrate --from sqlite:./jobs.db --to redis://localhost:6379 --dry-run
+node packages/cli/dist/index.js migrate --from sqlite:./jobs.db --to redis://localhost:6379 --dry-run
 ```
 
 | Flag | Description |
 |------|-------------|
 | `--from <uri>` | Source backend URI |
 | `--to <uri>` | Destination backend URI |
-| `--dry-run` | Preview without executing |
+| `--dry-run` | Mark the printed plan as a dry run |
 
 ### replay
 
-Replay dead-lettered jobs.
+Preview a replay of dead-lettered jobs.
 
 ```bash
-psyqueue replay --queue email.send --limit 100
+node packages/cli/dist/index.js replay --queue email.send --limit 100
 ```
 
 | Flag | Description |
@@ -39,10 +44,10 @@ psyqueue replay --queue email.send --limit 100
 
 ### audit verify
 
-Verify audit log hash chain integrity.
+Preview an audit log hash chain verification.
 
 ```bash
-psyqueue audit verify --store ./audit.log
+node packages/cli/dist/index.js audit verify --store ./audit.log
 ```
 
 | Flag | Description |

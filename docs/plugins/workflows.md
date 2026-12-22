@@ -1,5 +1,7 @@
 # Workflow Plugins
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../installation.md#quick-install) first.
+
 ## Workflows
 
 DAG-based workflow orchestration. Define multi-step workflows with dependencies, conditional branching, and automatic step scheduling.
@@ -7,13 +9,13 @@ DAG-based workflow orchestration. Define multi-step workflows with dependencies,
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-workflows
+pnpm add --workspace @modulq/plugin-workflows
 ```
 
 ### Configuration
 
 ```typescript
-import { workflows, workflow } from '@psyqueue/plugin-workflows'
+import { workflows, workflow } from '@modulq/plugin-workflows'
 
 q.use(workflows())
 ```
@@ -27,7 +29,7 @@ The `workflows()` factory takes no configuration options. The plugin is configur
 Use the `workflow()` builder to define a DAG of steps:
 
 ```typescript
-import { workflow } from '@psyqueue/plugin-workflows'
+import { workflow } from '@modulq/plugin-workflows'
 
 const orderWorkflow = workflow('order.process')
   .step('validate', async (ctx) => {
@@ -200,13 +202,13 @@ Automatic rollback when a workflow fails. When a step is dead-lettered, the saga
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-saga
+pnpm add --workspace @modulq/plugin-saga
 ```
 
 ### Configuration
 
 ```typescript
-import { saga } from '@psyqueue/plugin-saga'
+import { saga } from '@modulq/plugin-saga'
 
 q.use(workflows())
 q.use(saga())

@@ -1,5 +1,5 @@
 export const SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS psyqueue_jobs (
+CREATE TABLE IF NOT EXISTS modulq_jobs (
   id TEXT PRIMARY KEY,
   queue TEXT NOT NULL,
   name TEXT NOT NULL,
@@ -33,28 +33,28 @@ CREATE TABLE IF NOT EXISTS psyqueue_jobs (
   completed_at TIMESTAMPTZ
 );
 
-CREATE INDEX IF NOT EXISTS idx_psyqueue_jobs_dequeue
-  ON psyqueue_jobs (queue, status, priority DESC, created_at ASC);
+CREATE INDEX IF NOT EXISTS idx_modulq_jobs_dequeue
+  ON modulq_jobs (queue, status, priority DESC, created_at ASC);
 
-CREATE INDEX IF NOT EXISTS idx_psyqueue_jobs_scheduled
-  ON psyqueue_jobs (run_at)
+CREATE INDEX IF NOT EXISTS idx_modulq_jobs_scheduled
+  ON modulq_jobs (run_at)
   WHERE status = 'scheduled';
 
-CREATE INDEX IF NOT EXISTS idx_psyqueue_jobs_tenant
-  ON psyqueue_jobs (tenant_id, queue, status);
+CREATE INDEX IF NOT EXISTS idx_modulq_jobs_tenant
+  ON modulq_jobs (tenant_id, queue, status);
 
-CREATE INDEX IF NOT EXISTS idx_psyqueue_jobs_idempotency
-  ON psyqueue_jobs (idempotency_key)
+CREATE INDEX IF NOT EXISTS idx_modulq_jobs_idempotency
+  ON modulq_jobs (idempotency_key)
   WHERE idempotency_key IS NOT NULL;
 
-CREATE INDEX IF NOT EXISTS idx_psyqueue_jobs_workflow
-  ON psyqueue_jobs (workflow_id)
+CREATE INDEX IF NOT EXISTS idx_modulq_jobs_workflow
+  ON modulq_jobs (workflow_id)
   WHERE workflow_id IS NOT NULL;
 
-CREATE INDEX IF NOT EXISTS idx_psyqueue_jobs_status
-  ON psyqueue_jobs (status);
+CREATE INDEX IF NOT EXISTS idx_modulq_jobs_status
+  ON modulq_jobs (status);
 
-CREATE TABLE IF NOT EXISTS psyqueue_locks (
+CREATE TABLE IF NOT EXISTS modulq_locks (
   key TEXT PRIMARY KEY,
   expires_at TIMESTAMPTZ NOT NULL,
   acquired_at TIMESTAMPTZ NOT NULL DEFAULT NOW()

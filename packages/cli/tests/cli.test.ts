@@ -6,7 +6,7 @@ describe('CLI', () => {
     const program = createProgram()
     program.exitOverride()
 
-    const cmd = program.parse(['node', 'psyqueue', 'migrate', '--from', 'sqlite:///tmp/a.db', '--to', 'redis://localhost:6379'])
+    const cmd = program.parse(['node', 'modulq', 'migrate', '--from', 'sqlite:///tmp/a.db', '--to', 'redis://localhost:6379'])
     const migrateCmd = cmd.commands.find(c => c.name() === 'migrate')!
     expect(migrateCmd.opts()['from']).toBe('sqlite:///tmp/a.db')
     expect(migrateCmd.opts()['to']).toBe('redis://localhost:6379')
@@ -16,7 +16,7 @@ describe('CLI', () => {
     const program = createProgram()
     program.exitOverride()
 
-    const cmd = program.parse(['node', 'psyqueue', 'audit', 'verify', '--store', '/var/log/audit.db'])
+    const cmd = program.parse(['node', 'modulq', 'audit', 'verify', '--store', '/var/log/audit.db'])
     const auditCmd = cmd.commands.find(c => c.name() === 'audit')!
     const verifyCmd = auditCmd.commands.find(c => c.name() === 'verify')!
     expect(verifyCmd.opts()['store']).toBe('/var/log/audit.db')
@@ -26,7 +26,7 @@ describe('CLI', () => {
     const program = createProgram()
     program.exitOverride()
 
-    const cmd = program.parse(['node', 'psyqueue', 'replay', '--queue', 'emails'])
+    const cmd = program.parse(['node', 'modulq', 'replay', '--queue', 'emails'])
     const replayCmd = cmd.commands.find(c => c.name() === 'replay')!
     expect(replayCmd.opts()['queue']).toBe('emails')
   })
@@ -34,7 +34,7 @@ describe('CLI', () => {
   it('shows help output', () => {
     const program = createProgram()
     const helpText = program.helpInformation()
-    expect(helpText).toContain('psyqueue')
+    expect(helpText).toContain('modulq')
     expect(helpText).toContain('migrate')
     expect(helpText).toContain('audit')
     expect(helpText).toContain('replay')
@@ -54,7 +54,7 @@ describe('CLI', () => {
     })
 
     expect(() => {
-      program.parse(['node', 'psyqueue', 'migrate', '--to', 'redis://localhost'])
+      program.parse(['node', 'modulq', 'migrate', '--to', 'redis://localhost'])
     }).toThrow()
   })
 })

@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { SyncEngine } from '../src/sync-engine.js'
 import { offlineSync } from '../src/index.js'
-import { PsyQueue } from '@psyqueue/core'
+import { Modulq } from '@modulq/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
-import type { Job, BackendAdapter } from '@psyqueue/core'
+import type { Job, BackendAdapter } from '@modulq/core'
 import * as fs from 'node:fs'
 import * as path from 'node:path'
 import * as os from 'node:os'
@@ -28,7 +28,7 @@ function createTestJob(overrides: Partial<Job> = {}): Job {
 }
 
 function getTmpDbPath(): string {
-  return path.join(os.tmpdir(), `psyqueue-offline-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.db`)
+  return path.join(os.tmpdir(), `modulq-offline-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.db`)
 }
 
 describe('SyncEngine', () => {
@@ -168,12 +168,12 @@ describe('SyncEngine', () => {
 })
 
 describe('Offline Sync Plugin Integration', () => {
-  let q: PsyQueue
+  let q: Modulq
   let localPath: string
 
   beforeEach(() => {
     localPath = getTmpDbPath()
-    q = new PsyQueue()
+    q = new Modulq()
   })
 
   afterEach(async () => {

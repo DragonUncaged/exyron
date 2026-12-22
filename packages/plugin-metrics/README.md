@@ -1,19 +1,22 @@
-# @psyqueue/plugin-metrics
+# @modulq/plugin-metrics
 
-> Prometheus metrics for PsyQueue. Tracks enqueued, completed, failed counts, processing duration, and queue depth.
+> Prometheus metrics for Modulq. Tracks enqueued, completed, failed counts, processing duration, and queue depth.
 
 ## Installation
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../../docs/installation.md#quick-install) first.
+
 ```bash
-npm install @psyqueue/plugin-metrics prom-client
+pnpm add --workspace @modulq/plugin-metrics
+pnpm add prom-client
 ```
 
 ## Usage
 
 ```typescript
-import { metrics } from '@psyqueue/plugin-metrics'
+import { metrics } from '@modulq/plugin-metrics'
 
-const plugin = metrics({ prefix: 'psyqueue' })
+const plugin = metrics({ prefix: 'modulq' })
 q.use(plugin)
 
 // Expose metrics endpoint
@@ -28,7 +31,7 @@ app.get('/metrics', async (req, res) => {
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `prefix` | `string` | `'psyqueue'` | Metric name prefix |
+| `prefix` | `string` | `'modulq'` | Metric name prefix |
 | `defaultLabels` | `Record<string, string>` | - | Labels for all metrics |
 | `registry` | `Registry` | `new Registry()` | Custom prom-client Registry |
 

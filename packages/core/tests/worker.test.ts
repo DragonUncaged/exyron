@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { PsyQueue } from '../src/kernel.js'
+import { Modulq } from '../src/kernel.js'
 import { sqlite } from '../../backend-sqlite/src/index.js'
-import type { BackendAdapter, Job, NackOpts, PsyPlugin, Kernel, PsyEvent } from '../src/types.js'
+import type { BackendAdapter, Job, NackOpts, ModulqPlugin, Kernel, ModulqEvent } from '../src/types.js'
 
 // ── Helper: wait until condition is true or timeout ──────────────────────────
 
@@ -67,7 +67,7 @@ function makeMockBackend(): BackendAdapter {
   }
 }
 
-function makeBackendPlugin(backend: BackendAdapter): PsyPlugin {
+function makeBackendPlugin(backend: BackendAdapter): ModulqPlugin {
   return {
     name: 'mock-backend',
     version: '1.0.0',
@@ -81,11 +81,11 @@ function makeBackendPlugin(backend: BackendAdapter): PsyPlugin {
 // ── WorkerPool tests with mock backend ───────────────────────────────────────
 
 describe('WorkerPool (mock backend)', () => {
-  let q: PsyQueue
+  let q: Modulq
   let backend: BackendAdapter
 
   beforeEach(async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     backend = makeMockBackend()
     q.use(makeBackendPlugin(backend))
     await q.start()
@@ -217,7 +217,7 @@ describe('WorkerPool (mock backend)', () => {
   })
 
   it('emits job:failed when handler throws', async () => {
-    const failEvents: PsyEvent[] = []
+    const failEvents: ModulqEvent[] = []
     q.events.on('job:failed', (e) => failEvents.push(e))
 
     q.handle('fail-job', async () => {
@@ -232,7 +232,7 @@ describe('WorkerPool (mock backend)', () => {
   })
 
   it('dead-letters when no handler is registered', async () => {
-    const failEvents: PsyEvent[] = []
+    const failEvents: ModulqEvent[] = []
     q.events.on('job:failed', (e) => failEvents.push(e))
 
     await q.enqueue('orphan', { data: 1 })
@@ -248,10 +248,10 @@ describe('WorkerPool (mock backend)', () => {
 // ── Integration tests with real SQLite backend ───────────────────────────────
 
 describe('WorkerPool integration (SQLite)', () => {
-  let q: PsyQueue
+  let q: Modulq
 
   beforeEach(async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     await q.start()
   })

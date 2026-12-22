@@ -1,4 +1,4 @@
-import type { PsyPlugin, Kernel, BackendAdapter } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel, BackendAdapter } from '@modulq/core'
 import { createDashboardServer } from './server.js'
 
 export interface DashboardOpts {
@@ -9,7 +9,7 @@ export interface DashboardOpts {
   }
 }
 
-export function dashboard(opts: DashboardOpts = {}): PsyPlugin {
+export function dashboard(opts: DashboardOpts = {}): ModulqPlugin {
   let stopFn: (() => Promise<void>) | null = null
 
   return {

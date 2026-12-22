@@ -1,17 +1,19 @@
-# @psyqueue/plugin-circuit-breaker
+# @modulq/plugin-circuit-breaker
 
-> Circuit breaker pattern for PsyQueue. Protect downstream services from cascading failures.
+> Circuit breaker pattern for Modulq. Protect downstream services from cascading failures.
 
 ## Installation
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../../docs/installation.md#quick-install) first.
+
 ```bash
-npm install @psyqueue/plugin-circuit-breaker
+pnpm add --workspace @modulq/plugin-circuit-breaker
 ```
 
 ## Usage
 
 ```typescript
-import { circuitBreaker } from '@psyqueue/plugin-circuit-breaker'
+import { circuitBreaker } from '@modulq/plugin-circuit-breaker'
 
 q.use(circuitBreaker({
   breakers: {

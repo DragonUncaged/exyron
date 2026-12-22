@@ -1,4 +1,4 @@
-import type { PsyPlugin, Kernel, Job } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel, Job } from '@modulq/core'
 import {
   trace,
   SpanStatusCode,
@@ -27,7 +27,7 @@ export interface OtelTracingOpts {
   exporterInstance?: InMemorySpanExporter
 }
 
-export type OtelTracingPlugin = PsyPlugin & {
+export type OtelTracingPlugin = ModulqPlugin & {
   getExporter(): InMemorySpanExporter | null
 }
 
@@ -71,10 +71,10 @@ export function otelTracing(opts: OtelTracingOpts): OtelTracingPlugin {
           async (ctx, next) => {
             const job = ctx.job
             const spanAttrs: Record<string, string | number> = {
-              'psyqueue.job.id': job.id,
-              'psyqueue.job.name': job.name,
-              'psyqueue.job.queue': job.queue,
-              'psyqueue.job.attempt': job.attempt,
+              'modulq.job.id': job.id,
+              'modulq.job.name': job.name,
+              'modulq.job.queue': job.queue,
+              'modulq.job.attempt': job.attempt,
             }
 
             if (opts.attributes) {
@@ -82,7 +82,7 @@ export function otelTracing(opts: OtelTracingOpts): OtelTracingPlugin {
               Object.assign(spanAttrs, custom)
             }
 
-            const span = tracer.startSpan('psyqueue.enqueue', {
+            const span = tracer.startSpan('modulq.enqueue', {
               kind: SpanKind.PRODUCER,
               attributes: spanAttrs,
             })
@@ -117,10 +117,10 @@ export function otelTracing(opts: OtelTracingOpts): OtelTracingPlugin {
           async (ctx, next) => {
             const job = ctx.job
             const spanAttrs: Record<string, string | number> = {
-              'psyqueue.job.id': job.id,
-              'psyqueue.job.name': job.name,
-              'psyqueue.job.queue': job.queue,
-              'psyqueue.job.attempt': job.attempt,
+              'modulq.job.id': job.id,
+              'modulq.job.name': job.name,
+              'modulq.job.queue': job.queue,
+              'modulq.job.attempt': job.attempt,
             }
 
             if (opts.attributes) {
@@ -144,7 +144,7 @@ export function otelTracing(opts: OtelTracingOpts): OtelTracingPlugin {
             }
 
             const span = tracer.startSpan(
-              'psyqueue.process',
+              'modulq.process',
               {
                 kind: SpanKind.CONSUMER,
                 attributes: spanAttrs,

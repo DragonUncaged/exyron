@@ -9,7 +9,7 @@ describe('WriteAheadLog', () => {
   let walPath: string
 
   beforeEach(() => {
-    tmpDir = mkdtempSync(join(tmpdir(), 'psyqueue-wal-'))
+    tmpDir = mkdtempSync(join(tmpdir(), 'modulq-wal-'))
     walPath = join(tmpDir, 'test.wal')
   })
 

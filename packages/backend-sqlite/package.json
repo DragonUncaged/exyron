@@ -1,5 +1,5 @@
 {
-  "name": "@psyqueue/backend-sqlite",
+  "name": "@modulq/backend-sqlite",
   "version": "0.1.0",
   "type": "module",
   "main": "dist/index.js",
@@ -23,6 +23,6 @@
     "vitest": "^3.0.0"
   },
   "peerDependencies": {
-    "@psyqueue/core": "workspace:*"
+    "@modulq/core": "workspace:*"
   }
 }

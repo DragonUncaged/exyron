@@ -1,4 +1,4 @@
-import type { Middleware } from '@psyqueue/core'
+import type { Middleware } from '@modulq/core'
 
 export interface ChaosScenarioConfig {
   probability: number

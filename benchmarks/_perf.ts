@@ -1,17 +1,17 @@
-import { PsyQueue } from 'psyqueue'
-import { redis } from '@psyqueue/backend-redis'
+import { Modulq } from '@modulq/core'
+import { redis } from '@modulq/backend-redis'
 
 const N = 5000
 
 // ============================================================
-// PsyQueue benchmark — measure FULL lifecycle (including ack)
+// Modulq benchmark — measure FULL lifecycle (including ack)
 // ============================================================
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(redis({ url: 'redis://127.0.0.1:6381' }))
 
 // Count jobs AFTER completion event (includes ack), same as BullMQ
-let psyCompleted = 0
-q.events.on('job:completed', () => { psyCompleted++ })
+let modulqCompleted = 0
+q.events.on('job:completed', () => { modulqCompleted++ })
 
 q.handle('bench', async () => ({ ok: true }))
 await q.start()
@@ -24,17 +24,17 @@ await client.flushdb()
 const enqStart = performance.now()
 for (let i = 0; i < N; i++) await q.enqueue('bench', { i })
 const enqMs = performance.now() - enqStart
-process.stdout.write(`PsyQueue Enqueue: ${N} in ${enqMs.toFixed(0)}ms = ${Math.round(N/enqMs*1000)}/sec\n`)
+process.stdout.write(`Modulq Enqueue: ${N} in ${enqMs.toFixed(0)}ms = ${Math.round(N/enqMs*1000)}/sec\n`)
 
 // Process — count via job:completed event (fires AFTER ack)
-psyCompleted = 0
+modulqCompleted = 0
 const backend = (q as any).backend
 backend.supportsBlocking = false
-const psyStart = performance.now()
+const modulqStart = performance.now()
 q.startWorker('bench', { concurrency: 10, pollInterval: 1 })
-while (psyCompleted < N) await new Promise(r => setTimeout(r, 2))
-const psyMs = performance.now() - psyStart
-process.stdout.write(`PsyQueue Process: ${N} in ${psyMs.toFixed(0)}ms = ${Math.round(N/psyMs*1000)}/sec (measured at job:completed event, after ack)\n`)
+while (modulqCompleted < N) await new Promise(r => setTimeout(r, 2))
+const modulqMs = performance.now() - modulqStart
+process.stdout.write(`Modulq Process: ${N} in ${modulqMs.toFixed(0)}ms = ${Math.round(N/modulqMs*1000)}/sec (measured at job:completed event, after ack)\n`)
 await q.stop()
 
 // ============================================================

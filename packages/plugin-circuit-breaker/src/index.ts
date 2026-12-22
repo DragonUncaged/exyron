@@ -1,4 +1,4 @@
-import type { PsyPlugin, Kernel } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel } from '@modulq/core'
 import { Breaker } from './breaker.js'
 import type { BreakerConfig } from './breaker.js'
 
@@ -9,7 +9,7 @@ export interface CircuitBreakerOpts {
   breakers: Record<string, BreakerConfig>
 }
 
-export interface CircuitBreakerPlugin extends PsyPlugin {
+export interface CircuitBreakerPlugin extends ModulqPlugin {
   getBreaker(name: string): Breaker | undefined
 }
 

@@ -1,26 +1,13 @@
-import { describe, it, expect, beforeEach, afterEach, beforeAll } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
 import { Pool } from 'pg'
 import { PostgresBackendAdapter, serializeJobParams, deserializeJobRow } from '../src/adapter.js'
-import type { Job, JobStatus } from '@psyqueue/core'
+import type { Job, JobStatus } from '@modulq/core'
 
-// ─── Availability check ───────────────────────────────────────────────────────
+// ─── Test server ──────────────────────────────────────────────────────────────
 
-let pgAvailable = false
-
-beforeAll(async () => {
-  try {
-    const pool = new Pool({
-      connectionString: 'postgres://psyqueue:psyqueue@localhost:5432/psyqueue_test',
-      connectionTimeoutMillis: 1000,
-    })
-    const client = await pool.connect()
-    client.release()
-    await pool.end()
-    pgAvailable = true
-  } catch {
-    // Postgres not available — real DB tests will be skipped
-  }
-})
+// Real Postgres tests run only against a server named explicitly in POSTGRES_URL.
+const POSTGRES_URL = process.env['POSTGRES_URL']
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -294,20 +281,43 @@ describe('PostgresBackendAdapter – getPool guard (always runs)', () => {
   })
 })
 
-// ─── Real Postgres tests (skip if unavailable) ────────────────────────────────
+// ─── Real Postgres tests (skip if POSTGRES_URL is unset) ────────────────────────────────
 
-describe.skipIf(!pgAvailable)('PostgresBackendAdapter – real Postgres', () => {
+describe.skipIf(!POSTGRES_URL)('PostgresBackendAdapter – real Postgres', () => {
+  const schema = `modulq_test_${randomUUID().replaceAll('-', '')}`
+  let pool: Pool
+  let schemaCreated = false
+  let connectionString: string
   let adapter: PostgresBackendAdapter
 
-  beforeEach(async () => {
-    adapter = new PostgresBackendAdapter({
-      connectionString: 'postgres://psyqueue:psyqueue@localhost:5432/psyqueue_test',
-    })
-    await adapter.connect()
+  beforeAll(async () => {
+    const url = new URL(POSTGRES_URL!)
+    url.searchParams.set('options', `-c search_path=${schema}`)
+    connectionString = url.toString()
+    pool = new Pool({ connectionString })
+    await pool.query(`CREATE SCHEMA ${schema}`)
+    schemaCreated = true
 
-    // Clean up tables before each test
-    const pool = (adapter as unknown as Record<string, unknown>)['pool'] as Pool
-    await pool.query('TRUNCATE psyqueue_jobs, psyqueue_locks RESTART IDENTITY CASCADE')
+    const { rows: [row] } = await pool.query<{ schema: string | null }>(
+      'SELECT current_schema() AS schema',
+    )
+    if (row?.schema !== schema) {
+      throw new Error(`Postgres test schema isolation failed: expected ${schema}, got ${row?.schema ?? 'no schema'}`)
+    }
+  })
+
+  afterAll(async () => {
+    try {
+      if (schemaCreated) await pool.query(`DROP SCHEMA ${schema} CASCADE`)
+    } finally {
+      await pool?.end()
+    }
+  })
+
+  beforeEach(async () => {
+    adapter = new PostgresBackendAdapter({ connectionString })
+    await adapter.connect()
+    await pool.query(`TRUNCATE ${schema}.modulq_jobs, ${schema}.modulq_locks`)
   })
 
   afterEach(async () => {

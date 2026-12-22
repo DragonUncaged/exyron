@@ -1,17 +1,19 @@
-# @psyqueue/plugin-deadline-priority
+# @modulq/plugin-deadline-priority
 
-> Dynamic priority boosting for PsyQueue jobs approaching their deadlines.
+> Dynamic priority boosting for Modulq jobs approaching their deadlines.
 
 ## Installation
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../../docs/installation.md#quick-install) first.
+
 ```bash
-npm install @psyqueue/plugin-deadline-priority
+pnpm add --workspace @modulq/plugin-deadline-priority
 ```
 
 ## Usage
 
 ```typescript
-import { deadlinePriority } from '@psyqueue/plugin-deadline-priority'
+import { deadlinePriority } from '@modulq/plugin-deadline-priority'
 
 q.use(deadlinePriority({
   urgencyCurve: 'exponential',

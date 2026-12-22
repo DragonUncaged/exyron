@@ -1,4 +1,4 @@
-import type { PsyPlugin, Kernel } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel } from '@modulq/core'
 import { SignalMonitor } from './signals.js'
 import { resolveActions } from './actions.js'
 import type { PressureState } from './signals.js'
@@ -18,7 +18,7 @@ export interface BackpressureOpts {
   recovery?: { cooldown?: number; stepUp?: number }
 }
 
-export function backpressure(opts: BackpressureOpts): PsyPlugin {
+export function backpressure(opts: BackpressureOpts): ModulqPlugin {
   // Validate mutual exclusivity at construction time
   const pressureAction = resolveActions(
     opts.actions?.pressure ?? [],
@@ -49,7 +49,7 @@ export function backpressure(opts: BackpressureOpts): PsyPlugin {
     }
   }
 
-  const plugin: PsyPlugin = {
+  const plugin: ModulqPlugin = {
     name: 'backpressure',
     version: '0.1.0',
     provides: 'backpressure',
@@ -85,7 +85,7 @@ export function backpressure(opts: BackpressureOpts): PsyPlugin {
   }
 
   // Expose updateMetrics so tests/users can drive the monitor
-  const extended = plugin as PsyPlugin & {
+  const extended = plugin as ModulqPlugin & {
     updateMetrics(metrics: { queueDepth?: number; errorRate?: number }): Promise<void>
     getState(): PressureState
     getConcurrency(): number

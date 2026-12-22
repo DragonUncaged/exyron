@@ -1,4 +1,4 @@
-import type { Job } from '@psyqueue/core'
+import type { Job } from '@modulq/core'
 
 export interface FusionRule {
   match: string

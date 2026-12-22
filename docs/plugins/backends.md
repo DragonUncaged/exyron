@@ -1,6 +1,8 @@
 # Backend Plugins
 
-PsyQueue supports three storage backends. All implement the same `BackendAdapter` interface, so you can swap between them without changing application code.
+Modulq supports three storage backends. All implement the same `BackendAdapter` interface, so you can swap between them without changing application code.
+
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../installation.md#quick-install) first.
 
 ## When to Use Which
 
@@ -19,13 +21,13 @@ Embedded storage using [better-sqlite3](https://github.com/WiseLibs/better-sqlit
 ### Installation
 
 ```bash
-npm install @psyqueue/backend-sqlite
+pnpm add --workspace @modulq/backend-sqlite
 ```
 
 ### Configuration
 
 ```typescript
-import { sqlite } from '@psyqueue/backend-sqlite'
+import { sqlite } from '@modulq/backend-sqlite'
 
 q.use(sqlite({
   path: './jobs.db',     // File path, or ':memory:' for in-memory
@@ -58,13 +60,13 @@ High-performance backend using [ioredis](https://github.com/redis/ioredis). Desi
 ### Installation
 
 ```bash
-npm install @psyqueue/backend-redis
+pnpm add --workspace @modulq/backend-redis
 ```
 
 ### Configuration
 
 ```typescript
-import { redis } from '@psyqueue/backend-redis'
+import { redis } from '@modulq/backend-redis'
 
 // Option 1: Individual settings
 q.use(redis({
@@ -72,7 +74,7 @@ q.use(redis({
   port: 6379,
   password: 'secret',
   db: 0,
-  keyPrefix: 'psyqueue:',
+  keyPrefix: 'modulq',
 }))
 
 // Option 2: Connection URL
@@ -88,7 +90,7 @@ q.use(redis({
 | `password` | `string` | - | Redis password |
 | `db` | `number` | `0` | Redis database number |
 | `url` | `string` | - | Full Redis connection URL. Overrides host/port/password/db. |
-| `keyPrefix` | `string` | `'psyqueue:'` | Prefix for all Redis keys |
+| `keyPrefix` | `string` | `'modulq'` | Prefix for all Redis keys |
 
 ### When to Use
 
@@ -122,7 +124,7 @@ The Redis backend uses a **hybrid list + sorted-set model** optimized for throug
 
 ### Performance
 
-| Metric | PsyQueue Redis | BullMQ Redis |
+| Metric | Modulq Redis | BullMQ Redis |
 |--------|---------------|-------------|
 | Processing throughput | **7,989 jobs/sec** | 6,187 jobs/sec |
 
@@ -146,25 +148,25 @@ ACID-compliant relational backend using [pg](https://node-postgres.com/). Best f
 ### Installation
 
 ```bash
-npm install @psyqueue/backend-postgres
+pnpm add --workspace @modulq/backend-postgres
 ```
 
 ### Configuration
 
 ```typescript
-import { postgres } from '@psyqueue/backend-postgres'
+import { postgres } from '@modulq/backend-postgres'
 
 // Option 1: Connection string
 q.use(postgres({
-  connectionString: 'postgresql://user:pass@localhost:5432/psyqueue',
+  connectionString: 'postgresql://user:pass@localhost:5432/modulq',
 }))
 
 // Option 2: Individual settings
 q.use(postgres({
   host: 'localhost',
   port: 5432,
-  database: 'psyqueue',
-  user: 'psyqueue',
+  database: 'modulq',
+  user: 'modulq',
   password: 'secret',
   ssl: true,
   max: 20,
@@ -200,21 +202,14 @@ q.use(postgres({
 
 ## Migrating Between Backends
 
-Use the PsyQueue CLI to migrate jobs between backends:
+The Modulq CLI's `migrate` preview only prints a plan. It copies no jobs.
 
 ```bash
-npx psyqueue migrate \
+node packages/cli/dist/index.js migrate \
   --from sqlite:./jobs.db \
   --to redis://localhost:6379 \
   --dry-run
 ```
-
-The migration tool:
-1. Connects to the source backend
-2. Reads all jobs (pending, scheduled, dead)
-3. Connects to the destination backend
-4. Bulk-enqueues jobs to the destination
-5. Verifies counts match
 
 ### Zero-Downtime Migration Pattern
 

@@ -18,13 +18,13 @@ services:
     ports:
       - "${POSTGRES_PORT:-5432}:5432"
     environment:
-      POSTGRES_USER: ${POSTGRES_USER:-psyqueue}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-psyqueue}
-      POSTGRES_DB: ${POSTGRES_DB:-psyqueue}
+      POSTGRES_USER: ${POSTGRES_USER:-modulq}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-modulq}
+      POSTGRES_DB: ${POSTGRES_DB:-modulq}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-psyqueue}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-modulq}"]
       interval: 5s
       timeout: 3s
       retries: 5

@@ -1,5 +1,5 @@
 {
-  "name": "@psyqueue/plugin-schema-versioning",
+  "name": "@modulq/plugin-schema-versioning",
   "version": "0.1.0",
   "type": "module",
   "main": "dist/index.js",
@@ -8,5 +8,5 @@
   "scripts": { "build": "tsc", "test": "vitest run", "clean": "rm -rf dist" },
   "dependencies": { "zod": "^3.24.0" },
   "devDependencies": { "vitest": "^3.0.0" },
-  "peerDependencies": { "@psyqueue/core": "workspace:*" }
+  "peerDependencies": { "@modulq/core": "workspace:*" }
 }

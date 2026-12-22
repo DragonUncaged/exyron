@@ -1,19 +1,21 @@
-# @psyqueue/plugin-workflows
+# @modulq/plugin-workflows
 
-> DAG-based workflow orchestration for PsyQueue. Define multi-step workflows with dependencies and conditional branching.
+> DAG-based workflow orchestration for Modulq. Define multi-step workflows with dependencies and conditional branching.
 
 ## Installation
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../../docs/installation.md#quick-install) first.
+
 ```bash
-npm install @psyqueue/plugin-workflows
+pnpm add --workspace @modulq/plugin-workflows
 ```
 
 ## Usage
 
 ```typescript
-import { workflows, workflow } from '@psyqueue/plugin-workflows'
+import { workflows, workflow } from '@modulq/plugin-workflows'
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(sqlite({ path: ':memory:' }))
 
 const wf = workflows()

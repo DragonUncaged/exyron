@@ -1,4 +1,4 @@
-import type { BackendAdapter, Job } from '@psyqueue/core'
+import type { BackendAdapter, Job } from '@modulq/core'
 
 export interface DelayedJobPollerOpts {
   /** ms between polling for due scheduled jobs (default: 1000) */

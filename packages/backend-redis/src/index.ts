@@ -1,10 +1,10 @@
-import type { PsyPlugin, Kernel } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel } from '@modulq/core'
 import { RedisBackendAdapter } from './adapter.js'
 import type { RedisAdapterOpts } from './adapter.js'
 
 export type { RedisAdapterOpts }
 
-export function redis(opts: RedisAdapterOpts = {}): PsyPlugin {
+export function redis(opts: RedisAdapterOpts = {}): ModulqPlugin {
   const adapter = new RedisBackendAdapter(opts)
   return {
     name: 'backend-redis',

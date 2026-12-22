@@ -1,5 +1,5 @@
-import type { PsyPlugin, Kernel } from '@psyqueue/core'
-import { DuplicateJobError } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel } from '@modulq/core'
+import { DuplicateJobError } from '@modulq/core'
 import { DedupStore } from './dedup.js'
 
 export type { DedupStore }
@@ -56,7 +56,7 @@ export function parseWindow(input: string): number {
  *
  * Jobs without an `idempotencyKey` are not affected.
  */
-export function exactlyOnce(opts: ExactlyOnceOpts = {}): PsyPlugin {
+export function exactlyOnce(opts: ExactlyOnceOpts = {}): ModulqPlugin {
   const windowMs = parseWindow(opts.window ?? '24h')
   const onDuplicate = opts.onDuplicate ?? 'ignore'
   const cleanupIntervalMs = parseWindow(opts.cleanupInterval ?? '1h')
@@ -64,7 +64,7 @@ export function exactlyOnce(opts: ExactlyOnceOpts = {}): PsyPlugin {
   const store = new DedupStore()
   let cleanupTimer: ReturnType<typeof setInterval> | null = null
 
-  const plugin: PsyPlugin = {
+  const plugin: ModulqPlugin = {
     name: 'exactly-once',
     version: '0.1.0',
     provides: 'exactly-once',

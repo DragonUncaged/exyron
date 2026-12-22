@@ -1,4 +1,4 @@
-import type { PsyPlugin, Kernel, Middleware } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel, Middleware } from '@modulq/core'
 import {
   slowProcess,
   workerCrash,
@@ -33,7 +33,7 @@ export interface ChaosModeOpts {
   scenarios: ChaosScenarioEntry[]
 }
 
-export function chaosMode(opts: ChaosModeOpts): PsyPlugin {
+export function chaosMode(opts: ChaosModeOpts): ModulqPlugin {
   return {
     name: 'chaos',
     version: '0.1.0',

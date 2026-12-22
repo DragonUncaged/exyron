@@ -1,4 +1,4 @@
-import type { PsyPlugin, Kernel, Job } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel, Job } from '@modulq/core'
 import { DelayedJobPoller } from './delayed.js'
 import { CronManager } from './cron.js'
 
@@ -20,7 +20,7 @@ export interface SchedulerOpts {
  *  - Cron jobs: after a job with a `cron` expression completes, the next
  *    occurrence is automatically scheduled.
  */
-export function scheduler(opts: SchedulerOpts = {}): PsyPlugin {
+export function scheduler(opts: SchedulerOpts = {}): ModulqPlugin {
   const pollInterval = opts.pollInterval ?? 1000
   const cronLockTtl = opts.cronLockTtl ?? 60_000
 
@@ -29,7 +29,7 @@ export function scheduler(opts: SchedulerOpts = {}): PsyPlugin {
   // Stored during init, executed during start when backend is ready
   let initComponents: (() => void) | null = null
 
-  const plugin: PsyPlugin = {
+  const plugin: ModulqPlugin = {
     name: 'scheduler',
     version: '0.1.0',
     provides: 'scheduler',

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { grpcWorkers } from '../src/index.js'
-import { PsyQueue } from '@psyqueue/core'
+import { Modulq } from '@modulq/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 import * as grpc from '@grpc/grpc-js'
 import * as protoLoader from '@grpc/proto-loader'
@@ -12,7 +12,7 @@ function buildProtoContent(): string {
   return `
 syntax = "proto3";
 
-package psyqueue;
+package modulq;
 
 service WorkerService {
   rpc FetchJobs (FetchRequest) returns (FetchResponse);
@@ -82,7 +82,7 @@ interface GrpcClient {
 function createClient(port: number): GrpcClient {
   const protoContent = buildProtoContent()
   const tmpDir = os.tmpdir()
-  const protoPath = path.join(tmpDir, `psyqueue-test-${Date.now()}.proto`)
+  const protoPath = path.join(tmpDir, `modulq-test-${Date.now()}.proto`)
   fs.writeFileSync(protoPath, protoContent)
 
   const packageDefinition = protoLoader.loadSync(protoPath, {
@@ -96,8 +96,8 @@ function createClient(port: number): GrpcClient {
   try { fs.unlinkSync(protoPath) } catch (_e) { /* ignore */ }
 
   const proto = grpc.loadPackageDefinition(packageDefinition) as Record<string, unknown>
-  const psyqueuePkg = proto['psyqueue'] as Record<string, unknown>
-  const WorkerService = psyqueuePkg['WorkerService'] as grpc.ServiceClientConstructor
+  const modulqPkg = proto['modulq'] as Record<string, unknown>
+  const WorkerService = modulqPkg['WorkerService'] as grpc.ServiceClientConstructor
 
   return new WorkerService(
     `localhost:${port}`,
@@ -123,7 +123,7 @@ function callWithMeta<T>(
 }
 
 describe('gRPC Workers Plugin', () => {
-  let q: PsyQueue
+  let q: Modulq
   let port: number
   let portCounter = 0
 
@@ -137,7 +137,7 @@ describe('gRPC Workers Plugin', () => {
   })
 
   it('starts server and accepts connections', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(grpcWorkers({ port, tokens: ['test-token'] }))
     await q.start()
@@ -157,7 +157,7 @@ describe('gRPC Workers Plugin', () => {
   })
 
   it('fetches enqueued jobs via gRPC', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(grpcWorkers({ port }))
     q.handle('send-email', async () => 'done')
@@ -181,7 +181,7 @@ describe('gRPC Workers Plugin', () => {
   })
 
   it('acks a job successfully', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(grpcWorkers({ port }))
     q.handle('task', async () => 'ok')
@@ -212,7 +212,7 @@ describe('gRPC Workers Plugin', () => {
   })
 
   it('rejects requests with invalid auth token', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(grpcWorkers({ port, auth: true, tokens: ['secret-token'] }))
     await q.start()
@@ -232,7 +232,7 @@ describe('gRPC Workers Plugin', () => {
   })
 
   it('nacks a job with requeue', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(grpcWorkers({ port }))
     q.handle('task', async () => 'ok')
@@ -261,7 +261,7 @@ describe('gRPC Workers Plugin', () => {
   })
 
   it('returns empty jobs array from empty queue', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(grpcWorkers({ port }))
     await q.start()

@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { chaosMode } from '../src/index.js'
-import { PsyQueue } from '@psyqueue/core'
+import { Modulq } from '@modulq/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 
 describe('Chaos Plugin', () => {
-  let q: PsyQueue
+  let q: Modulq
 
   beforeEach(() => {
-    q = new PsyQueue()
+    q = new Modulq()
   })
 
   afterEach(async () => {

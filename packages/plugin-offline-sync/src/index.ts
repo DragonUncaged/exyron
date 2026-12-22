@@ -1,4 +1,4 @@
-import type { PsyPlugin, Kernel } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel } from '@modulq/core'
 import { SyncEngine } from './sync-engine.js'
 
 export { SyncEngine } from './sync-engine.js'
@@ -13,7 +13,7 @@ export interface OfflineSyncOpts {
   maxLocalJobs?: number
 }
 
-export function offlineSync(opts: OfflineSyncOpts): PsyPlugin {
+export function offlineSync(opts: OfflineSyncOpts): ModulqPlugin {
   let engine: SyncEngine | null = null
   let syncInterval: ReturnType<typeof setInterval> | null = null
   let kernel: Kernel | null = null

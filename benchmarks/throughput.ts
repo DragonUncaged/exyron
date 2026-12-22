@@ -1,5 +1,5 @@
-import { PsyQueue } from 'psyqueue'
-import { sqlite } from '@psyqueue/backend-sqlite'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
 
 export interface ThroughputResult {
   count: number
@@ -12,7 +12,7 @@ export interface ThroughputResult {
 }
 
 async function benchmarkAtScale(count: number): Promise<ThroughputResult> {
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
   q.handle('bench', async () => ({ ok: true }))
   await q.start()
@@ -34,7 +34,7 @@ async function benchmarkAtScale(count: number): Promise<ThroughputResult> {
   await q.stop()
 
   // --- End-to-end benchmark (enqueue + process together) ---
-  const q2 = new PsyQueue()
+  const q2 = new Modulq()
   q2.use(sqlite({ path: ':memory:' }))
   q2.handle('bench', async () => ({ ok: true }))
   await q2.start()

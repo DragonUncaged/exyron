@@ -26,9 +26,9 @@
  * Run: npx tsx examples/14-http-workers/index.ts
  */
 
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { httpWorkers } from '@psyqueue/plugin-http-workers'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { httpWorkers } from '@modulq/plugin-http-workers'
 
 const WORKER_PORT = 3100
 const BEARER_TOKEN = 'worker-secret-token'
@@ -36,7 +36,7 @@ const BEARER_TOKEN = 'worker-secret-token'
 async function main() {
   console.log('=== HTTP Workers ===\n')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
 
   // Start an HTTP server that exposes a dequeue/ack/nack API.

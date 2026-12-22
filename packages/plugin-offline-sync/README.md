@@ -1,17 +1,19 @@
-# @psyqueue/plugin-offline-sync
+# @modulq/plugin-offline-sync
 
-> Local-first offline sync for PsyQueue. Buffer jobs locally when the remote backend is unreachable.
+> Local-first offline sync for Modulq. Buffer jobs locally when the remote backend is unreachable.
 
 ## Installation
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../../docs/installation.md#quick-install) first.
+
 ```bash
-npm install @psyqueue/plugin-offline-sync
+pnpm add --workspace @modulq/plugin-offline-sync
 ```
 
 ## Usage
 
 ```typescript
-import { offlineSync } from '@psyqueue/plugin-offline-sync'
+import { offlineSync } from '@modulq/plugin-offline-sync'
 
 q.use(offlineSync({
   localPath: './local-queue.db',

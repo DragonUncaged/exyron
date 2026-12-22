@@ -8,6 +8,21 @@
     "test": {
       "dependsOn": ["build"]
     },
+    "@modulq/backend-postgres#test": {
+      "dependsOn": ["build"],
+      "env": ["POSTGRES_URL"],
+      "cache": false
+    },
+    "@modulq/backend-redis#test": {
+      "dependsOn": ["build"],
+      "env": ["REDIS_URL"],
+      "cache": false
+    },
+    "@modulq/core#test": {
+      "dependsOn": ["build"],
+      "env": ["REDIS_URL"],
+      "cache": false
+    },
     "lint": {},
     "clean": {
       "cache": false

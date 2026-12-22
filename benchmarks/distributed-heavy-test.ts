@@ -1,14 +1,14 @@
 /**
- * DISTRIBUTED HEAVY TEST — PsyQueue on Real Redis
+ * DISTRIBUTED HEAVY TEST — Modulq on Real Redis
  *
- * 4 comprehensive tests verifying PsyQueue behaves correctly as a
+ * 4 comprehensive tests verifying Modulq behaves correctly as a
  * REAL distributed queue with multiple competing worker instances.
  *
  * Redis: 127.0.0.1:6381
  */
 
-import { PsyQueue } from 'psyqueue'
-import { redis } from '@psyqueue/backend-redis'
+import { Modulq } from '@modulq/core'
+import { redis } from '@modulq/backend-redis'
 import { createHash } from 'crypto'
 import RedisModule from 'ioredis'
 
@@ -53,13 +53,13 @@ async function flushRedis(): Promise<void> {
   await c.quit()
 }
 
-function createPQ(): PsyQueue {
-  const q = new PsyQueue()
+function createPQ(): Modulq {
+  const q = new Modulq()
   q.use(redis({ host: REDIS_HOST, port: REDIS_PORT }))
   return q
 }
 
-function disableBlocking(q: PsyQueue): void {
+function disableBlocking(q: Modulq): void {
   const be = (q as any).backend
   if (be) be.supportsBlocking = false
 }
@@ -72,13 +72,13 @@ function assert(condition: boolean, label: string, detail: string): void {
 // ─── Test 1: Heavy CPU — 2 distributed worker instances ──────────────────────
 //
 // Double-processing is detected inside the HANDLER (not event listeners)
-// because each PsyQueue instance has its own in-process event bus — both
+// because each Modulq instance has its own in-process event bus — both
 // buses fire legitimately for the jobs each instance processed. True
 // double-processing means two handlers ran for the same job ID.
 
 async function test1_heavyCPU(): Promise<void> {
   writeln('\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')
-  writeln('TEST 1: Heavy CPU — 200 jobs, 2 competing PsyQueue worker instances')
+  writeln('TEST 1: Heavy CPU — 200 jobs, 2 competing Modulq worker instances')
   writeln('━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━')
 
   const JOBS = 200
@@ -392,7 +392,7 @@ async function test4_threeWorkers(): Promise<void> {
   const workerCompleted = [0, 0, 0]
   const workerFailed = [0, 0, 0]
 
-  const workers: PsyQueue[] = []
+  const workers: Modulq[] = []
 
   for (let wi = 0; wi < 3; wi++) {
     const wIdx = wi
@@ -472,7 +472,7 @@ async function test4_threeWorkers(): Promise<void> {
 
 async function main(): Promise<void> {
   writeln('╔════════════════════════════════════════════════════════════════╗')
-  writeln('║       PSYQUEUE DISTRIBUTED HEAVY TEST — Redis 127.0.0.1:6381  ║')
+  writeln('║       MODULQ DISTRIBUTED HEAVY TEST — Redis 127.0.0.1:6381    ║')
   writeln('╚════════════════════════════════════════════════════════════════╝')
   writeln(`Started: ${new Date().toISOString()}`)
 

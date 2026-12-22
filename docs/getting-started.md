@@ -1,34 +1,35 @@
-# Getting Started with PsyQueue
+# Getting Started with Modulq
 
-This guide walks you through installing PsyQueue, creating your first job, adding retries, scheduling delayed work, and upgrading backends.
+This guide walks you through installing Modulq, creating your first job, adding retries, scheduling delayed work, and upgrading backends.
 
 ## Installation
 
-PsyQueue requires Node.js 20+ and uses ESM modules.
+Modulq requires Node.js 20+ and uses ESM modules.
+
+The `@modulq` packages are not published to npm, so clone and build the repository, then add them to an app inside the workspace:
 
 ```bash
-# Core package + SQLite backend (zero-infra)
-npm install @psyqueue/core @psyqueue/backend-sqlite
+git clone https://github.com/DragonUncaged/modulq.git
+cd modulq && pnpm install && pnpm build
+
+# Your app: core package + SQLite backend (zero-infra)
+mkdir examples/my-app && cd examples/my-app
+npm init -y && npm pkg set type=module
+pnpm add --workspace @modulq/core @modulq/backend-sqlite
 ```
 
-If you use pnpm or yarn:
-
-```bash
-pnpm add psyqueue @psyqueue/backend-sqlite
-# or
-yarn add psyqueue @psyqueue/backend-sqlite
-```
+Run the later `pnpm add --workspace` commands from the same folder.
 
 ## Your First Job
 
 Create a file `worker.ts`:
 
 ```typescript
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
 
 // 1. Create the queue with a SQLite backend
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(sqlite({ path: './jobs.db' }))
 
 // 2. Register a job handler
@@ -71,10 +72,10 @@ Key points:
 For production use, `startWorker()` launches a continuous worker pool that automatically dequeues and processes jobs. It uses blocking reads (BRPOPLPUSH) for Redis backends and polling for SQLite/Postgres.
 
 ```typescript
-import { PsyQueue } from '@psyqueue/core'
-import { redis } from '@psyqueue/backend-redis'
+import { Modulq } from '@modulq/core'
+import { redis } from '@modulq/backend-redis'
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(redis({ host: 'localhost', port: 6379 }))
 
 q.handle('email.send', async (ctx) => {
@@ -111,7 +112,7 @@ await q.stop()
 
 ## Adding Retry Logic
 
-PsyQueue retries failed jobs automatically. The default is 3 retries with exponential backoff.
+Modulq retries failed jobs automatically. The default is 3 retries with exponential backoff.
 
 ```typescript
 // Override retry settings per job
@@ -130,7 +131,7 @@ const jobId = await q.enqueue('payment.charge', {
 
 ### Error Classification
 
-PsyQueue automatically classifies errors to decide retry behavior:
+Modulq automatically classifies errors to decide retry behavior:
 
 | Category | Retryable | Detection |
 |----------|-----------|-----------|
@@ -171,13 +172,13 @@ await q.deadLetter.purge({ before: new Date('2025-01-01') })
 Install the scheduler plugin:
 
 ```bash
-npm install @psyqueue/plugin-scheduler
+pnpm add --workspace @modulq/plugin-scheduler
 ```
 
 ```typescript
-import { scheduler } from '@psyqueue/plugin-scheduler'
+import { scheduler } from '@modulq/plugin-scheduler'
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(sqlite({ path: './jobs.db' }))
 q.use(scheduler({ pollInterval: 1000 }))
 
@@ -231,11 +232,11 @@ const ids = await q.enqueueBulk([
 Install the dashboard plugin:
 
 ```bash
-npm install @psyqueue/dashboard
+pnpm add --workspace @modulq/dashboard
 ```
 
 ```typescript
-import { dashboard } from '@psyqueue/dashboard'
+import { dashboard } from '@modulq/dashboard'
 
 q.use(dashboard({ port: 3001 }))
 
@@ -254,7 +255,7 @@ q.use(dashboard({
 
 ## Listening to Events
 
-PsyQueue emits events for every lifecycle transition:
+Modulq emits events for every lifecycle transition:
 
 ```typescript
 q.events.on('job:completed', (event) => {
@@ -301,13 +302,13 @@ q.pipeline('enqueue', async (ctx, next) => {
 When you outgrow SQLite, switch to Redis without changing any application code:
 
 ```bash
-npm install @psyqueue/backend-redis
+pnpm add --workspace @modulq/backend-redis
 ```
 
 ```typescript
-import { redis } from '@psyqueue/backend-redis'
+import { redis } from '@modulq/backend-redis'
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(redis({
   host: 'localhost',
   port: 6379,
@@ -323,14 +324,14 @@ await q.start()
 Or use Postgres for ACID compliance:
 
 ```bash
-npm install @psyqueue/backend-postgres
+pnpm add --workspace @modulq/backend-postgres
 ```
 
 ```typescript
-import { postgres } from '@psyqueue/backend-postgres'
+import { postgres } from '@modulq/backend-postgres'
 
 q.use(postgres({
-  connectionString: 'postgresql://user:pass@localhost:5432/psyqueue',
+  connectionString: 'postgresql://user:pass@localhost:5432/modulq',
 }))
 ```
 
@@ -338,5 +339,5 @@ q.use(postgres({
 
 - Read the [Architecture Guide](architecture.md) to understand the kernel, middleware pipeline, and plugin system.
 - Browse [Plugin Guides](plugins/) for detailed configuration of every plugin.
-- Check the [API Reference](api-reference.md) for the full PsyQueue API.
-- See the [Comparison Guide](comparison.md) for how PsyQueue stacks up against BullMQ, Celery, and Temporal.
+- Check the [API Reference](api-reference.md) for the full Modulq API.
+- See the [Comparison Guide](comparison.md) for how Modulq stacks up against BullMQ, Celery, and Temporal.

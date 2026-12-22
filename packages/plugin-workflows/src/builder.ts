@@ -1,4 +1,4 @@
-import type { JobHandler } from '@psyqueue/core'
+import type { JobHandler } from '@modulq/core'
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 

@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { PsyQueue } from '../src/kernel.js'
+import { Modulq } from '../src/kernel.js'
 import { sqlite } from '../../backend-sqlite/src/index.js'
-import type { BackendAdapter, PsyEvent } from '../src/types.js'
+import type { BackendAdapter, ModulqEvent } from '../src/types.js'
 
 /**
  * Production Simulation Tests
@@ -11,7 +11,7 @@ import type { BackendAdapter, PsyEvent } from '../src/types.js'
  * Assertions verify correctness: specific values, counts, and orderings.
  */
 describe('Production Simulation', () => {
-  let q: PsyQueue
+  let q: Modulq
 
   afterEach(async () => {
     if (q) await q.stop().catch(() => {})
@@ -21,7 +21,7 @@ describe('Production Simulation', () => {
   // TEST 1: Jobs with real work — CPU computation
   // =========================================================
   it('processes jobs that do real CPU work (fibonacci)', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     const results: number[] = []
@@ -49,7 +49,7 @@ describe('Production Simulation', () => {
   // TEST 2: Jobs with simulated I/O delay
   // =========================================================
   it('processes jobs with async I/O delays', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     const processed: string[] = []
@@ -74,7 +74,7 @@ describe('Production Simulation', () => {
   // TEST 3: Retry with REAL transient failures
   // =========================================================
   it('retries transient failures and eventually succeeds', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     let attempts = 0
@@ -114,7 +114,7 @@ describe('Production Simulation', () => {
   // TEST 4: Dead letter after permanent failure
   // =========================================================
   it('dead-letters permanently failing jobs and allows replay', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     q.handle('bad-job', async () => {
@@ -147,7 +147,7 @@ describe('Production Simulation', () => {
   // TEST 5: Worker pool with concurrent processing
   // =========================================================
   it('startWorker processes jobs concurrently', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     const timestamps: number[] = []
@@ -184,7 +184,7 @@ describe('Production Simulation', () => {
   // TEST 6: Priority ordering under load
   // =========================================================
   it('processes high-priority jobs before low-priority ones', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     const order: number[] = []
@@ -213,7 +213,7 @@ describe('Production Simulation', () => {
   it('idempotency keys prevent duplicate job execution', async () => {
     const { exactlyOnce } = await import('../../plugin-exactly-once/src/index.js')
 
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(exactlyOnce({ window: '1h' }))
 
@@ -243,7 +243,7 @@ describe('Production Simulation', () => {
   // TEST 8: Full event lifecycle
   // =========================================================
   it('emits complete event lifecycle for successful job', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     const events: string[] = []
@@ -267,7 +267,7 @@ describe('Production Simulation', () => {
   // TEST 9: Metadata survives the full lifecycle
   // =========================================================
   it('preserves job metadata through processing', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     let receivedMeta: Record<string, unknown> = {}
@@ -293,7 +293,7 @@ describe('Production Simulation', () => {
   // TEST 10: Bulk enqueue + process all
   // =========================================================
   it('bulk enqueues and processes 100 jobs correctly', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     const results: number[] = []
@@ -332,7 +332,7 @@ describe('Production Simulation', () => {
   it('executes a multi-step workflow DAG correctly', async () => {
     const { workflows, workflow } = await import('../../plugin-workflows/src/index.js')
 
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     const wfPlugin = workflows()
@@ -406,7 +406,7 @@ describe('Production Simulation', () => {
   // TEST 12: Handler result is stored and accessible
   // =========================================================
   it('stores handler result on completed job', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     q.handle('compute', async () => {
@@ -428,7 +428,7 @@ describe('Production Simulation', () => {
   // TEST 13: Stress test -- rapid enqueue + process
   // =========================================================
   it('handles rapid enqueue and process without data loss', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     const seen = new Set<number>()
@@ -467,7 +467,7 @@ describe('Production Simulation', () => {
   // TEST 14: Failed event lifecycle
   // =========================================================
   it('emits job:failed, job:retry, job:dead events in correct sequence', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     const events: string[] = []
@@ -510,7 +510,7 @@ describe('Production Simulation', () => {
   it('circuit breaker opens after repeated failures and requeues jobs', async () => {
     const { circuitBreaker } = await import('../../plugin-circuit-breaker/src/index.js')
 
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     let apiCallCount = 0
@@ -582,7 +582,7 @@ describe('Production Simulation', () => {
   it('tenancy plugin enforces per-tenant rate limits', async () => {
     const { tenancy } = await import('../../plugin-tenancy/src/index.js')
 
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(tenancy({
       tiers: {
@@ -639,7 +639,7 @@ describe('Production Simulation', () => {
   // TEST 17: User middleware intercepts and transforms jobs
   // =========================================================
   it('user middleware can inject state and observe processing', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     const middlewareLogs: string[] = []
@@ -681,7 +681,7 @@ describe('Production Simulation', () => {
   // TEST 18: Dead letter purge removes old dead jobs
   // =========================================================
   it('purges dead letter queue', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     q.handle('always-dies', async () => {
@@ -711,7 +711,7 @@ describe('Production Simulation', () => {
   // TEST 19: Backoff strategies produce different delays
   // =========================================================
   it('exponential backoff produces increasing delays', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     // Use calculateBackoff directly to verify the math
@@ -745,7 +745,7 @@ describe('Production Simulation', () => {
   // =========================================================
   it('startWorker produces identical results to manual processNext', async () => {
     // Run with processNext
-    const q1 = new PsyQueue()
+    const q1 = new Modulq()
     q1.use(sqlite({ path: ':memory:' }))
     const manualResults: number[] = []
     q1.handle('double', async (ctx) => {
@@ -760,7 +760,7 @@ describe('Production Simulation', () => {
     await q1.stop()
 
     // Run with startWorker
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     const workerResults: number[] = []
     q.handle('double', async (ctx) => {
@@ -793,7 +793,7 @@ describe('Production Simulation', () => {
   // TEST 21: Concurrent processNext never double-processes a job
   // =========================================================
   it('concurrent processNext calls each get a unique job', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     const seen = new Set<string>()
@@ -823,7 +823,7 @@ describe('Production Simulation', () => {
   // TEST 22: Dead letter replayAll re-enqueues all dead jobs
   // =========================================================
   it('replayAll re-enqueues all dead-lettered jobs', async () => {
-    q = new PsyQueue()
+    q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     let shouldFail = true

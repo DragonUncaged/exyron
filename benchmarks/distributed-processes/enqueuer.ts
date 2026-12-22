@@ -1,8 +1,8 @@
 // ENQUEUER — Separate process, only enqueues jobs
-import { PsyQueue } from '../../packages/core/src/index.js'
+import { Modulq } from '../../packages/core/src/index.js'
 import { redis } from '../../packages/backend-redis/src/index.js'
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(redis({ url: 'redis://127.0.0.1:6381' }))
 q.handle('dist-work', async () => ({}))
 await q.start()

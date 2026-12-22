@@ -5,13 +5,13 @@
  * - 5,000 jobs with a no-op handler, concurrency:10
  * - Processing throughput is measured using job:completed events (after ack),
  *   not handler invocation counts, so the measurement includes ack overhead
- * - Both PsyQueue and BullMQ use their worker/event-driven model
- * - PsyQueue uses startWorker() with poll mode for Redis
+ * - Both Modulq and BullMQ use their worker/event-driven model
+ * - Modulq uses startWorker() with poll mode for Redis
  * - BullMQ uses its native Worker class
  */
-import { PsyQueue } from 'psyqueue'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { redis } from '@psyqueue/backend-redis'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { redis } from '@modulq/backend-redis'
 
 export interface ComparisonEntry {
   system: string
@@ -34,10 +34,10 @@ function getMemoryMb(): number {
   return Math.round(process.memoryUsage().heapUsed / 1024 / 1024 * 100) / 100
 }
 
-async function benchmarkPsyQueue(count: number): Promise<ComparisonEntry> {
+async function benchmarkModulq(count: number): Promise<ComparisonEntry> {
   const memBefore = getMemoryMb()
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
   q.handle('bench', async () => ({ ok: true }))
   await q.start()
@@ -59,7 +59,7 @@ async function benchmarkPsyQueue(count: number): Promise<ComparisonEntry> {
   await q.stop()
 
   // E2E latency
-  const q2 = new PsyQueue()
+  const q2 = new Modulq()
   q2.use(sqlite({ path: ':memory:' }))
   q2.handle('bench', async () => ({ ok: true }))
   await q2.start()
@@ -83,7 +83,7 @@ async function benchmarkPsyQueue(count: number): Promise<ComparisonEntry> {
   const memAfter = getMemoryMb()
 
   return {
-    system: 'PsyQueue (SQLite :memory:)',
+    system: 'Modulq (SQLite :memory:)',
     enqueueOpsPerSec: Math.round((count / enqueueMs) * 1000),
     processOpsPerSec: Math.round((count / processMs) * 1000),
     e2eP50: percentile(sorted, 50),
@@ -94,17 +94,17 @@ async function benchmarkPsyQueue(count: number): Promise<ComparisonEntry> {
   }
 }
 
-async function benchmarkPsyQueueRedis(count: number): Promise<ComparisonEntry> {
+async function benchmarkModulqRedis(count: number): Promise<ComparisonEntry> {
   try {
     const memBefore = getMemoryMb()
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(redis({ url: 'redis://127.0.0.1:6381' }))
 
     let processed = 0
     q.handle('bench', async () => ({ ok: true }))
 
     try { await q.start() } catch {
-      return { system: 'PsyQueue (Redis)', enqueueOpsPerSec: 0, processOpsPerSec: 0, e2eP50: 0, e2eP95: 0, e2eP99: 0, memoryMb: 0, available: false, skipReason: 'Redis not available at 127.0.0.1:6381' }
+      return { system: 'Modulq (Redis)', enqueueOpsPerSec: 0, processOpsPerSec: 0, e2eP50: 0, e2eP95: 0, e2eP99: 0, memoryMb: 0, available: false, skipReason: 'Redis not available at 127.0.0.1:6381' }
     }
 
     // Enqueue
@@ -125,7 +125,7 @@ async function benchmarkPsyQueueRedis(count: number): Promise<ComparisonEntry> {
     await q.stop()
 
     // E2E latency — simple processNext loop (no hanging worker)
-    const q2 = new PsyQueue()
+    const q2 = new Modulq()
     q2.use(redis({ url: 'redis://127.0.0.1:6381' }))
     q2.handle('bench', async () => ({ ok: true }))
     await q2.start()
@@ -145,7 +145,7 @@ async function benchmarkPsyQueueRedis(count: number): Promise<ComparisonEntry> {
     const memAfter = getMemoryMb()
 
     return {
-      system: 'PsyQueue (Redis)',
+      system: 'Modulq (Redis)',
       enqueueOpsPerSec: Math.round((count / enqueueMs) * 1000),
       processOpsPerSec: Math.round((count / processMs) * 1000),
       e2eP50: percentile(sorted, 50),
@@ -156,9 +156,9 @@ async function benchmarkPsyQueueRedis(count: number): Promise<ComparisonEntry> {
     }
   } catch (err: any) {
     return {
-      system: 'PsyQueue (Redis)',
+      system: 'Modulq (Redis)',
       enqueueOpsPerSec: 0, processOpsPerSec: 0, e2eP50: 0, e2eP95: 0, e2eP99: 0, memoryMb: 0,
-      available: false, skipReason: `PsyQueue Redis error: ${err?.message}`,
+      available: false, skipReason: `Modulq Redis error: ${err?.message}`,
     }
   }
 }
@@ -261,7 +261,7 @@ async function benchmarkPgBoss(count: number): Promise<ComparisonEntry> {
     const pgBossModule = await import('pg-boss')
     const PgBoss = pgBossModule.default || pgBossModule
 
-    const boss = new PgBoss('postgresql://dv_user:dv_pass@localhost:5434/psyqueue_bench')
+    const boss = new PgBoss('postgresql://dv_user:dv_pass@localhost:5434/modulq_bench')
 
     try {
       await boss.start()
@@ -345,8 +345,8 @@ export interface ComparisonResults {
 export async function runComparisonBenchmarks(count = 5000): Promise<ComparisonResults> {
   const entries: ComparisonEntry[] = []
 
-  entries.push(await benchmarkPsyQueue(count))
-  entries.push(await benchmarkPsyQueueRedis(count))
+  entries.push(await benchmarkModulq(count))
+  entries.push(await benchmarkModulqRedis(count))
   entries.push(await benchmarkBullMQ(count))
   entries.push(await benchmarkPgBoss(count))
 

@@ -2,12 +2,12 @@
 
 ## Publishing to npm (using Bumpcraft)
 
-PsyQueue uses [Bumpcraft](https://www.npmjs.com/package/bumpcraft) for semantic versioning and releases.
+Modulq uses [Bumpcraft](https://www.npmjs.com/package/bumpcraft) for semantic versioning and releases.
 
 ### Prerequisites
 
 - npm account at [npmjs.com](https://npmjs.com)
-- Create organization `psyqueue` for `@psyqueue/*` scoped packages
+- Create organization `modulq` for `@modulq/*` scoped packages
 - Add `NPM_TOKEN` to your GitHub repo secrets (Settings → Secrets → Actions)
 
 ### Release Flow
@@ -54,21 +54,23 @@ cd ../backend-redis && npm publish --access public
 
 ---
 
-## Deploying PsyQueue in Your Application
+## Deploying Modulq in Your Application
+
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](installation.md#quick-install) first.
 
 ### Minimal Setup (SQLite, single server)
 
 Best for: prototyping, small apps, single-server deployments.
 
 ```bash
-npm install @psyqueue/core @psyqueue/backend-sqlite
+pnpm add --workspace @modulq/core @modulq/backend-sqlite
 ```
 
 ```ts
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(sqlite({ path: './data/jobs.db' }))  // persistent file
 
 q.handle('email.send', async (ctx) => {
@@ -91,20 +93,20 @@ process.on('SIGTERM', async () => {
 Best for: multi-server, high throughput, distributed workers.
 
 ```bash
-npm install @psyqueue/core @psyqueue/backend-redis @psyqueue/plugin-scheduler @psyqueue/plugin-crash-recovery @psyqueue/dashboard
+pnpm add --workspace @modulq/core @modulq/backend-redis @modulq/plugin-scheduler @modulq/plugin-crash-recovery @modulq/dashboard
 ```
 
 ```ts
-import { PsyQueue } from '@psyqueue/core'
-import { redis } from '@psyqueue/backend-redis'
-import { scheduler } from '@psyqueue/plugin-scheduler'
-import { crashRecovery } from '@psyqueue/plugin-crash-recovery'
-import { dashboard } from '@psyqueue/dashboard'
+import { Modulq } from '@modulq/core'
+import { redis } from '@modulq/backend-redis'
+import { scheduler } from '@modulq/plugin-scheduler'
+import { crashRecovery } from '@modulq/plugin-crash-recovery'
+import { dashboard } from '@modulq/dashboard'
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(redis({ url: process.env.REDIS_URL }))
 q.use(scheduler())
-q.use(crashRecovery({ walPath: './data/psyqueue.wal' }))
+q.use(crashRecovery({ walPath: './data/modulq.wal' }))
 q.use(dashboard({ port: 4000, getBackend: () => (q as any).backend }))
 
 q.handle('order.process', async (ctx) => { /* ... */ })
@@ -118,12 +120,12 @@ console.log('Dashboard: http://localhost:4000')
 ### Docker Deployment
 
 ```bash
-docker build -t psyqueue-app .
+docker build -t modulq-app .
 docker run -d \
   -e REDIS_URL=redis://redis:6379 \
   -e DASHBOARD_PORT=4000 \
   -p 4000:4000 \
-  psyqueue-app
+  modulq-app
 ```
 
 ### Docker Compose (Full Stack)
@@ -140,8 +142,8 @@ services:
     image: postgres:16-alpine
     ports: ['5432:5432']
     environment:
-      POSTGRES_DB: psyqueue
-      POSTGRES_USER: psyqueue
+      POSTGRES_DB: modulq
+      POSTGRES_USER: modulq
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     volumes: ['pg_data:/var/lib/postgresql/data']
 
@@ -156,7 +158,7 @@ services:
     ports: ['4000:4000']
     environment:
       REDIS_URL: redis://redis:6379
-      DATABASE_URL: postgres://psyqueue:${POSTGRES_PASSWORD}@postgres:5432/psyqueue
+      DATABASE_URL: postgres://modulq:${POSTGRES_PASSWORD}@postgres:5432/modulq
       DASHBOARD_PORT: 4000
       JAEGER_ENDPOINT: http://jaeger:4318
     depends_on: [redis, postgres, jaeger]
@@ -182,27 +184,27 @@ volumes:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: psyqueue-api
+  name: modulq-api
 spec:
   replicas: 2
   selector:
     matchLabels:
-      app: psyqueue-api
+      app: modulq-api
   template:
     metadata:
       labels:
-        app: psyqueue-api
+        app: modulq-api
     spec:
       containers:
         - name: api
-          image: your-registry/psyqueue-app:latest
+          image: your-registry/modulq-app:latest
           ports:
             - containerPort: 4000
           env:
             - name: REDIS_URL
               valueFrom:
                 secretKeyRef:
-                  name: psyqueue-secrets
+                  name: modulq-secrets
                   key: redis-url
             - name: DASHBOARD_PORT
               value: '4000'
@@ -219,10 +221,10 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: psyqueue-api
+  name: modulq-api
 spec:
   selector:
-    app: psyqueue-api
+    app: modulq-api
   ports:
     - port: 4000
       targetPort: 4000
@@ -233,23 +235,23 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: psyqueue-worker
+  name: modulq-worker
 spec:
   replicas: 3
   selector:
     matchLabels:
-      app: psyqueue-worker
+      app: modulq-worker
   template:
     spec:
       containers:
         - name: worker
-          image: your-registry/psyqueue-app:latest
+          image: your-registry/modulq-app:latest
           command: ['node', 'worker.js']
           env:
             - name: REDIS_URL
               valueFrom:
                 secretKeyRef:
-                  name: psyqueue-secrets
+                  name: modulq-secrets
                   key: redis-url
             - name: WORKER_CONCURRENCY
               value: '10'
@@ -257,19 +259,19 @@ spec:
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:
-  name: psyqueue-worker-hpa
+  name: modulq-worker-hpa
 spec:
   scaleTargetRef:
     apiVersion: apps/v1
     kind: Deployment
-    name: psyqueue-worker
+    name: modulq-worker
   minReplicas: 1
   maxReplicas: 20
   metrics:
     - type: External
       external:
         metric:
-          name: psyqueue_queue_depth
+          name: modulq_queue_depth
         target:
           type: AverageValue
           averageValue: '100'
@@ -281,10 +283,10 @@ For serverless, use `processNext()` instead of `startWorker()`:
 
 ```ts
 // handler.ts — Lambda function triggered by SQS/EventBridge/cron
-import { PsyQueue } from '@psyqueue/core'
-import { redis } from '@psyqueue/backend-redis'
+import { Modulq } from '@modulq/core'
+import { redis } from '@modulq/backend-redis'
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(redis({ url: process.env.REDIS_URL }))
 q.handle('task', async (ctx) => { /* process */ })
 
@@ -330,8 +332,8 @@ curl http://localhost:4000/api/health
 
 # Prometheus metrics
 curl http://localhost:9090/metrics
-# psyqueue_jobs_enqueued_total{queue="email"} 1234
-# psyqueue_queue_depth{queue="email"} 42
+# modulq_jobs_enqueued_total{queue="email"} 1234
+# modulq_queue_depth{queue="email"} 42
 ```
 
 ---
@@ -341,20 +343,20 @@ curl http://localhost:9090/metrics
 ### Prometheus + Grafana
 
 ```ts
-import { metrics } from '@psyqueue/plugin-metrics'
+import { metrics } from '@modulq/plugin-metrics'
 q.use(metrics({ exporter: 'prometheus', port: 9090 }))
 ```
 
 **Key Grafana queries:**
-- Queue depth: `psyqueue_queue_depth`
-- Throughput: `rate(psyqueue_jobs_completed_total[5m])`
-- Error rate: `rate(psyqueue_jobs_failed_total[5m]) / rate(psyqueue_jobs_enqueued_total[5m])`
-- P95 latency: `histogram_quantile(0.95, psyqueue_job_duration_ms_bucket)`
+- Queue depth: `modulq_queue_depth`
+- Throughput: `rate(modulq_jobs_completed_total[5m])`
+- Error rate: `rate(modulq_jobs_failed_total[5m]) / rate(modulq_jobs_enqueued_total[5m])`
+- P95 latency: `histogram_quantile(0.95, modulq_job_duration_ms_bucket)`
 
 ### OpenTelemetry → Jaeger
 
 ```ts
-import { otelTracing } from '@psyqueue/plugin-otel-tracing'
+import { otelTracing } from '@modulq/plugin-otel-tracing'
 q.use(otelTracing({
   serviceName: 'my-app',
   exporter: 'otlp',
@@ -389,7 +391,7 @@ q.startWorker('heavy-queue', { concurrency: 50 })
 Use the offline-sync plugin for edge locations with unreliable connectivity:
 
 ```ts
-import { offlineSync } from '@psyqueue/plugin-offline-sync'
+import { offlineSync } from '@modulq/plugin-offline-sync'
 q.use(offlineSync({
   localPath: './local-buffer.db',
   remote: 'grpc://central-queue:50051',

@@ -1,5 +1,5 @@
 {
-  "name": "@psyqueue/example-basic",
+  "name": "@modulq/example-basic",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -7,7 +7,7 @@
     "start": "npx tsx index.ts"
   },
   "dependencies": {
-    "@psyqueue/core": "workspace:*",
-    "@psyqueue/backend-sqlite": "workspace:*"
+    "@modulq/core": "workspace:*",
+    "@modulq/backend-sqlite": "workspace:*"
   }
 }

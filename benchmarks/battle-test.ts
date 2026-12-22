@@ -1,5 +1,5 @@
 /**
- * HARDCORE BATTLE TEST: PsyQueue vs BullMQ
+ * HARDCORE BATTLE TEST: Modulq vs BullMQ
  *
  * 10 identical reliability/correctness stress tests run on both systems
  * under the same Redis instance (127.0.0.1:6381).
@@ -8,9 +8,9 @@
  * Every test has a clear PASS/FAIL with specific numbers.
  */
 
-import { PsyQueue } from 'psyqueue'
-import { redis } from '@psyqueue/backend-redis'
-import { scheduler } from '@psyqueue/plugin-scheduler'
+import { Modulq } from '@modulq/core'
+import { redis } from '@modulq/backend-redis'
+import { scheduler } from '@modulq/plugin-scheduler'
 import { createHash } from 'crypto'
 import RedisModule from 'ioredis'
 
@@ -32,7 +32,7 @@ interface SystemResult {
 
 interface BattleResult {
   name: string
-  psyqueue: SystemResult
+  modulq: SystemResult
   bullmq: SystemResult
 }
 
@@ -69,10 +69,10 @@ function sleep(ms: number): Promise<void> {
   return new Promise(r => setTimeout(r, ms))
 }
 
-// ─── PsyQueue Helpers ─────────────────────────────────────────────────────────
+// ─── Modulq Helpers ─────────────────────────────────────────────────────────
 
-async function createPsyQueue(opts?: { withScheduler?: boolean }): Promise<PsyQueue> {
-  const q = new PsyQueue()
+async function createModulq(opts?: { withScheduler?: boolean }): Promise<Modulq> {
+  const q = new Modulq()
   q.use(redis({ url: REDIS_URL }))
   if (opts?.withScheduler) {
     q.use(scheduler({ pollInterval: 200 }))
@@ -82,11 +82,11 @@ async function createPsyQueue(opts?: { withScheduler?: boolean }): Promise<PsyQu
 
 // ─── Battle 1: Sustained Load (15 seconds continuous) ─────────────────────────
 
-async function battle1_psyqueue(): Promise<SystemResult> {
+async function battle1_modulq(): Promise<SystemResult> {
   const start = performance.now()
   await flushRedis()
 
-  const q = await createPsyQueue()
+  const q = await createModulq()
   q.handle('sustained', async () => ({ ok: true }))
   await q.start()
 
@@ -193,12 +193,12 @@ async function battle1_bullmq(): Promise<SystemResult> {
 
 // ─── Battle 2: Rapid Fire (10K jobs as fast as possible) ──────────────────────
 
-async function battle2_psyqueue(): Promise<SystemResult> {
+async function battle2_modulq(): Promise<SystemResult> {
   const start = performance.now()
   await flushRedis()
 
   const COUNT = 10_000
-  const q = await createPsyQueue()
+  const q = await createModulq()
   const completedIds = new Set<string>()
 
   q.handle('rapid', async (ctx) => {
@@ -315,12 +315,12 @@ function makeLargePayload(idx: number): { data: string; hash: string } {
   return { data, hash: sha256(data) }
 }
 
-async function battle3_psyqueue(): Promise<SystemResult> {
+async function battle3_modulq(): Promise<SystemResult> {
   const start = performance.now()
   await flushRedis()
 
   const COUNT = 100
-  const q = await createPsyQueue()
+  const q = await createModulq()
   const expectedHashes = new Map<number, string>()
   const receivedHashes = new Map<number, string>()
   let completed = 0
@@ -428,7 +428,7 @@ async function battle3_bullmq(): Promise<SystemResult> {
 
 // ─── Battle 4: Poison Pill (mix of success + failure) ─────────────────────────
 
-async function battle4_psyqueue(): Promise<SystemResult> {
+async function battle4_modulq(): Promise<SystemResult> {
   const start = performance.now()
   await flushRedis()
 
@@ -436,7 +436,7 @@ async function battle4_psyqueue(): Promise<SystemResult> {
   const SUCCEED = 800
   const FAIL = 200
 
-  const q = await createPsyQueue({ withScheduler: true })
+  const q = await createModulq({ withScheduler: true })
   let completedCount = 0
   let deadCount = 0
 
@@ -556,7 +556,7 @@ async function battle4_bullmq(): Promise<SystemResult> {
 
 // ─── Battle 5: Concurrent Workers (simulate multi-process) ───────────────────
 
-async function battle5_psyqueue(): Promise<SystemResult> {
+async function battle5_modulq(): Promise<SystemResult> {
   const start = performance.now()
   await flushRedis()
 
@@ -566,7 +566,7 @@ async function battle5_psyqueue(): Promise<SystemResult> {
   let doubleProcessed = 0
 
   // Enqueue first
-  const enqueueQ = await createPsyQueue()
+  const enqueueQ = await createModulq()
   await enqueueQ.start()
   for (let i = 0; i < COUNT; i += 100) {
     const batch = []
@@ -578,10 +578,10 @@ async function battle5_psyqueue(): Promise<SystemResult> {
   }
   await enqueueQ.stop()
 
-  // Start 5 independent PsyQueue instances as workers
-  const workers: PsyQueue[] = []
+  // Start 5 independent Modulq instances as workers
+  const workers: Modulq[] = []
   for (let w = 0; w < WORKERS; w++) {
-    const q = await createPsyQueue()
+    const q = await createModulq()
     q.handle('concurrent', async (ctx) => {
       const id = ctx.job.id
       if (processedIds.has(id)) {
@@ -679,7 +679,7 @@ async function battle5_bullmq(): Promise<SystemResult> {
 
 // ─── Battle 6: Memory Stability (process 10K jobs, check heap) ────────────────
 
-async function battle6_psyqueue(): Promise<SystemResult> {
+async function battle6_modulq(): Promise<SystemResult> {
   const start = performance.now()
   await flushRedis()
 
@@ -689,7 +689,7 @@ async function battle6_psyqueue(): Promise<SystemResult> {
   if (global.gc) global.gc()
   const heapBefore = process.memoryUsage().heapUsed
 
-  const q = await createPsyQueue()
+  const q = await createModulq()
   let completed = 0
   q.handle('memory', async () => ({ ok: true }))
   await q.start()
@@ -789,12 +789,12 @@ async function battle6_bullmq(): Promise<SystemResult> {
 
 // ─── Battle 7: Retry Storm (all jobs fail then succeed) ───────────────────────
 
-async function battle7_psyqueue(): Promise<SystemResult> {
+async function battle7_modulq(): Promise<SystemResult> {
   const start = performance.now()
   await flushRedis()
 
   const COUNT = 500
-  const q = await createPsyQueue({ withScheduler: true })
+  const q = await createModulq({ withScheduler: true })
   let completedCount = 0
   let totalInvocations = 0
 
@@ -922,12 +922,12 @@ function kendallTau(a: number[], b: number[]): number {
   return total === 0 ? 1 : (concordant - discordant) / total
 }
 
-async function battle8_psyqueue(): Promise<SystemResult> {
+async function battle8_modulq(): Promise<SystemResult> {
   const start = performance.now()
   await flushRedis()
 
   const COUNT = 1000
-  const q = await createPsyQueue()
+  const q = await createModulq()
   const processOrder: number[] = []
 
   q.handle('priority', async (ctx) => {
@@ -999,7 +999,7 @@ async function battle8_bullmq(): Promise<SystemResult> {
     ;[priorities[i], priorities[j]] = [priorities[j]!, priorities[i]!]
   }
 
-  // BullMQ priority: lower number = higher priority (opposite of PsyQueue)
+  // BullMQ priority: lower number = higher priority (opposite of Modulq)
   for (const p of priorities) {
     await queue.add('priority', { priority: p }, {
       priority: COUNT + 1 - p, // Invert so p=1000 gets BullMQ priority 1 (highest)
@@ -1040,13 +1040,13 @@ async function battle8_bullmq(): Promise<SystemResult> {
 
 // ─── Battle 9: Stale Job Recovery ─────────────────────────────────────────────
 
-async function battle9_psyqueue(): Promise<SystemResult> {
+async function battle9_modulq(): Promise<SystemResult> {
   const start = performance.now()
   await flushRedis()
 
   const STALE = 50
 
-  const q = await createPsyQueue()
+  const q = await createModulq()
   q.handle('stale', async () => ({ ok: true }))
   await q.start()
 
@@ -1145,7 +1145,7 @@ async function battle9_bullmq(): Promise<SystemResult> {
 
 // ─── Battle 10: Rapid Enqueue-Cancel-Enqueue ──────────────────────────────────
 
-async function battle10_psyqueue(): Promise<SystemResult> {
+async function battle10_modulq(): Promise<SystemResult> {
   const start = performance.now()
   await flushRedis()
 
@@ -1153,7 +1153,7 @@ async function battle10_psyqueue(): Promise<SystemResult> {
   const BATCH2 = 500
   const TOTAL = BATCH1 + BATCH2
 
-  const q = await createPsyQueue()
+  const q = await createModulq()
   let completed = 0
 
   q.handle('rapid-ec', async () => ({ ok: true }))
@@ -1281,34 +1281,34 @@ async function battle10_bullmq(): Promise<SystemResult> {
 
 interface Battle {
   name: string
-  psyqueue: () => Promise<SystemResult>
+  modulq: () => Promise<SystemResult>
   bullmq: () => Promise<SystemResult>
 }
 
 const battles: Battle[] = [
-  { name: 'Sustained Load (15s)', psyqueue: battle1_psyqueue, bullmq: battle1_bullmq },
-  { name: 'Rapid Fire (10K)', psyqueue: battle2_psyqueue, bullmq: battle2_bullmq },
-  { name: 'Large Payloads (100KB)', psyqueue: battle3_psyqueue, bullmq: battle3_bullmq },
-  { name: 'Poison Pill (800/200)', psyqueue: battle4_psyqueue, bullmq: battle4_bullmq },
-  { name: 'Concurrent Workers (5x)', psyqueue: battle5_psyqueue, bullmq: battle5_bullmq },
-  { name: 'Memory Stability (10K)', psyqueue: battle6_psyqueue, bullmq: battle6_bullmq },
-  { name: 'Retry Storm (500x3)', psyqueue: battle7_psyqueue, bullmq: battle7_bullmq },
-  { name: 'Priority Ordering', psyqueue: battle8_psyqueue, bullmq: battle8_bullmq },
-  { name: 'Stale Job Recovery', psyqueue: battle9_psyqueue, bullmq: battle9_bullmq },
-  { name: 'Rapid Enqueue+Process', psyqueue: battle10_psyqueue, bullmq: battle10_bullmq },
+  { name: 'Sustained Load (15s)', modulq: battle1_modulq, bullmq: battle1_bullmq },
+  { name: 'Rapid Fire (10K)', modulq: battle2_modulq, bullmq: battle2_bullmq },
+  { name: 'Large Payloads (100KB)', modulq: battle3_modulq, bullmq: battle3_bullmq },
+  { name: 'Poison Pill (800/200)', modulq: battle4_modulq, bullmq: battle4_bullmq },
+  { name: 'Concurrent Workers (5x)', modulq: battle5_modulq, bullmq: battle5_bullmq },
+  { name: 'Memory Stability (10K)', modulq: battle6_modulq, bullmq: battle6_bullmq },
+  { name: 'Retry Storm (500x3)', modulq: battle7_modulq, bullmq: battle7_bullmq },
+  { name: 'Priority Ordering', modulq: battle8_modulq, bullmq: battle8_bullmq },
+  { name: 'Stale Job Recovery', modulq: battle9_modulq, bullmq: battle9_bullmq },
+  { name: 'Rapid Enqueue+Process', modulq: battle10_modulq, bullmq: battle10_bullmq },
 ]
 
 async function runBattle(battle: Battle, index: number): Promise<BattleResult> {
   writeln(`\n  [${index + 1}/10] ${battle.name}`)
 
-  write(`    PsyQueue ... `)
-  let psyResult: SystemResult
+  write(`    Modulq ... `)
+  let modulqResult: SystemResult
   try {
-    psyResult = await battle.psyqueue()
+    modulqResult = await battle.modulq()
   } catch (err: any) {
-    psyResult = { passed: false, detail: `ERROR: ${err?.message ?? err}`, timeMs: 0 }
+    modulqResult = { passed: false, detail: `ERROR: ${err?.message ?? err}`, timeMs: 0 }
   }
-  writeln(`${psyResult.passed ? 'PASS' : 'FAIL'} (${(psyResult.timeMs / 1000).toFixed(1)}s) — ${psyResult.detail}`)
+  writeln(`${modulqResult.passed ? 'PASS' : 'FAIL'} (${(modulqResult.timeMs / 1000).toFixed(1)}s) — ${modulqResult.detail}`)
 
   write(`    BullMQ   ... `)
   let bullResult: SystemResult
@@ -1319,13 +1319,13 @@ async function runBattle(battle: Battle, index: number): Promise<BattleResult> {
   }
   writeln(`${bullResult.passed ? 'PASS' : 'FAIL'} (${(bullResult.timeMs / 1000).toFixed(1)}s) — ${bullResult.detail}`)
 
-  return { name: battle.name, psyqueue: psyResult, bullmq: bullResult }
+  return { name: battle.name, modulq: modulqResult, bullmq: bullResult }
 }
 
 async function main() {
   writeln('')
   writeln('  ============================================================')
-  writeln('        HARDCORE BATTLE TEST: PsyQueue vs BullMQ')
+  writeln('        HARDCORE BATTLE TEST: Modulq vs BullMQ')
   writeln('        Same Redis, Same Rules, Same Concurrency')
   writeln(`        Redis: ${REDIS_URL}`)
   writeln('  ============================================================')
@@ -1352,38 +1352,38 @@ async function main() {
 
   // ─── Scoreboard ──────────────────────────────────────────────────────────
 
-  let psyScore = 0
+  let modulqScore = 0
   let bullScore = 0
 
   writeln('')
   writeln('  +----+---------------------------+-----------------+-----------------+')
-  writeln('  | #  | Battle                    | PsyQueue        | BullMQ          |')
+  writeln('  | #  | Battle                    | Modulq          | BullMQ          |')
   writeln('  +----+---------------------------+-----------------+-----------------+')
 
   for (let i = 0; i < results.length; i++) {
     const r = results[i]!
     const num = String(i + 1).padStart(2)
     const name = r.name.padEnd(25)
-    const psy = (r.psyqueue.passed ? 'PASS' : 'FAIL').padEnd(4) + ` ${(r.psyqueue.timeMs / 1000).toFixed(1)}s`.padStart(10)
+    const modulq = (r.modulq.passed ? 'PASS' : 'FAIL').padEnd(4) + ` ${(r.modulq.timeMs / 1000).toFixed(1)}s`.padStart(10)
     const bull = (r.bullmq.passed ? 'PASS' : 'FAIL').padEnd(4) + ` ${(r.bullmq.timeMs / 1000).toFixed(1)}s`.padStart(10)
 
-    if (r.psyqueue.passed) psyScore++
+    if (r.modulq.passed) modulqScore++
     if (r.bullmq.passed) bullScore++
 
-    writeln(`  | ${num} | ${name} | ${psy} | ${bull} |`)
+    writeln(`  | ${num} | ${name} | ${modulq} | ${bull} |`)
   }
 
   writeln('  +----+---------------------------+-----------------+-----------------+')
-  writeln(`  |    | SCORE                     | PsyQueue: ${String(psyScore).padStart(2)}/10 | BullMQ:   ${String(bullScore).padStart(2)}/10 |`)
+  writeln(`  |    | SCORE                     | Modulq:   ${String(modulqScore).padStart(2)}/10 | BullMQ:   ${String(bullScore).padStart(2)}/10 |`)
   writeln('  +----+---------------------------+-----------------+-----------------+')
   writeln('')
 
-  if (psyScore > bullScore) {
-    writeln(`  WINNER: PsyQueue (${psyScore} vs ${bullScore})`)
-  } else if (bullScore > psyScore) {
-    writeln(`  WINNER: BullMQ (${bullScore} vs ${psyScore})`)
+  if (modulqScore > bullScore) {
+    writeln(`  WINNER: Modulq (${modulqScore} vs ${bullScore})`)
+  } else if (bullScore > modulqScore) {
+    writeln(`  WINNER: BullMQ (${bullScore} vs ${modulqScore})`)
   } else {
-    writeln(`  TIE: Both scored ${psyScore}/10`)
+    writeln(`  TIE: Both scored ${modulqScore}/10`)
   }
 
   writeln('')

@@ -2,7 +2,7 @@
  * Example 01: Basic Queue
  *
  * Demonstrates:
- *   - Creating a PsyQueue instance with a SQLite backend
+ *   - Creating a Modulq instance with a SQLite backend
  *   - Registering job handlers
  *   - Enqueueing jobs with options (priority, queue, metadata)
  *   - Processing jobs and inspecting results
@@ -12,14 +12,14 @@
  * Run: npx tsx examples/01-basic-queue/index.ts
  */
 
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
 
 async function main() {
   console.log('=== Basic Queue ===\n')
 
   // Create a queue instance and attach the SQLite backend (in-memory).
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
 
   // Register handlers. Each handler receives a JobContext and returns a result.
@@ -60,7 +60,7 @@ async function main() {
   console.log('-- Enqueue individual jobs --')
   const emailId = await q.enqueue(
     'send-email',
-    { to: 'alice@example.com', subject: 'Welcome to PsyQueue!' },
+    { to: 'alice@example.com', subject: 'Welcome to Modulq!' },
     {
       priority: 10,                       // Higher priority processes first
       queue: 'email',                     // Named queue (default is "default")

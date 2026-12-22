@@ -1,13 +1,13 @@
 syntax = "proto3";
 
-package psyqueue.v1;
+package modulq.v1;
 
 option java_multiple_files = true;
-option java_package = "com.psyqueue.v1";
-option go_package = "psyqueue/v1;psyqueuev1";
+option java_package = "com.modulq.v1";
+option go_package = "modulq/v1;modulqv1";
 
 // WorkerService provides the gRPC API for remote workers to fetch, acknowledge,
-// and reject jobs from PsyQueue.
+// and reject jobs from Modulq.
 service WorkerService {
   // FetchJobs dequeues one or more jobs from a named queue.
   rpc FetchJobs (FetchRequest) returns (FetchResponse);

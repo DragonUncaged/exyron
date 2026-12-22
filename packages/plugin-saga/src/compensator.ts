@@ -1,6 +1,6 @@
-import type { EventBusInterface } from '@psyqueue/core'
-import type { WorkflowInstance } from '@psyqueue/plugin-workflows'
-import type { WorkflowDefinition } from '@psyqueue/plugin-workflows'
+import type { EventBusInterface } from '@modulq/core'
+import type { WorkflowInstance } from '@modulq/plugin-workflows'
+import type { WorkflowDefinition } from '@modulq/plugin-workflows'
 
 /**
  * Compensator runs compensation handlers in reverse completion order
@@ -89,15 +89,15 @@ function buildCompensationContext(
   stepName: string,
   results: Record<string, unknown>,
   _events: EventBusInterface,
-): import('@psyqueue/core').JobContext {
-  const log: import('@psyqueue/core').Logger = {
+): import('@modulq/core').JobContext {
+  const log: import('@modulq/core').Logger = {
     debug: () => {},
     info: () => {},
     warn: () => {},
     error: () => {},
   }
 
-  const job: import('@psyqueue/core').Job = {
+  const job: import('@modulq/core').Job = {
     id: `compensation-${workflowId}-${stepName}`,
     queue: workflowId,
     name: stepName,

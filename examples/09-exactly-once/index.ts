@@ -11,16 +11,16 @@
  * Run: npx tsx examples/09-exactly-once/index.ts
  */
 
-import { PsyQueue, DuplicateJobError } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { exactlyOnce } from '@psyqueue/plugin-exactly-once'
+import { Modulq, DuplicateJobError } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { exactlyOnce } from '@modulq/plugin-exactly-once'
 
 async function main() {
   console.log('=== Exactly-Once Processing ===\n')
 
   // ── Queue A: 'ignore' mode ────────────────────────────────────────────────
   // Duplicate enqueue returns original jobId; no error is thrown.
-  const qIgnore = new PsyQueue()
+  const qIgnore = new Modulq()
   qIgnore.use(sqlite({ path: ':memory:' }))
   qIgnore.use(exactlyOnce({
     window: '1h',             // Dedup window: 1 hour
@@ -80,7 +80,7 @@ async function main() {
   // ── Queue B: 'reject' mode ────────────────────────────────────────────────
   // Duplicate enqueue throws DuplicateJobError.
   console.log('\n\n-- Scenario: Strict dedup with reject mode --')
-  const qReject = new PsyQueue()
+  const qReject = new Modulq()
   qReject.use(sqlite({ path: ':memory:' }))
   qReject.use(exactlyOnce({
     window: '30m',

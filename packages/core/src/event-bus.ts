@@ -1,4 +1,4 @@
-import type { EventBusInterface, EventHandler, PsyEvent } from './types.js'
+import type { EventBusInterface, EventHandler, ModulqEvent } from './types.js'
 
 export class EventBus implements EventBusInterface {
   private handlers = new Map<string, Set<EventHandler>>()
@@ -29,7 +29,7 @@ export class EventBus implements EventBusInterface {
   }
 
   emit(event: string, data: unknown, source: string = 'kernel'): void {
-    const psyEvent: PsyEvent = {
+    const modulqEvent: ModulqEvent = {
       type: event,
       timestamp: new Date(),
       source,
@@ -39,7 +39,7 @@ export class EventBus implements EventBusInterface {
     const exact = this.handlers.get(event)
     if (exact) {
       for (const handler of exact) {
-        this.safeCall(handler, psyEvent)
+        this.safeCall(handler, modulqEvent)
       }
     }
 
@@ -51,13 +51,13 @@ export class EventBus implements EventBusInterface {
       const wildcards = this.wildcardHandlers.get(prefix)
       if (wildcards) {
         for (const handler of wildcards) {
-          this.safeCall(handler, psyEvent)
+          this.safeCall(handler, modulqEvent)
         }
       }
     }
   }
 
-  private safeCall(handler: EventHandler, event: PsyEvent): void {
+  private safeCall(handler: EventHandler, event: ModulqEvent): void {
     try {
       const result = handler(event)
       if (result instanceof Promise) {

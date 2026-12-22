@@ -1,10 +1,10 @@
-import { PsyQueue } from 'psyqueue'
-import { redis } from '@psyqueue/backend-redis'
+import { Modulq } from '@modulq/core'
+import { redis } from '@modulq/backend-redis'
 
 const N = 1000
 
-// PsyQueue Redis benchmark
-const q = new PsyQueue()
+// Modulq Redis benchmark
+const q = new Modulq()
 q.use(redis({ url: 'redis://127.0.0.1:6381' }))
 let processed = 0
 q.handle('bench', async () => { processed++; return {} })
@@ -14,7 +14,7 @@ await q.start()
 const t1 = performance.now()
 for (let i = 0; i < N; i++) await q.enqueue('bench', { i })
 const enqMs = performance.now() - t1
-process.stdout.write(`PsyQueue Enqueue: ${N} jobs in ${enqMs.toFixed(0)}ms = ${Math.round(N/enqMs*1000)} jobs/sec\n`)
+process.stdout.write(`Modulq Enqueue: ${N} jobs in ${enqMs.toFixed(0)}ms = ${Math.round(N/enqMs*1000)} jobs/sec\n`)
 
 // Process with worker (poll mode, concurrency:10)
 processed = 0
@@ -24,7 +24,7 @@ const t2 = performance.now()
 q.startWorker('bench', { concurrency: 10, pollInterval: 1 })
 while (processed < N) await new Promise(r => setTimeout(r, 2))
 const procMs = performance.now() - t2
-process.stdout.write(`PsyQueue Process: ${N} jobs in ${procMs.toFixed(0)}ms = ${Math.round(N/procMs*1000)} jobs/sec\n`)
+process.stdout.write(`Modulq Process: ${N} jobs in ${procMs.toFixed(0)}ms = ${Math.round(N/procMs*1000)} jobs/sec\n`)
 await q.stop()
 
 // BullMQ benchmark

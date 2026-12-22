@@ -1,17 +1,20 @@
-# @psyqueue/plugin-otel-tracing
+# @modulq/plugin-otel-tracing
 
-> OpenTelemetry distributed tracing for PsyQueue. Trace context propagation from enqueue to process.
+> OpenTelemetry distributed tracing for Modulq. Trace context propagation from enqueue to process.
 
 ## Installation
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../../docs/installation.md#quick-install) first.
+
 ```bash
-npm install @psyqueue/plugin-otel-tracing @opentelemetry/api @opentelemetry/sdk-trace-node @opentelemetry/sdk-trace-base
+pnpm add --workspace @modulq/plugin-otel-tracing
+pnpm add @opentelemetry/api @opentelemetry/sdk-trace-node @opentelemetry/sdk-trace-base
 ```
 
 ## Usage
 
 ```typescript
-import { otelTracing } from '@psyqueue/plugin-otel-tracing'
+import { otelTracing } from '@modulq/plugin-otel-tracing'
 
 q.use(otelTracing({
   serviceName: 'my-worker',

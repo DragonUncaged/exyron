@@ -6,8 +6,8 @@
  * (highest priority first).
  */
 
-import { PsyQueue } from 'psyqueue'
-import { redis } from '@psyqueue/backend-redis'
+import { Modulq } from '@modulq/core'
+import { redis } from '@modulq/backend-redis'
 import RedisModule from 'ioredis'
 
 const Redis = (RedisModule as any).default ?? RedisModule
@@ -57,7 +57,7 @@ async function main() {
   const COUNT = 100
   const processOrder: number[] = []
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(redis({ url: REDIS_URL }))
 
   q.handle('priority-test', async (ctx) => {
@@ -125,7 +125,7 @@ async function main() {
   await flushRedis()
   const mixedOrder: string[] = []
 
-  const q2 = new PsyQueue()
+  const q2 = new Modulq()
   q2.use(redis({ url: REDIS_URL }))
   q2.handle('mixed', async (ctx) => {
     const payload = ctx.job.payload as { label: string }

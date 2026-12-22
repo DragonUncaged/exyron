@@ -1,18 +1,20 @@
-# @psyqueue/plugin-saga
+# @modulq/plugin-saga
 
-> Saga compensation for PsyQueue workflows. Automatic rollback when a workflow step fails.
+> Saga compensation for Modulq workflows. Automatic rollback when a workflow step fails.
 
 ## Installation
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../../docs/installation.md#quick-install) first.
+
 ```bash
-npm install @psyqueue/plugin-saga
+pnpm add --workspace @modulq/plugin-saga
 ```
 
 ## Usage
 
 ```typescript
-import { saga } from '@psyqueue/plugin-saga'
-import { workflows, workflow } from '@psyqueue/plugin-workflows'
+import { saga } from '@modulq/plugin-saga'
+import { workflows, workflow } from '@modulq/plugin-workflows'
 
 q.use(workflows())
 q.use(saga())

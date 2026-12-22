@@ -20,23 +20,23 @@
  * Run: npx tsx examples/16-full-production/index.ts
  */
 
-import { PsyQueue, RateLimitError } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { scheduler } from '@psyqueue/plugin-scheduler'
-import { crashRecovery } from '@psyqueue/plugin-crash-recovery'
-import { tenancy } from '@psyqueue/plugin-tenancy'
-import { workflows, workflow } from '@psyqueue/plugin-workflows'
-import { saga } from '@psyqueue/plugin-saga'
-import { circuitBreaker } from '@psyqueue/plugin-circuit-breaker'
-import { schemaVersioning } from '@psyqueue/plugin-schema-versioning'
-import { exactlyOnce } from '@psyqueue/plugin-exactly-once'
-import { backpressure } from '@psyqueue/plugin-backpressure'
-import { auditLog } from '@psyqueue/plugin-audit-log'
-import { metrics } from '@psyqueue/plugin-metrics'
-import { deadlinePriority } from '@psyqueue/plugin-deadline-priority'
-import { jobFusion } from '@psyqueue/plugin-job-fusion'
+import { Modulq, RateLimitError } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { scheduler } from '@modulq/plugin-scheduler'
+import { crashRecovery } from '@modulq/plugin-crash-recovery'
+import { tenancy } from '@modulq/plugin-tenancy'
+import { workflows, workflow } from '@modulq/plugin-workflows'
+import { saga } from '@modulq/plugin-saga'
+import { circuitBreaker } from '@modulq/plugin-circuit-breaker'
+import { schemaVersioning } from '@modulq/plugin-schema-versioning'
+import { exactlyOnce } from '@modulq/plugin-exactly-once'
+import { backpressure } from '@modulq/plugin-backpressure'
+import { auditLog } from '@modulq/plugin-audit-log'
+import { metrics } from '@modulq/plugin-metrics'
+import { deadlinePriority } from '@modulq/plugin-deadline-priority'
+import { jobFusion } from '@modulq/plugin-job-fusion'
 import { z } from 'zod'
-import type { Job } from '@psyqueue/core'
+import type { Job } from '@modulq/core'
 
 // ── Tenant tier registry ───────────────────────────────────────────────────
 
@@ -60,7 +60,7 @@ async function callPaymentService(amount: number): Promise<{ txId: string }> {
 async function main() {
   console.log('=== Full Production Setup ===\n')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
 
   // ── 1. Backend ─────────────────────────────────────────────────────────────
   // In production swap ':memory:' for a file path or use PostgreSQL/Redis.
@@ -73,7 +73,7 @@ async function main() {
   // Writes a WAL file before/after each job. On startup, re-queues any jobs
   // that were 'active' when the process crashed.
   q.use(crashRecovery({
-    walPath: '/tmp/psyqueue-prod.wal',
+    walPath: '/tmp/modulq-prod.wal',
     autoRecover: true,
     onRecoverActiveJob: 'requeue',
     shutdownTimeout: 15_000,

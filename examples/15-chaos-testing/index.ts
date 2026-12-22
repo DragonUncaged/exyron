@@ -13,10 +13,10 @@
  * Run: npx tsx examples/15-chaos-testing/index.ts
  */
 
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { chaosMode } from '@psyqueue/plugin-chaos'
-import { exactlyOnce } from '@psyqueue/plugin-exactly-once'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { chaosMode } from '@modulq/plugin-chaos'
+import { exactlyOnce } from '@modulq/plugin-exactly-once'
 
 async function main() {
   console.log('=== Chaos Testing ===\n')
@@ -25,7 +25,7 @@ async function main() {
 
   console.log('-- Scenario 1: Slow process chaos (latency injection) --')
   {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(chaosMode({
       enabled: true,
@@ -74,7 +74,7 @@ async function main() {
 
   console.log('\n-- Scenario 2: Worker crash chaos (fault injection) --')
   {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(chaosMode({
       enabled: true,
@@ -128,7 +128,7 @@ async function main() {
 
   console.log('\n-- Scenario 3: Duplicate delivery chaos + idempotency guard --')
   {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     // Chaos delivers the same job twice
@@ -180,7 +180,7 @@ async function main() {
 
   console.log('\n-- Scenario 4: Combined chaos (slow + crash) --')
   {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
     q.use(chaosMode({
       enabled: true,

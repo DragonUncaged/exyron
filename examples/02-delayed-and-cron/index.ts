@@ -10,14 +10,14 @@
  * Run: npx tsx examples/02-delayed-and-cron/index.ts
  */
 
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { scheduler } from '@psyqueue/plugin-scheduler'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { scheduler } from '@modulq/plugin-scheduler'
 
 async function main() {
   console.log('=== Delayed Jobs and Cron Scheduling ===\n')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
 
   // The scheduler plugin handles two things:

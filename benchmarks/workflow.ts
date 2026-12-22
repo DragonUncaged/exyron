@@ -1,7 +1,7 @@
-import { PsyQueue } from 'psyqueue'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { workflows, workflow } from '@psyqueue/plugin-workflows'
-import { saga } from '@psyqueue/plugin-saga'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { workflows, workflow } from '@modulq/plugin-workflows'
+import { saga } from '@modulq/plugin-saga'
 
 export interface WorkflowResult {
   label: string
@@ -18,7 +18,7 @@ async function benchmarkSequentialWorkflow(iterations: number): Promise<Workflow
   const timings: number[] = []
 
   for (let iter = 0; iter < iterations; iter++) {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     const wfPlugin = workflows()
@@ -77,7 +77,7 @@ async function benchmarkParallelWorkflow(iterations: number): Promise<WorkflowRe
   const timings: number[] = []
 
   for (let iter = 0; iter < iterations; iter++) {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     const wfPlugin = workflows()
@@ -130,7 +130,7 @@ async function benchmarkSagaWorkflow(iterations: number): Promise<WorkflowResult
   const timings: number[] = []
 
   for (let iter = 0; iter < iterations; iter++) {
-    const q = new PsyQueue()
+    const q = new Modulq()
     q.use(sqlite({ path: ':memory:' }))
 
     const wfPlugin = workflows()

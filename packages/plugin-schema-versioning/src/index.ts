@@ -1,4 +1,4 @@
-import type { PsyPlugin, Kernel, JobHandler, JobContext } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel, JobHandler, JobContext } from '@modulq/core'
 import { VersionRegistry } from './registry.js'
 import { validatePayload } from './validator.js'
 import type { VersionedHandlerConfig, VersionConfig } from './registry.js'
@@ -74,15 +74,15 @@ function versioned(config: VersionedHandlerConfig): JobHandler {
 }
 
 /**
- * Schema versioning plugin for PsyQueue.
+ * Schema versioning plugin for Modulq.
  *
  * Enables versioned job payloads with automatic migration chains and Zod validation.
  * Attach versioned handlers with `schemaVersioning.versioned({ versions, current })`.
  */
-export function schemaVersioning(): PsyPlugin {
+export function schemaVersioning(): ModulqPlugin {
   const registry = new VersionRegistry()
 
-  const plugin: PsyPlugin = {
+  const plugin: ModulqPlugin = {
     name: 'schema-versioning',
     version: '0.1.0',
     provides: 'schema-versioning',

@@ -1,17 +1,19 @@
-# @psyqueue/plugin-tenancy
+# @modulq/plugin-tenancy
 
-> Multi-tenancy for PsyQueue. Per-tenant rate limits, tiered configuration, and fair scheduling.
+> Multi-tenancy for Modulq. Per-tenant rate limits, tiered configuration, and fair scheduling.
 
 ## Installation
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../../docs/installation.md#quick-install) first.
+
 ```bash
-npm install @psyqueue/plugin-tenancy
+pnpm add --workspace @modulq/plugin-tenancy
 ```
 
 ## Usage
 
 ```typescript
-import { tenancy } from '@psyqueue/plugin-tenancy'
+import { tenancy } from '@modulq/plugin-tenancy'
 
 q.use(tenancy({
   tiers: {

@@ -5,8 +5,8 @@ export function createProgram(): Command {
   const program = new Command()
 
   program
-    .name('psyqueue')
-    .description('PsyQueue CLI tools')
+    .name('modulq')
+    .description('Modulq CLI tools')
     .version('0.1.0')
 
   // ── migrate ─────────────────────────────────────────────────────────────
@@ -78,8 +78,8 @@ export function createProgram(): Command {
 
 // Run if invoked directly
 const isDirectExecution = process.argv[1] && (
-  process.argv[1].endsWith('/psyqueue') ||
-  process.argv[1].endsWith('\\psyqueue') ||
+  process.argv[1].endsWith('/modulq') ||
+  process.argv[1].endsWith('\\modulq') ||
   process.argv[1].endsWith('/index.js') ||
   process.argv[1].endsWith('\\index.js')
 )

@@ -26,18 +26,18 @@ jobs:
         ports:
           - 5432:5432
         env:
-          POSTGRES_USER: psyqueue
-          POSTGRES_PASSWORD: psyqueue
-          POSTGRES_DB: psyqueue
+          POSTGRES_USER: modulq
+          POSTGRES_PASSWORD: modulq
+          POSTGRES_DB: modulq
         options: >-
-          --health-cmd "pg_isready -U psyqueue"
+          --health-cmd "pg_isready -U modulq"
           --health-interval 5s
           --health-timeout 3s
           --health-retries 5
 
     env:
       REDIS_URL: redis://localhost:6379
-      POSTGRES_URL: postgres://psyqueue:psyqueue@localhost:5432/psyqueue
+      POSTGRES_URL: postgres://modulq:modulq@localhost:5432/modulq
 
     steps:
       - name: Checkout

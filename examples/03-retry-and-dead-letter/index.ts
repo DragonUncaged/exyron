@@ -11,8 +11,8 @@
  * Run: npx tsx examples/03-retry-and-dead-letter/index.ts
  */
 
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
 
 // Track call counts to simulate transient failures.
 const callCounts: Record<string, number> = {}
@@ -20,7 +20,7 @@ const callCounts: Record<string, number> = {}
 async function main() {
   console.log('=== Retry Behaviour and Dead Letter Queue ===\n')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
 
   // ── Handlers ────────────────────────────────────────────────────────────────

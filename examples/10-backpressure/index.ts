@@ -12,14 +12,14 @@
  * Run: npx tsx examples/10-backpressure/index.ts
  */
 
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { backpressure } from '@psyqueue/plugin-backpressure'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { backpressure } from '@modulq/plugin-backpressure'
 
 async function main() {
   console.log('=== Backpressure ===\n')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
 
   // Configure backpressure with two signal types:

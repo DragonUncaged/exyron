@@ -1,5 +1,5 @@
-import { PsyQueue } from 'psyqueue'
-import { sqlite } from '@psyqueue/backend-sqlite'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
 
 export interface LatencyResult {
   label: string
@@ -33,7 +33,7 @@ function computeStats(label: string, samples: number[]): LatencyResult {
 }
 
 async function benchmarkEnqueueLatency(count: number): Promise<LatencyResult> {
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
   q.handle('bench', async () => ({ ok: true }))
   await q.start()
@@ -56,7 +56,7 @@ async function benchmarkEnqueueLatency(count: number): Promise<LatencyResult> {
 }
 
 async function benchmarkE2ELatency(count: number): Promise<LatencyResult> {
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
   q.handle('bench', async () => ({ ok: true }))
   await q.start()
@@ -82,7 +82,7 @@ async function benchmarkE2ELatency(count: number): Promise<LatencyResult> {
 
 async function benchmarkMiddlewareOverhead(count: number): Promise<{ bare: LatencyResult; withMiddleware: LatencyResult }> {
   // Bare kernel - no extra middleware
-  const qBare = new PsyQueue()
+  const qBare = new Modulq()
   qBare.use(sqlite({ path: ':memory:' }))
   qBare.handle('bench', async () => ({ ok: true }))
   await qBare.start()
@@ -103,7 +103,7 @@ async function benchmarkMiddlewareOverhead(count: number): Promise<{ bare: Laten
   await qBare.stop()
 
   // Kernel with 5 middleware
-  const qMw = new PsyQueue()
+  const qMw = new Modulq()
   qMw.use(sqlite({ path: ':memory:' }))
   qMw.handle('bench', async () => ({ ok: true }))
 

@@ -180,7 +180,7 @@ export interface BackendAdapter {
 
 // === Event Types ===
 
-export interface PsyEvent<T = unknown> {
+export interface ModulqEvent<T = unknown> {
   type: string
   timestamp: Date
   source: string
@@ -228,7 +228,7 @@ export interface Kernel {
   getExposed(namespace: string): Record<string, unknown> | undefined
 }
 
-export interface PsyPlugin {
+export interface ModulqPlugin {
   name: string
   version: string
   provides?: string | string[]
@@ -250,7 +250,7 @@ export interface Logger {
 
 // === Event Bus Interface ===
 
-export type EventHandler<T = unknown> = (event: PsyEvent<T>) => void | Promise<void>
+export type EventHandler<T = unknown> = (event: ModulqEvent<T>) => void | Promise<void>
 
 export interface EventBusInterface {
   on(event: string, handler: EventHandler): void

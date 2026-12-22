@@ -1,17 +1,17 @@
 {
-  "name": "@psyqueue/k6-tests",
+  "name": "@modulq/k6-tests",
   "private": true,
   "type": "module",
   "scripts": {
-    "psyqueue": "tsx psyqueue-server.ts",
+    "modulq": "tsx modulq-server.ts",
     "bullmq": "tsx bullmq-server.ts",
     "k6": "bash run-k6.sh"
   },
   "dependencies": {
-    "@psyqueue/backend-redis": "workspace:*",
+    "@modulq/backend-redis": "workspace:*",
     "bullmq": "^5.0.0",
     "express": "^4.22.0",
-    "@psyqueue/core": "workspace:*",
+    "@modulq/core": "workspace:*",
     "tsx": "^4.0.0"
   },
   "devDependencies": {

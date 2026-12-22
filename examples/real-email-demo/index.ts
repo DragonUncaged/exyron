@@ -1,15 +1,15 @@
 /**
  * Real Email Sending Demo
  *
- * Uses Ethereal (free test SMTP) to send REAL emails through PsyQueue.
+ * Uses Ethereal (free test SMTP) to send REAL emails through Modulq.
  * Every email is captured and viewable in a browser.
  *
  * Run: npx tsx examples/real-email-demo/index.ts
  */
 
 import nodemailer from 'nodemailer'
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
 import { createDashboardServer } from '../../packages/dashboard/src/server.js'
 
 async function main() {
@@ -30,8 +30,8 @@ async function main() {
     },
   })
 
-  // ── 3. Setup PsyQueue ──
-  const q = new PsyQueue()
+  // ── 3. Setup Modulq ──
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
 
   // Track sent emails
@@ -46,11 +46,11 @@ async function main() {
 
     // Actually send via SMTP
     const info = await transporter.sendMail({
-      from: '"PsyQueue Demo" <psyqueue@test.com>',
+      from: '"Modulq Demo" <modulq@test.com>',
       to,
       subject,
       text: body,
-      html: `<h2>${subject}</h2><p>${body}</p><hr><p><em>Sent by PsyQueue job ${ctx.job.id}</em></p>`,
+      html: `<h2>${subject}</h2><p>${body}</p><hr><p><em>Sent by Modulq job ${ctx.job.id}</em></p>`,
     })
 
     // Get the Ethereal preview URL
@@ -74,10 +74,10 @@ async function main() {
 
     console.log(`    [Worker] Newsletter to ${to}: sending (attempt ${ctx.job.attempt})...`)
     const info = await transporter.sendMail({
-      from: '"PsyQueue Newsletter" <newsletter@test.com>',
+      from: '"Modulq Newsletter" <newsletter@test.com>',
       to,
       subject: 'Weekly Newsletter #42',
-      html: '<h1>This Week in Tech</h1><p>PsyQueue beats BullMQ by 1.29x!</p>',
+      html: '<h1>This Week in Tech</h1><p>Modulq beats BullMQ by 1.29x!</p>',
     })
 
     const previewUrl = nodemailer.getTestMessageUrl(info)

@@ -5,12 +5,12 @@
  * Then open: http://localhost:4000
  */
 
-import { PsyQueue } from '@psyqueue/core' // use relative '../../packages/core/src/index.js' for monorepo dev
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { createDashboardServer } from '@psyqueue/dashboard'
+import { Modulq } from '@modulq/core' // use relative '../../packages/core/src/index.js' for monorepo dev
+import { sqlite } from '@modulq/backend-sqlite'
+import { createDashboardServer } from '@modulq/dashboard'
 
 async function main() {
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
   // Dashboard started separately after q.start()
 

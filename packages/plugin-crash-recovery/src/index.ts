@@ -1,4 +1,4 @@
-import type { PsyPlugin, Kernel } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel } from '@modulq/core'
 import { WriteAheadLog } from './wal.js'
 import { recoverFromWal, type RecoveryBackend } from './recovery.js'
 
@@ -7,7 +7,7 @@ export { WriteAheadLog } from './wal.js'
 export { recoverFromWal } from './recovery.js'
 
 export interface CrashRecoveryOpts {
-  /** Path to the WAL file. Default: './psyqueue.wal' */
+  /** Path to the WAL file. Default: './modulq.wal' */
   walPath?: string
   /** Periodic flush interval in ms (reserved for future buffered mode). Default: 100 */
   flushInterval?: number
@@ -31,9 +31,9 @@ export interface CrashRecoveryOpts {
  * Create a crash-recovery plugin that writes a WAL before/after each job and
  * automatically re-queues orphaned jobs on the next startup.
  */
-export function crashRecovery(opts: CrashRecoveryOpts = {}): PsyPlugin {
+export function crashRecovery(opts: CrashRecoveryOpts = {}): ModulqPlugin {
   const {
-    walPath = './psyqueue.wal',
+    walPath = './modulq.wal',
     autoRecover = true,
     onRecoverActiveJob = 'requeue',
   } = opts

@@ -1,5 +1,5 @@
 {
-  "name": "@psyqueue/example-saas-multi-tenant",
+  "name": "@modulq/example-saas-multi-tenant",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -7,8 +7,8 @@
     "start": "npx tsx index.ts"
   },
   "dependencies": {
-    "@psyqueue/core": "workspace:*",
-    "@psyqueue/backend-sqlite": "workspace:*",
-    "@psyqueue/plugin-tenancy": "workspace:*"
+    "@modulq/core": "workspace:*",
+    "@modulq/backend-sqlite": "workspace:*",
+    "@modulq/plugin-tenancy": "workspace:*"
   }
 }

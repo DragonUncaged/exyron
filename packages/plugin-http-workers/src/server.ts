@@ -1,5 +1,5 @@
 import * as http from 'node:http'
-import type { BackendAdapter, DequeuedJob } from '@psyqueue/core'
+import type { BackendAdapter, DequeuedJob } from '@modulq/core'
 
 export interface HttpServerOpts {
   port: number

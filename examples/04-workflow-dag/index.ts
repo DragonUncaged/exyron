@@ -20,14 +20,14 @@
  * Run: npx tsx examples/04-workflow-dag/index.ts
  */
 
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { workflows, workflow } from '@psyqueue/plugin-workflows'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { workflows, workflow } from '@modulq/plugin-workflows'
 
 async function main() {
   console.log('=== Complex DAG Workflow: Order Processing ===\n')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
 
   const wfPlugin = workflows()

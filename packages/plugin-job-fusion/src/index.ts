@@ -1,4 +1,4 @@
-import type { PsyPlugin, Kernel, Job } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel, Job } from '@modulq/core'
 import { BatchCollector } from './batcher.js'
 import type { FusionRule } from './batcher.js'
 
@@ -9,10 +9,10 @@ export interface JobFusionOpts {
   rules: FusionRule[]
 }
 
-export function jobFusion(opts: JobFusionOpts): PsyPlugin {
+export function jobFusion(opts: JobFusionOpts): ModulqPlugin {
   let collector: BatchCollector | null = null
 
-  const plugin: PsyPlugin = {
+  const plugin: ModulqPlugin = {
     name: 'job-fusion',
     version: '0.1.0',
     provides: 'job-fusion',
@@ -101,7 +101,7 @@ export function jobFusion(opts: JobFusionOpts): PsyPlugin {
   }
 
   // Expose collector for testing
-  const extended = plugin as PsyPlugin & {
+  const extended = plugin as ModulqPlugin & {
     getCollector(): BatchCollector | null
   }
 

@@ -1,5 +1,5 @@
 /**
- * PsyQueue Unique Features Test — ON REDIS
+ * Modulq Unique Features Test — ON REDIS
  *
  * Tests every feature BullMQ doesn't have, proving they work
  * on a real distributed Redis backend, not just in-memory SQLite.
@@ -19,9 +19,9 @@ const results: FeatureResult[] = []
 function log(msg: string) { process.stdout.write(msg + '\n') }
 
 async function getCleanQueue() {
-  const { PsyQueue } = await import('psyqueue')
-  const { redis } = await import('@psyqueue/backend-redis')
-  const q = new PsyQueue()
+  const { Modulq } = await import('@modulq/core')
+  const { redis } = await import('@modulq/backend-redis')
+  const q = new Modulq()
   q.use(redis({ url: REDIS_URL }))
   return q
 }
@@ -36,11 +36,11 @@ async function flush(q: any) {
 // ================================================================
 async function test_workflowDAG() {
   log('\n[1] Workflow DAG (parallel branches + join)')
-  const { PsyQueue } = await import('psyqueue')
-  const { redis } = await import('@psyqueue/backend-redis')
-  const { workflows, workflow } = await import('@psyqueue/plugin-workflows')
+  const { Modulq } = await import('@modulq/core')
+  const { redis } = await import('@modulq/backend-redis')
+  const { workflows, workflow } = await import('@modulq/plugin-workflows')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(redis({ url: REDIS_URL }))
   const wfPlugin = workflows() as any
   q.use(wfPlugin)
@@ -81,12 +81,12 @@ async function test_workflowDAG() {
 // ================================================================
 async function test_sagaCompensation() {
   log('\n[2] Saga Compensation (auto-undo on failure)')
-  const { PsyQueue } = await import('psyqueue')
-  const { redis } = await import('@psyqueue/backend-redis')
-  const { workflows, workflow } = await import('@psyqueue/plugin-workflows')
-  const { saga } = await import('@psyqueue/plugin-saga')
+  const { Modulq } = await import('@modulq/core')
+  const { redis } = await import('@modulq/backend-redis')
+  const { workflows, workflow } = await import('@modulq/plugin-workflows')
+  const { saga } = await import('@modulq/plugin-saga')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(redis({ url: REDIS_URL }))
   const wfPlugin = workflows() as any
   q.use(wfPlugin)
@@ -127,11 +127,11 @@ async function test_sagaCompensation() {
 // ================================================================
 async function test_tenancyRateLimit() {
   log('\n[3] Multi-Tenant Rate Limiting')
-  const { PsyQueue } = await import('psyqueue')
-  const { redis } = await import('@psyqueue/backend-redis')
-  const { tenancy } = await import('@psyqueue/plugin-tenancy')
+  const { Modulq } = await import('@modulq/core')
+  const { redis } = await import('@modulq/backend-redis')
+  const { tenancy } = await import('@modulq/plugin-tenancy')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(redis({ url: REDIS_URL }))
   q.use(tenancy({
     tiers: {
@@ -176,11 +176,11 @@ async function test_tenancyRateLimit() {
 // ================================================================
 async function test_circuitBreaker() {
   log('\n[4] Circuit Breaker (per-dependency)')
-  const { PsyQueue } = await import('psyqueue')
-  const { redis } = await import('@psyqueue/backend-redis')
-  const { circuitBreaker } = await import('@psyqueue/plugin-circuit-breaker')
+  const { Modulq } = await import('@modulq/core')
+  const { redis } = await import('@modulq/backend-redis')
+  const { circuitBreaker } = await import('@modulq/plugin-circuit-breaker')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(redis({ url: REDIS_URL }))
   q.use(circuitBreaker({
     breakers: {
@@ -228,11 +228,11 @@ async function test_circuitBreaker() {
 // ================================================================
 async function test_exactlyOnce() {
   log('\n[5] Exactly-Once (Idempotency Keys)')
-  const { PsyQueue } = await import('psyqueue')
-  const { redis } = await import('@psyqueue/backend-redis')
-  const { exactlyOnce } = await import('@psyqueue/plugin-exactly-once')
+  const { Modulq } = await import('@modulq/core')
+  const { redis } = await import('@modulq/backend-redis')
+  const { exactlyOnce } = await import('@modulq/plugin-exactly-once')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(redis({ url: REDIS_URL }))
   q.use(exactlyOnce({ window: '1h' }))
 
@@ -262,12 +262,12 @@ async function test_exactlyOnce() {
 // ================================================================
 async function test_schemaVersioning() {
   log('\n[6] Schema Versioning (auto-migration v1→v2)')
-  const { PsyQueue, createJob } = await import('psyqueue')
-  const { redis } = await import('@psyqueue/backend-redis')
-  const { schemaVersioning } = await import('@psyqueue/plugin-schema-versioning')
+  const { Modulq, createJob } = await import('@modulq/core')
+  const { redis } = await import('@modulq/backend-redis')
+  const { schemaVersioning } = await import('@modulq/plugin-schema-versioning')
   const { z } = await import('zod')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(redis({ url: REDIS_URL }))
   q.use(schemaVersioning())
 
@@ -314,11 +314,11 @@ async function test_schemaVersioning() {
 // ================================================================
 async function test_auditLog() {
   log('\n[7] Audit Log (hash-chained, tamper-evident)')
-  const { PsyQueue } = await import('psyqueue')
-  const { redis } = await import('@psyqueue/backend-redis')
-  const { auditLog } = await import('@psyqueue/plugin-audit-log')
+  const { Modulq } = await import('@modulq/core')
+  const { redis } = await import('@modulq/backend-redis')
+  const { auditLog } = await import('@modulq/plugin-audit-log')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(redis({ url: REDIS_URL }))
   const auditPlugin = auditLog({ store: 'memory', hashChain: true, events: 'all' }) as any
   q.use(auditPlugin)
@@ -350,11 +350,11 @@ async function test_auditLog() {
 // ================================================================
 async function test_metrics() {
   log('\n[8] Prometheus Metrics')
-  const { PsyQueue } = await import('psyqueue')
-  const { redis } = await import('@psyqueue/backend-redis')
-  const { metrics } = await import('@psyqueue/plugin-metrics')
+  const { Modulq } = await import('@modulq/core')
+  const { redis } = await import('@modulq/backend-redis')
+  const { metrics } = await import('@modulq/plugin-metrics')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(redis({ url: REDIS_URL }))
   q.use(metrics({ prefix: 'test' }))
   q.handle('metric-job', async () => ({ ok: true }))
@@ -383,10 +383,10 @@ async function test_metrics() {
 // ================================================================
 async function test_deadlinePriority() {
   log('\n[9] Deadline-Aware Dynamic Priority')
-  const { PsyQueue } = await import('psyqueue')
-  const { sqlite } = await import('@psyqueue/backend-sqlite')
+  const { Modulq } = await import('@modulq/core')
+  const { sqlite } = await import('@modulq/backend-sqlite')
   // Use SQLite for this test since deadline priority modifies jobs in-place
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
 
   const order: number[] = []
@@ -415,11 +415,11 @@ async function test_deadlinePriority() {
 // ================================================================
 async function test_jobFusion() {
   log('\n[10] Job Fusion (auto-batching)')
-  const { PsyQueue } = await import('psyqueue')
-  const { sqlite } = await import('@psyqueue/backend-sqlite')
-  const { jobFusion } = await import('@psyqueue/plugin-job-fusion')
+  const { Modulq } = await import('@modulq/core')
+  const { sqlite } = await import('@modulq/backend-sqlite')
+  const { jobFusion } = await import('@modulq/plugin-job-fusion')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
   q.use(jobFusion({
     rules: [{
@@ -460,11 +460,11 @@ async function test_jobFusion() {
 // ================================================================
 async function test_chaosTesting() {
   log('\n[11] Chaos Testing (failure injection)')
-  const { PsyQueue } = await import('psyqueue')
-  const { sqlite } = await import('@psyqueue/backend-sqlite')
-  const { chaosMode } = await import('@psyqueue/plugin-chaos')
+  const { Modulq } = await import('@modulq/core')
+  const { sqlite } = await import('@modulq/backend-sqlite')
+  const { chaosMode } = await import('@modulq/plugin-chaos')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
   q.use(chaosMode({
     enabled: true,
@@ -492,10 +492,10 @@ async function test_chaosTesting() {
 // ================================================================
 async function test_workerPool() {
   log('\n[12] Worker Pool (concurrent processing on Redis)')
-  const { PsyQueue } = await import('psyqueue')
-  const { redis } = await import('@psyqueue/backend-redis')
+  const { Modulq } = await import('@modulq/core')
+  const { redis } = await import('@modulq/backend-redis')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(redis({ url: REDIS_URL }))
   const seen = new Set<number>()
   q.handle('pool', async (ctx) => {
@@ -527,10 +527,10 @@ async function test_workerPool() {
 // ================================================================
 async function test_deadLetterReplay() {
   log('\n[13] Dead Letter + Replay (on Redis)')
-  const { PsyQueue } = await import('psyqueue')
-  const { redis } = await import('@psyqueue/backend-redis')
+  const { Modulq } = await import('@modulq/core')
+  const { redis } = await import('@modulq/backend-redis')
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(redis({ url: REDIS_URL }))
   let shouldFail = true
   q.handle('dlq', async () => {
@@ -565,7 +565,7 @@ async function test_deadLetterReplay() {
 // ================================================================
 function printSummary() {
   log('\n' + '='.repeat(85))
-  log('  PSYQUEUE UNIQUE FEATURES TEST — ALL ON REDIS (distributed)')
+  log('  MODULQ UNIQUE FEATURES TEST — ALL ON REDIS (distributed)')
   log('='.repeat(85))
   log('')
   log('  #  Feature                                     | Status | BullMQ has it?')
@@ -576,7 +576,7 @@ function printSummary() {
   for (let i = 0; i < results.length; i++) {
     const r = results[i]!
     const status = r.passed ? ' PASS ' : ' FAIL '
-    const bullmq = r.bullmqHasIt ? 'Yes' : 'NO — PsyQueue only'
+    const bullmq = r.bullmqHasIt ? 'Yes' : 'NO — Modulq only'
     const name = r.feature.padEnd(47).substring(0, 47)
     log(`  ${String(i+1).padStart(2)} ${name} | ${status} | ${bullmq}`)
     if (r.passed) passCount++
@@ -591,7 +591,7 @@ function printSummary() {
 
 // ================================================================
 async function main() {
-  log('PsyQueue Unique Features Test')
+  log('Modulq Unique Features Test')
   log('Redis: ' + REDIS_URL + '\n')
 
   await test_workflowDAG()

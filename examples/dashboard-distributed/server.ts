@@ -9,9 +9,9 @@
  * Then open: http://localhost:4000/events
  */
 
-import { PsyQueue, QueueEvents } from '@psyqueue/core' // use relative '../../packages/core/src/index.js' for monorepo dev
-import { redis } from '@psyqueue/backend-redis'
-import { createDashboardServer } from '@psyqueue/dashboard'
+import { Modulq, QueueEvents } from '@modulq/core' // use relative '../../packages/core/src/index.js' for monorepo dev
+import { redis } from '@modulq/backend-redis'
+import { createDashboardServer } from '@modulq/dashboard'
 import { spawn } from 'child_process'
 import { join } from 'path'
 async function main() {
@@ -19,7 +19,7 @@ async function main() {
 
 
   // === ENQUEUER (this process) ===
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(redis({ url: 'redis://127.0.0.1:6381' }))
   // Register dummy handlers — actual processing happens in worker processes
   q.handle('email.send', async () => ({}))

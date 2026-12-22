@@ -1,20 +1,22 @@
-# @psyqueue/backend-redis
+# @modulq/backend-redis
 
-> Redis backend for PsyQueue. High-throughput production storage using ioredis.
+> Redis backend for Modulq. High-throughput production storage using ioredis.
 
 ## Installation
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../../docs/installation.md#quick-install) first.
+
 ```bash
-npm install psyqueue @psyqueue/backend-redis
+pnpm add --workspace @modulq/core @modulq/backend-redis
 ```
 
 ## Usage
 
 ```typescript
-import { PsyQueue } from '@psyqueue/core'
-import { redis } from '@psyqueue/backend-redis'
+import { Modulq } from '@modulq/core'
+import { redis } from '@modulq/backend-redis'
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(redis({ host: 'localhost', port: 6379 }))
 
 q.handle('email.send', async (ctx) => {
@@ -40,7 +42,7 @@ await q.enqueue('email.send', { to: 'alice@example.com', subject: 'Hello' })
 | `password` | `string` | - | Redis password |
 | `db` | `number` | `0` | Redis database number |
 | `url` | `string` | - | Full Redis connection URL |
-| `keyPrefix` | `string` | `'psyqueue:'` | Prefix for all Redis keys |
+| `keyPrefix` | `string` | `'modulq'` | Prefix for all Redis keys |
 
 ## Architecture
 
@@ -82,11 +84,11 @@ Active job tracking uses a plain Redis set (SADD/SREM) instead of a sorted set, 
 
 ## Performance
 
-| Metric | PsyQueue Redis | BullMQ Redis |
+| Metric | Modulq Redis | BullMQ Redis |
 |--------|---------------|-------------|
 | Processing throughput | **7,989 jobs/sec** | 6,187 jobs/sec |
 
-Benchmark: 5,000 jobs, concurrency:10, no-op handler, measured after ack. PsyQueue is **1.29x faster** than BullMQ.
+Benchmark: 5,000 jobs, concurrency:10, no-op handler, measured after ack. Modulq is **1.29x faster** than BullMQ.
 
 ## When to Use
 

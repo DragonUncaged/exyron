@@ -1,15 +1,12 @@
-# PsyQueue
+# Modulq
 
-> The psychic job queue that adapts to your needs. A micro-kernel distributed job queue platform where everything is a plugin.
+> A distributed job queue for Node.js, built as a small kernel where everything else is a plugin.
 
-[![npm version](https://img.shields.io/npm/v/@psyqueue/core.svg)](https://www.npmjs.com/package/@psyqueue/core)
-[![CI](https://github.com/ayush-jadaun/psyqueue/actions/workflows/ci.yml/badge.svg)](https://github.com/ayush-jadaun/psyqueue/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![GitHub](https://img.shields.io/github/stars/ayush-jadaun/psyqueue?style=social)](https://github.com/ayush-jadaun/psyqueue)
 
-## Why PsyQueue?
+## Why Modulq?
 
-- **Zero-infra start** -- `npm install @psyqueue/core @psyqueue/backend-sqlite` and go. No Redis, no Docker.
+- **Zero-infra start** -- The SQLite backend runs in your process. No Redis, no Docker.
 - **Everything is a plugin** -- Use only what you need. The kernel is ~500 lines.
 - **Scales with you** -- Start with SQLite, graduate to Redis/Postgres without rewriting code.
 - **Production-grade performance** -- Competitive with BullMQ on Redis. Benchmark suite included — run it yourself.
@@ -19,15 +16,22 @@
 
 ## Quick Start
 
+The `@modulq` packages are not published to npm, so clone and build the repository, then add them to an app inside the workspace:
+
 ```bash
-npm install @psyqueue/core @psyqueue/backend-sqlite
+git clone https://github.com/DragonUncaged/modulq.git
+cd modulq && pnpm install && pnpm build
+
+mkdir examples/my-app && cd examples/my-app
+npm init -y && npm pkg set type=module
+pnpm add --workspace @modulq/core @modulq/backend-sqlite
 ```
 
 ```typescript
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
 
-const q = new PsyQueue()
+const q = new Modulq()
 q.use(sqlite({ path: ':memory:' }))
 
 // Register a handler
@@ -44,7 +48,7 @@ await q.start()
 const jobId = await q.enqueue('email.send', {
   to: 'user@example.com',
   subject: 'Welcome',
-  body: 'Hello from PsyQueue!',
+  body: 'Hello from Modulq!',
 })
 
 // Option A: Process one job at a time (simple / testing)
@@ -61,37 +65,37 @@ await q.stop()
 
 | Feature | Plugin | Description |
 |---------|--------|-------------|
-| SQLite Backend | `@psyqueue/backend-sqlite` | Zero-config embedded storage |
-| Redis Backend | `@psyqueue/backend-redis` | High-throughput production backend |
-| Postgres Backend | `@psyqueue/backend-postgres` | ACID-compliant relational backend |
-| Scheduling | `@psyqueue/plugin-scheduler` | Delayed jobs, cron scheduling |
-| Deadline Priority | `@psyqueue/plugin-deadline-priority` | Dynamic priority boosting near deadlines |
-| Workflows | `@psyqueue/plugin-workflows` | DAG-based workflow orchestration |
-| Saga Compensation | `@psyqueue/plugin-saga` | Automatic rollback on workflow failure |
-| Multi-Tenancy | `@psyqueue/plugin-tenancy` | Per-tenant rate limits and fair scheduling |
-| Circuit Breaker | `@psyqueue/plugin-circuit-breaker` | Protect downstream services |
-| Backpressure | `@psyqueue/plugin-backpressure` | Adaptive load shedding |
-| Exactly-Once | `@psyqueue/plugin-exactly-once` | Idempotency key deduplication |
-| Crash Recovery | `@psyqueue/plugin-crash-recovery` | WAL-based recovery of orphaned jobs |
-| OTel Tracing | `@psyqueue/plugin-otel-tracing` | OpenTelemetry distributed tracing |
-| Metrics | `@psyqueue/plugin-metrics` | Prometheus metrics (prom-client) |
-| Audit Log | `@psyqueue/plugin-audit-log` | Tamper-evident hash-chained audit trail |
-| Dashboard | `@psyqueue/dashboard` | Web UI for monitoring and management |
-| Schema Versioning | `@psyqueue/plugin-schema-versioning` | Payload migration and Zod validation |
-| gRPC Workers | `@psyqueue/plugin-grpc-workers` | Distribute work to remote gRPC workers |
-| HTTP Workers | `@psyqueue/plugin-http-workers` | Distribute work to remote HTTP workers |
-| Chaos Testing | `@psyqueue/plugin-chaos` | Inject failures for resilience testing |
-| Offline Sync | `@psyqueue/plugin-offline-sync` | Local-first with background sync |
-| Job Fusion | `@psyqueue/plugin-job-fusion` | Batch similar jobs into one |
-| CLI | `@psyqueue/cli` | Migration, replay, and audit commands |
+| SQLite Backend | `@modulq/backend-sqlite` | Zero-config embedded storage |
+| Redis Backend | `@modulq/backend-redis` | High-throughput production backend |
+| Postgres Backend | `@modulq/backend-postgres` | ACID-compliant relational backend |
+| Scheduling | `@modulq/plugin-scheduler` | Delayed jobs, cron scheduling |
+| Deadline Priority | `@modulq/plugin-deadline-priority` | Dynamic priority boosting near deadlines |
+| Workflows | `@modulq/plugin-workflows` | DAG-based workflow orchestration |
+| Saga Compensation | `@modulq/plugin-saga` | Automatic rollback on workflow failure |
+| Multi-Tenancy | `@modulq/plugin-tenancy` | Per-tenant rate limits and fair scheduling |
+| Circuit Breaker | `@modulq/plugin-circuit-breaker` | Protect downstream services |
+| Backpressure | `@modulq/plugin-backpressure` | Adaptive load shedding |
+| Exactly-Once | `@modulq/plugin-exactly-once` | Idempotency key deduplication |
+| Crash Recovery | `@modulq/plugin-crash-recovery` | WAL-based recovery of orphaned jobs |
+| OTel Tracing | `@modulq/plugin-otel-tracing` | OpenTelemetry distributed tracing |
+| Metrics | `@modulq/plugin-metrics` | Prometheus metrics (prom-client) |
+| Audit Log | `@modulq/plugin-audit-log` | Tamper-evident hash-chained audit trail |
+| Dashboard | `@modulq/dashboard` | Web UI for monitoring and management |
+| Schema Versioning | `@modulq/plugin-schema-versioning` | Payload migration and Zod validation |
+| gRPC Workers | `@modulq/plugin-grpc-workers` | Distribute work to remote gRPC workers |
+| HTTP Workers | `@modulq/plugin-http-workers` | Distribute work to remote HTTP workers |
+| Chaos Testing | `@modulq/plugin-chaos` | Inject failures for resilience testing |
+| Offline Sync | `@modulq/plugin-offline-sync` | Local-first with background sync |
+| Job Fusion | `@modulq/plugin-job-fusion` | Batch similar jobs into one |
+| CLI | `@modulq/cli` | Plan-only previews for `migrate`, `replay`, and `audit verify` |
 
 ## Benchmark Results
 
-PsyQueue ships with a comprehensive benchmark suite so you can measure performance in YOUR environment:
+Modulq ships with a comprehensive benchmark suite so you can measure performance in YOUR environment:
 
 ```bash
-git clone https://github.com/ayush-jadaun/psyqueue.git
-cd psyqueue && pnpm install && pnpm build
+git clone https://github.com/DragonUncaged/modulq.git
+cd modulq && pnpm install && pnpm build
 
 # Throughput benchmark (needs Redis)
 npx tsx benchmarks/_perf.ts
@@ -103,7 +107,7 @@ npx tsx benchmarks/feature-comparison.ts
 npx tsx benchmarks/battle-test.ts
 
 # k6 load test (needs k6 installed)
-npx tsx benchmarks/k6/psyqueue-server.ts  # terminal 1
+npx tsx benchmarks/k6/modulq-server.ts    # terminal 1
 k6 run benchmarks/k6/load-test.js         # terminal 2
 ```
 
@@ -117,7 +121,7 @@ Key architectural advantages over BullMQ:
 
 ```
                         +-----------------------+
-                        |      PsyQueue         |
+                        |        Modulq         |
                         |      (Kernel)         |
                         +-----------+-----------+
                                     |
@@ -153,12 +157,12 @@ The kernel provides four core services:
 
 ## Presets
 
-PsyQueue ships with three presets that list recommended plugin combinations.
+Modulq ships with three presets that list recommended plugin combinations.
 
 ### Lite -- Get started fast
 
 ```typescript
-const { queue, config } = PsyQueue.from('lite')
+const { queue, config } = Modulq.from('lite')
 // config.plugins: ['backend-sqlite', 'scheduler', 'crash-recovery']
 
 queue
@@ -170,7 +174,7 @@ queue
 ### SaaS -- Multi-tenant applications
 
 ```typescript
-const { queue, config } = PsyQueue.from('saas')
+const { queue, config } = Modulq.from('saas')
 // config.plugins: ['backend-redis', 'tenancy', 'workflows', 'saga',
 //   'circuit-breaker', 'backpressure', 'dashboard', 'metrics']
 
@@ -188,7 +192,7 @@ queue
 ### Enterprise -- Full-featured deployment
 
 ```typescript
-const { queue, config } = PsyQueue.from('enterprise')
+const { queue, config } = Modulq.from('enterprise')
 // config.plugins: ['backend-postgres', 'tenancy', 'workflows', 'saga',
 //   'exactly-once', 'audit-log', 'otel-tracing', 'schema-versioning',
 //   'circuit-breaker', 'backpressure', 'dashboard', 'metrics']
@@ -199,7 +203,7 @@ const { queue, config } = PsyQueue.from('enterprise')
 - [Getting Started](docs/getting-started.md) -- Installation, first job, and step-by-step guide
 - [Architecture](docs/architecture.md) -- Kernel design, plugin system, middleware pipeline
 - [API Reference](docs/api-reference.md) -- Full API documentation for the core package
-- [Comparison](docs/comparison.md) -- PsyQueue vs BullMQ vs Celery vs Temporal vs pg-boss
+- [Comparison](docs/comparison.md) -- Modulq vs BullMQ vs Celery vs Temporal vs pg-boss
 
 ### Plugin Guides
 
@@ -217,8 +221,8 @@ const { queue, config } = PsyQueue.from('enterprise')
 Contributions are welcome. Please open an issue or pull request on GitHub.
 
 ```bash
-git clone https://github.com/ayush-jadaun/psyqueue.git
-cd psyqueue
+git clone https://github.com/DragonUncaged/modulq.git
+cd modulq
 pnpm install
 pnpm build
 pnpm test
@@ -227,3 +231,5 @@ pnpm test
 ## License
 
 [MIT](LICENSE)
+
+Based on [PsyQueue](https://github.com/ayush-jadaun/psyqueue) by Ayush Jadaun, used under the MIT license.

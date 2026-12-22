@@ -8,12 +8,12 @@
  * Requires Redis on localhost:6381
  */
 
-import { PsyQueue, QueueEvents } from '@psyqueue/core'
-import { redis } from '@psyqueue/backend-redis'
-import { createDashboardServer } from '@psyqueue/dashboard'
+import { Modulq, QueueEvents } from '@modulq/core'
+import { redis } from '@modulq/backend-redis'
+import { createDashboardServer } from '@modulq/dashboard'
 
 async function main() {
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(redis({ url: 'redis://127.0.0.1:6381' }))
 
   const { writeFileSync, mkdirSync, existsSync } = await import('fs')
@@ -25,7 +25,7 @@ async function main() {
   // Handler 1: WRITES A REAL FILE TO DISK
   q.handle('email.send', async (ctx) => {
     const { to, subject } = ctx.job.payload as any
-    const content = `To: ${to}\nSubject: ${subject}\nDate: ${new Date().toISOString()}\n\nThis email was processed by PsyQueue job ${ctx.job.id}`
+    const content = `To: ${to}\nSubject: ${subject}\nDate: ${new Date().toISOString()}\n\nThis email was processed by Modulq job ${ctx.job.id}`
     const filename = 'email-' + ctx.job.id.substring(0, 8) + '.txt'
     writeFileSync(join(workDir, filename), content)
     console.log('    [email] Wrote ' + filename)

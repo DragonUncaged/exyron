@@ -1,5 +1,7 @@
 # Scheduling Plugins
 
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../installation.md#quick-install) first.
+
 ## Scheduler
 
 Handles delayed jobs and cron-based recurring jobs.
@@ -7,13 +9,13 @@ Handles delayed jobs and cron-based recurring jobs.
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-scheduler
+pnpm add --workspace @modulq/plugin-scheduler
 ```
 
 ### Configuration
 
 ```typescript
-import { scheduler } from '@psyqueue/plugin-scheduler'
+import { scheduler } from '@modulq/plugin-scheduler'
 
 q.use(scheduler({
   pollInterval: 1000,
@@ -85,13 +87,13 @@ Dynamically boosts job priority as deadlines approach. Jobs that are about to mi
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-deadline-priority
+pnpm add --workspace @modulq/plugin-deadline-priority
 ```
 
 ### Configuration
 
 ```typescript
-import { deadlinePriority } from '@psyqueue/plugin-deadline-priority'
+import { deadlinePriority } from '@modulq/plugin-deadline-priority'
 
 q.use(deadlinePriority({
   urgencyCurve: 'exponential',

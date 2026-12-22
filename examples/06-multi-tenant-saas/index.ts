@@ -12,9 +12,9 @@
  * Run: npx tsx examples/06-multi-tenant-saas/index.ts
  */
 
-import { PsyQueue, RateLimitError } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { tenancy } from '@psyqueue/plugin-tenancy'
+import { Modulq, RateLimitError } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { tenancy } from '@modulq/plugin-tenancy'
 
 async function main() {
   console.log('=== Multi-Tenant SaaS ===\n')
@@ -27,7 +27,7 @@ async function main() {
     'tenant-ent-1': 'enterprise',
   }
 
-  const q = new PsyQueue()
+  const q = new Modulq()
   q.use(sqlite({ path: ':memory:' }))
 
   q.use(tenancy({

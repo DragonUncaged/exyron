@@ -1,6 +1,6 @@
 # Architecture
 
-PsyQueue follows a **micro-kernel** architecture. The core kernel is ~500 lines of TypeScript and provides four services: a plugin registry, an event bus, a middleware pipeline, and a backend adapter abstraction. All features are delivered through plugins.
+Modulq follows a **micro-kernel** architecture. The core kernel is ~500 lines of TypeScript and provides four services: a plugin registry, an event bus, a middleware pipeline, and a backend adapter abstraction. All features are delivered through plugins.
 
 ## Micro-Kernel Design
 
@@ -9,7 +9,7 @@ PsyQueue follows a **micro-kernel** architecture. The core kernel is ~500 lines 
      |
      v
 +-----------+    +---------+    +-----------+    +----------+
-| PsyQueue  |--->| Plugin  |--->| Middleware |--->| Backend  |
+| Modulq    |--->| Plugin  |--->| Middleware |--->| Backend  |
 | (Kernel)  |    | Registry|    | Pipeline  |    | Adapter  |
 +-----------+    +---------+    +-----------+    +----------+
      |                                                |
@@ -33,10 +33,10 @@ The kernel does NOT contain business logic for retries, scheduling, rate limitin
 
 ### Plugin Interface
 
-Every plugin implements the `PsyPlugin` interface:
+Every plugin implements the `ModulqPlugin` interface:
 
 ```typescript
-interface PsyPlugin {
+interface ModulqPlugin {
   name: string          // Unique plugin name
   version: string       // Semver version
   provides?: string | string[]  // Capabilities this plugin provides
@@ -289,11 +289,11 @@ This abstraction allows you to swap backends without changing application code. 
 
 ## Worker Architecture
 
-PsyQueue's worker system (`startWorker()`) uses a single dequeue loop with semaphore-controlled concurrency. This design avoids the overhead of multiple polling loops while still achieving high parallelism.
+Modulq's worker system (`startWorker()`) uses a single dequeue loop with semaphore-controlled concurrency. This design avoids the overhead of multiple polling loops while still achieving high parallelism.
 
 ### Single Dequeue Loop + Semaphore
 
-Instead of spawning N independent polling loops (one per concurrency slot), PsyQueue runs ONE dequeue loop that:
+Instead of spawning N independent polling loops (one per concurrency slot), Modulq runs ONE dequeue loop that:
 
 1. Waits for a free concurrency slot (semaphore).
 2. Fetches jobs from the backend.
@@ -316,12 +316,12 @@ The worker automatically selects the right dequeue strategy based on the backend
 
 ### ackAndFetch Fusion
 
-When a handler completes successfully, PsyQueue uses the backend's `ackAndFetch()` method (when available) to ack the current job AND dequeue the next job in a single Lua script call. This reduces per-job Redis round-trips from 3 to 2:
+When a handler completes successfully, Modulq uses the backend's `ackAndFetch()` method (when available) to ack the current job AND dequeue the next job in a single Lua script call. This reduces per-job Redis round-trips from 3 to 2:
 
 - Without fusion: `dequeue` + `ack` + `dequeue` (3 calls per job)
 - With fusion: `dequeue` + `ackAndFetch` (2 calls per job)
 
-This is similar to BullMQ's `moveToFinished` optimization and is a key driver of PsyQueue's throughput advantage.
+This is similar to BullMQ's `moveToFinished` optimization and is a key driver of Modulq's throughput advantage.
 
 ### Job Buffer
 
@@ -357,9 +357,9 @@ Jobs have six statuses:
 Here is a minimal plugin that logs all enqueued jobs:
 
 ```typescript
-import type { PsyPlugin, Kernel } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel } from '@modulq/core'
 
-export function myLogger(): PsyPlugin {
+export function myLogger(): ModulqPlugin {
   return {
     name: 'my-logger',
     version: '1.0.0',

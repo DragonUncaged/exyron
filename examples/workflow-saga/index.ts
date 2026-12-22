@@ -6,13 +6,13 @@
  *   - Saga compensation: if a step fails, previously completed steps
  *     are automatically compensated in reverse order.
  */
-import { PsyQueue } from '@psyqueue/core'
-import { sqlite } from '@psyqueue/backend-sqlite'
-import { workflows, workflow } from '@psyqueue/plugin-workflows'
-import { saga } from '@psyqueue/plugin-saga'
+import { Modulq } from '@modulq/core'
+import { sqlite } from '@modulq/backend-sqlite'
+import { workflows, workflow } from '@modulq/plugin-workflows'
+import { saga } from '@modulq/plugin-saga'
 
 async function main() {
-  const q = new PsyQueue()
+  const q = new Modulq()
 
   // 1. Register plugins
   q.use(sqlite({ path: ':memory:' }))

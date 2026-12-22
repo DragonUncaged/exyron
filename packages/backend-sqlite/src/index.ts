@@ -1,11 +1,11 @@
-import type { PsyPlugin, Kernel } from '@psyqueue/core'
+import type { ModulqPlugin, Kernel } from '@modulq/core'
 import { SQLiteBackendAdapter } from './adapter.js'
 
 export interface SQLiteOpts {
   path: string // ':memory:' for in-memory, or file path
 }
 
-export function sqlite(opts: SQLiteOpts): PsyPlugin {
+export function sqlite(opts: SQLiteOpts): ModulqPlugin {
   const adapter = new SQLiteBackendAdapter(opts)
   return {
     name: 'backend-sqlite',

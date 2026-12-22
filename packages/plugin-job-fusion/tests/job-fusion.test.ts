@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { BatchCollector } from '../src/batcher.js'
 import { jobFusion } from '../src/index.js'
-import { PsyQueue } from '@psyqueue/core'
+import { Modulq } from '@modulq/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
-import type { Job } from '@psyqueue/core'
+import type { Job } from '@modulq/core'
 
 // ============================================================================
 // Helper: create a minimal mock job
@@ -167,15 +167,15 @@ describe('BatchCollector', () => {
 })
 
 // ============================================================================
-// Integration tests: jobFusion plugin with PsyQueue
+// Integration tests: jobFusion plugin with Modulq
 // (Use maxBatch=1 or maxBatch=N flush triggers for deterministic testing)
 // ============================================================================
 
 describe('Job Fusion Integration', () => {
-  let q: PsyQueue
+  let q: Modulq
 
   beforeEach(() => {
-    q = new PsyQueue()
+    q = new Modulq()
   })
 
   afterEach(async () => {

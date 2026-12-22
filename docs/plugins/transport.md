@@ -1,6 +1,8 @@
 # Transport Plugins
 
-Transport plugins let you distribute job processing to remote workers over the network. The PsyQueue server manages the queue, while workers connect via gRPC or HTTP to fetch and complete jobs.
+Transport plugins let you distribute job processing to remote workers over the network. The Modulq server manages the queue, while workers connect via gRPC or HTTP to fetch and complete jobs.
+
+The `@modulq` packages are not published to npm; do not install them from there, and see [building from source](../installation.md#quick-install) first.
 
 ## gRPC Workers
 
@@ -9,13 +11,13 @@ Runs a gRPC server that remote workers connect to for dequeuing, acking, and nac
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-grpc-workers
+pnpm add --workspace @modulq/plugin-grpc-workers
 ```
 
 ### Configuration
 
 ```typescript
-import { grpcWorkers } from '@psyqueue/plugin-grpc-workers'
+import { grpcWorkers } from '@modulq/plugin-grpc-workers'
 
 q.use(grpcWorkers({
   port: 50051,
@@ -54,7 +56,7 @@ api.getWorkers()   // List connected workers
 2. Remote workers connect and call `Dequeue` to fetch jobs.
 3. Workers process the job locally.
 4. Workers call `Ack` (success) or `Nack` (failure) to report the result.
-5. Events are emitted on the PsyQueue event bus as if the job were processed locally.
+5. Events are emitted on the Modulq event bus as if the job were processed locally.
 
 ### Worker Implementation
 
@@ -73,13 +75,13 @@ Runs an HTTP server that remote workers connect to for dequeuing and completing 
 ### Installation
 
 ```bash
-npm install @psyqueue/plugin-http-workers
+pnpm add --workspace @modulq/plugin-http-workers
 ```
 
 ### Configuration
 
 ```typescript
-import { httpWorkers } from '@psyqueue/plugin-http-workers'
+import { httpWorkers } from '@modulq/plugin-http-workers'
 
 q.use(httpWorkers({
   port: 8080,

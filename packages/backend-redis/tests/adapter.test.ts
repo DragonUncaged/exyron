@@ -1,23 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach, beforeAll } from 'vitest'
-import Redis from 'ioredis'
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import type Redis from 'ioredis'
 import { RedisBackendAdapter, serializeJobToHash, deserializeJobFromHash, computePendingScore } from '../src/adapter.js'
-import type { Job, JobStatus } from '@psyqueue/core'
+import type { Job, JobStatus } from '@modulq/core'
 
-// ─── Availability check ───────────────────────────────────────────────────────
+// ─── Test server ──────────────────────────────────────────────────────────────
 
-let redisAvailable = false
-
-beforeAll(async () => {
-  try {
-    const client = new Redis({ lazyConnect: true, connectTimeout: 1000, host: 'localhost', port: 6379 })
-    await client.connect()
-    await client.ping()
-    await client.quit()
-    redisAvailable = true
-  } catch {
-    // Redis not available — real DB tests will be skipped
-  }
-})
+// Real Redis tests run only against a server named explicitly in REDIS_URL.
+const REDIS_URL = process.env['REDIS_URL']
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -228,11 +217,11 @@ describe('RedisBackendAdapter – key naming (always runs)', () => {
     expect(a['lockKey']!('my-lock')).toBe('test:lock:my-lock')
   })
 
-  it('uses default "psyqueue" prefix when none provided', () => {
+  it('uses default "modulq" prefix when none provided', () => {
     const adapter = new RedisBackendAdapter()
     const a = adapter as unknown as Record<string, (s: string) => string>
-    expect(a['jobKey']!('xyz')).toBe('psyqueue:job:xyz')
-    expect(a['pendingKey']!('q')).toBe('psyqueue:q:pending')
+    expect(a['jobKey']!('xyz')).toBe('modulq:job:xyz')
+    expect(a['pendingKey']!('q')).toBe('modulq:q:pending')
   })
 })
 
@@ -248,14 +237,14 @@ describe('RedisBackendAdapter – getClient guard (always runs)', () => {
   })
 })
 
-// ─── Real Redis tests (skip if unavailable) ───────────────────────────────────
+// ─── Real Redis tests (skip if REDIS_URL is unset) ───────────────────────────────────
 
-describe.skipIf(!redisAvailable)('RedisBackendAdapter – real Redis', () => {
+describe.skipIf(!REDIS_URL)('RedisBackendAdapter – real Redis', () => {
   let adapter: RedisBackendAdapter
-  const testPrefix = `psyqueue_test_${Date.now()}`
+  const testPrefix = `modulq_test_${Date.now()}`
 
   beforeEach(async () => {
-    adapter = new RedisBackendAdapter({ keyPrefix: testPrefix })
+    adapter = new RedisBackendAdapter({ url: REDIS_URL, keyPrefix: testPrefix })
     await adapter.connect()
   })
 
