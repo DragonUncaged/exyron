@@ -30,6 +30,7 @@ npx tsx examples/<folder>/index.ts
 | 14 | `14-http-workers` | HTTP Workers | External worker HTTP API (dequeue/ack/nack), bearer auth, curl commands, `fetch()` simulation |
 | 15 | `15-chaos-testing` | Chaos Testing | slowProcess, workerCrash, duplicateDelivery scenarios; verifying retry and idempotency hold up |
 | 16 | `16-full-production` | Full Production | Kitchen-sink: all plugins composed, multi-tenant workflows, circuit breaker, audit, metrics |
+| 17 | `17-typed-jobs` | Typed Jobs | `defineJob` with a payload schema, typed handlers, validation at enqueue, `PayloadValidationError` |
 
 ---
 
