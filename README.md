@@ -231,5 +231,3 @@ pnpm test
 ## License
 
 [MIT](LICENSE)
-
-Based on [PsyQueue](https://github.com/ayush-jadaun/psyqueue) by Ayush Jadaun, used under the MIT license.
