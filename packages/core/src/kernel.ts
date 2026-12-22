@@ -20,6 +20,15 @@ import { PluginRegistry } from './plugin-registry.js'
 import { MiddlewarePipeline } from './middleware-pipeline.js'
 import { createJob } from './job.js'
 import { createContext } from './context.js'
+import {
+  captureOpts,
+  resolveJob,
+  type BulkItem,
+  type JobDefinition,
+  type JobInput,
+  type JobOutput,
+  type TypedJobHandler,
+} from './define-job.js'
 import { ModulqError } from './errors.js'
 import { WorkerPool } from './worker.js'
 import { presets, type PresetConfig } from './presets.js'
@@ -178,10 +187,12 @@ export class Modulq {
   }
 
   /**
-   * Register a job handler.
+   * Register a job handler. With a job definition, `ctx.job.payload` is typed.
    */
-  handle(name: string, handler: JobHandler, opts: HandlerOpts = {}): void {
-    this.handlers.set(name, { handler, opts })
+  handle<D extends JobDefinition>(job: D, handler: TypedJobHandler<JobOutput<D>>, opts?: HandlerOpts): void
+  handle(name: string, handler: JobHandler, opts?: HandlerOpts): void
+  handle(job: string | JobDefinition, handler: TypedJobHandler<any>, opts: HandlerOpts = {}): void {
+    this.handlers.set(typeof job === 'string' ? job : job.name, { handler, opts })
   }
 
   /**
@@ -224,10 +235,17 @@ export class Modulq {
 
   /**
    * Enqueue a job. Runs through the enqueue middleware pipeline, then persists via backend.
+   * With a job definition, the payload is validated first and the schema's output is what gets stored.
    */
-  async enqueue(name: string, payload: unknown, opts?: EnqueueOpts): Promise<string> {
+  enqueue<D extends JobDefinition>(job: D, payload: JobInput<D>, opts?: EnqueueOpts): Promise<string>
+  enqueue(name: string, payload: unknown, opts?: EnqueueOpts): Promise<string>
+  async enqueue(target: string | JobDefinition, payload: unknown, opts?: EnqueueOpts): Promise<string> {
     const backend = this.getBackend()
-    const job = createJob(name, payload, opts)
+    if (typeof target !== 'string') {
+      const resolved = await resolveJob(target, payload, opts)
+      return this.enqueue(resolved.name, resolved.payload, resolved.opts)
+    }
+    const job = createJob(target, payload, opts)
 
     const ctx = createContext(job, 'enqueue', {
       enqueue: (n, p, o) => this.enqueue(n, p, o),
@@ -245,15 +263,35 @@ export class Modulq {
 
   /**
    * Bulk enqueue jobs atomically via backend.
+   * Items named by a job definition are all validated first; if any fails, nothing is stored.
    */
-  async enqueueBulk(items: Array<{ name: string; payload: unknown; opts?: EnqueueOpts }>): Promise<string[]> {
+  enqueueBulk<N extends Array<string | JobDefinition>>(
+    items: readonly [...{ [K in keyof N]: BulkItem<N[K]> }],
+  ): Promise<string[]>
+  enqueueBulk(items: Array<{ name: string; payload: unknown; opts?: EnqueueOpts }>): Promise<string[]>
+  async enqueueBulk(items: ReadonlyArray<BulkItem<string | JobDefinition>>): Promise<string[]> {
     const backend = this.getBackend()
-    const jobs = items.map(item => createJob(item.name, item.payload, item.opts))
+    const resolved = items.some(item => typeof item.name !== 'string') ? await this.resolveBulk(items) : items
+    const jobs = resolved.map(item => createJob(item.name as string, item.payload, item.opts))
     const ids = await backend.enqueueBulk(jobs)
     for (const job of jobs) {
       this.eventBus.emit('job:enqueued', { jobId: job.id, queue: job.queue, name: job.name })
     }
     return ids
+  }
+
+  /** Validate defined items concurrently and report the first failure by position. */
+  private async resolveBulk(items: ReadonlyArray<BulkItem<string | JobDefinition>>) {
+    const validations = items.map(async ({ name, payload, opts }, index) => {
+      if (typeof name !== 'string') return resolveJob(name, payload, opts, index)
+
+      return { name, payload, opts: captureOpts(opts) }
+    })
+    for (const validation of validations) void validation.catch(() => {})
+
+    const resolved = []
+    for (const validation of validations) resolved.push(await validation)
+    return resolved
   }
 
   /**
