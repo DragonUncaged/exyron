@@ -137,8 +137,8 @@ const jobId = await q.enqueue('email.send', {
 
 | Name | Type | Description |
 |------|------|-------------|
-| `name` | `string` | Job name. Also used as the default queue name. |
-| `payload` | `unknown` | Arbitrary job data. |
+| `name` | `string \| JobDefinition` | Job name, or a definition from [`defineJob`](#definejobname-schema-defaults-jobdefinition). Also used as the default queue name. |
+| `payload` | `unknown` | Arbitrary job data. With a definition, typed and validated by its schema. |
 | `opts` | `EnqueueOpts` | Optional settings (see below). |
 
 **Returns:** `Promise<string>` -- The job ID (ULID).
@@ -158,7 +158,7 @@ const ids = await q.enqueueBulk([
 
 | Name | Type | Description |
 |------|------|-------------|
-| `items` | `Array<{ name: string; payload: unknown; opts?: EnqueueOpts }>` | Jobs to enqueue. |
+| `items` | `Array<{ name: string \| JobDefinition; payload: unknown; opts?: EnqueueOpts }>` | Jobs to enqueue. Items named by a definition are all validated first; if one fails, none are stored. |
 
 **Returns:** `Promise<string[]>` -- Array of job IDs.
 
@@ -239,7 +239,7 @@ q.handle('email.send', async (ctx) => {
 
 | Name | Type | Description |
 |------|------|-------------|
-| `name` | `string` | Job name to handle. |
+| `name` | `string \| JobDefinition` | Job name to handle. With a definition, `ctx.job.payload` is typed. |
 | `handler` | `JobHandler` | Async function receiving `JobContext`. Return value becomes `job.result`. |
 | `opts` | `HandlerOpts` | Optional handler settings. |
 
@@ -341,6 +341,7 @@ interface EnqueueOpts {
   runAt?: Date              // Schedule for future execution
   cron?: string             // Cron expression for recurring jobs
   idempotencyKey?: string   // Deduplication key
+  schemaVersion?: number    // Payload version, read by the schema-versioning plugin
   maxRetries?: number       // Default: 3
   timeout?: number          // Default: 30000 (30s)
   backoff?: BackoffStrategy | BackoffFunction  // Default: 'exponential'
@@ -419,7 +420,7 @@ interface JobContext {
   deadLetter(reason: string): void
   breaker(name: string, fn: () => Promise<unknown>): Promise<unknown>
   updateJob(updates: Partial<Job>): Promise<void>
-  enqueue(name: string, payload: unknown, opts?: EnqueueOpts): Promise<string>
+  enqueue(name: string | JobDefinition, payload: unknown, opts?: EnqueueOpts): Promise<string>
 }
 ```
 
@@ -619,6 +620,9 @@ All errors extend `ExyronError` which has a `code` property.
 | `RateLimitError` | `RATE_LIMIT_EXCEEDED` | Tenant exceeded rate limit |
 | `DuplicateJobError` | `DUPLICATE_JOB` | Job with same idempotency key exists |
 | `SchemaError` | `SCHEMA_MISMATCH` | Payload does not match expected schema |
+| `PayloadValidationError` | `INVALID_PAYLOAD` | Payload rejected at enqueue by its job definition. Has `jobName`, `issues` (`path` and `received` kind) and, from `enqueueBulk`, `itemIndex` |
+
+Record and map keys can appear in issue paths.
 
 ```typescript
 import { ExyronError, RateLimitError } from '@exyron/core'
@@ -635,6 +639,12 @@ try {
 ---
 
 ## Exported Utilities
+
+### `defineJob(name, schema, defaults?): JobDefinition`
+
+Bind a job name to a payload schema and optional default `EnqueueOpts`. The schema can be any [Standard Schema v1](https://standardschema.dev) implementation, with synchronous or asynchronous validation. Pass the definition to `q.enqueue`, `q.enqueueBulk`, `q.handle` or `ctx.enqueue` in place of the name. Options given at enqueue replace the defaults one by one. Throws `INVALID_JOB_DEFINITION` for an empty name or an unsupported schema.
+
+`JobInput<typeof def>` and `JobOutput<typeof def>` give the payload types before and after validation. See [Typed Jobs](getting-started.md#typed-jobs) for a walkthrough.
 
 ### `createJob(name, payload, opts?): Job`
 

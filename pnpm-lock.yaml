@@ -136,6 +136,18 @@ importers:
         specifier: ^4.17.0
         version: 4.17.25
 
+  examples/17-typed-jobs:
+    dependencies:
+      '@exyron/backend-sqlite':
+        specifier: workspace:*
+        version: link:../../packages/backend-sqlite
+      '@exyron/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      zod:
+        specifier: ^3.24.0
+        version: 3.25.76
+
   examples/basic:
     dependencies:
       '@exyron/backend-sqlite':

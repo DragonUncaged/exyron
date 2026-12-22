@@ -37,12 +37,36 @@ q.startWorker('email.send', { concurrency: 10 })
 await q.stop()
 ```
 
+## Typed Jobs
+
+Define a job once with a schema. Its payload is checked when the job is queued and typed inside the handler:
+
+```typescript
+import { defineJob } from '@exyron/core'
+import { z } from 'zod'
+
+const sendEmail = defineJob('email.send', z.object({
+  to: z.string().email(),
+  subject: z.string().default('Hello'),
+}))
+
+q.handle(sendEmail, async (ctx) => {
+  ctx.job.payload.subject // string, no cast
+})
+
+await q.enqueue(sendEmail, { to: 'alice@example.com' })
+await q.enqueue(sendEmail, { to: 'nope' }) // throws PayloadValidationError, nothing is stored
+```
+
+Works with any [Standard Schema](https://standardschema.dev) library (zod, valibot, arktype and others). See [Typed Jobs](../../docs/getting-started.md#typed-jobs) for details.
+
 ## Core API
 
 | Method | Description |
 |--------|-------------|
 | `new Exyron()` | Create a new queue instance |
 | `Exyron.from(preset)` | Create from a preset (`'lite'`, `'saas'`, `'enterprise'`) |
+| `defineJob(name, schema, defaults?)` | Define a typed job; pass it wherever a job name is accepted |
 | `q.use(plugin)` | Register a plugin (chainable) |
 | `q.handle(name, handler)` | Register a job handler |
 | `q.enqueue(name, payload, opts?)` | Enqueue a job |
@@ -62,6 +86,7 @@ await q.stop()
 - `EventBus` -- Event bus implementation
 - `PluginRegistry` -- Plugin registry
 - `MiddlewarePipeline` -- Middleware pipeline
+- `defineJob` -- Typed job definitions
 - `createJob`, `generateId` -- Job creation utilities
 - `createContext` -- Context factory
 - `presets` -- Preset configurations
