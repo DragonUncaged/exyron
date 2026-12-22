@@ -74,7 +74,7 @@ q.use(redis({
   port: 6379,
   password: 'secret',
   db: 0,
-  keyPrefix: 'modulq:',
+  keyPrefix: 'modulq',
 }))
 
 // Option 2: Connection URL
@@ -90,7 +90,7 @@ q.use(redis({
 | `password` | `string` | - | Redis password |
 | `db` | `number` | `0` | Redis database number |
 | `url` | `string` | - | Full Redis connection URL. Overrides host/port/password/db. |
-| `keyPrefix` | `string` | `'modulq:'` | Prefix for all Redis keys |
+| `keyPrefix` | `string` | `'modulq'` | Prefix for all Redis keys |
 
 ### When to Use
 

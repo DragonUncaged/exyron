@@ -42,7 +42,7 @@ await q.enqueue('email.send', { to: 'alice@example.com', subject: 'Hello' })
 | `password` | `string` | - | Redis password |
 | `db` | `number` | `0` | Redis database number |
 | `url` | `string` | - | Full Redis connection URL |
-| `keyPrefix` | `string` | `'modulq:'` | Prefix for all Redis keys |
+| `keyPrefix` | `string` | `'modulq'` | Prefix for all Redis keys |
 
 ## Architecture
 

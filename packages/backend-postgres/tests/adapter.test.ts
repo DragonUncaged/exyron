@@ -1,12 +1,12 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import type { Pool } from 'pg'
+import { randomUUID } from 'node:crypto'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
+import { Pool } from 'pg'
 import { PostgresBackendAdapter, serializeJobParams, deserializeJobRow } from '../src/adapter.js'
 import type { Job, JobStatus } from '@modulq/core'
 
 // ─── Test server ──────────────────────────────────────────────────────────────
 
 // Real Postgres tests run only against a server named explicitly in POSTGRES_URL.
-// They truncate the queue tables there, so point it at a disposable database.
 const POSTGRES_URL = process.env['POSTGRES_URL']
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -284,17 +284,33 @@ describe('PostgresBackendAdapter – getPool guard (always runs)', () => {
 // ─── Real Postgres tests (skip if POSTGRES_URL is unset) ────────────────────────────────
 
 describe.skipIf(!POSTGRES_URL)('PostgresBackendAdapter – real Postgres', () => {
+  const schema = `modulq_test_${randomUUID().replaceAll('-', '')}`
+  let pool: Pool
+  let schemaCreated = false
+  let connectionString: string
   let adapter: PostgresBackendAdapter
 
-  beforeEach(async () => {
-    adapter = new PostgresBackendAdapter({
-      connectionString: POSTGRES_URL,
-    })
-    await adapter.connect()
+  beforeAll(async () => {
+    const url = new URL(POSTGRES_URL!)
+    url.searchParams.set('options', `-c search_path=${schema}`)
+    connectionString = url.toString()
+    pool = new Pool({ connectionString })
+    await pool.query(`CREATE SCHEMA ${schema}`)
+    schemaCreated = true
+  })
 
-    // Clean up tables before each test
-    const pool = (adapter as unknown as Record<string, unknown>)['pool'] as Pool
-    await pool.query('TRUNCATE modulq_jobs, modulq_locks RESTART IDENTITY CASCADE')
+  afterAll(async () => {
+    try {
+      if (schemaCreated) await pool.query(`DROP SCHEMA ${schema} CASCADE`)
+    } finally {
+      await pool?.end()
+    }
+  })
+
+  beforeEach(async () => {
+    adapter = new PostgresBackendAdapter({ connectionString })
+    await adapter.connect()
+    await pool.query(`TRUNCATE ${schema}.modulq_jobs, ${schema}.modulq_locks`)
   })
 
   afterEach(async () => {
