@@ -69,6 +69,7 @@ export function sleepUntilAborted(ms: number, signal: AbortSignal): Promise<numb
 export class QueueGate {
   private generation = 0
   private observation = 0
+  private checking: Promise<void> | undefined
   private storedPause = false
   private updating = false
   private stopping = false
@@ -109,20 +110,23 @@ export class QueueGate {
 
   async check(read: () => Promise<boolean>, changed: (paused: boolean) => void): Promise<void> {
     if (this.updating || this.stopping) return
-    const observation = ++this.observation
-    const paused = await within(read(), STORAGE_GRACE, 'Checking for a pause')
-    if (observation !== this.observation || paused === this.storedPause) return
-    if (paused) this.generation++
-    this.storedPause = paused
-    changed(paused)
+    const observation = this.observation
+    this.checking ??= Promise.resolve().then(async () => {
+      if (observation !== this.observation) return
+      const paused = await within(read(), STORAGE_GRACE, 'Checking for a pause')
+      if (observation !== this.observation || paused === this.storedPause) return
+      if (paused) this.generation++
+      this.storedPause = paused
+      changed(paused)
+    }).finally(() => { this.checking = undefined })
+    return this.checking
   }
 }
 
 export interface ReturnOutcome {
   /** IDs the storage put back; a job someone else now holds is in neither list */
   returned: string[]
-  failed: DequeuedJob[]
-  errors: Error[]
+  failed: Map<DequeuedJob, Error>
 }
 
 /**
@@ -134,22 +138,30 @@ export async function returnJobs(
   jobs: DequeuedJob[],
   countAttempt = false,
 ): Promise<ReturnOutcome> {
-  if (jobs.length === 0) return { returned: [], failed: [], errors: [] }
-
-  if (backend.returnJobs) {
-    try {
-      const returned = await within(backend.returnJobs(jobs, { countAttempt }), STORAGE_GRACE, 'Returning jobs to the queue')
-      return { returned, failed: [], errors: [] }
-    } catch (err) {
-      return { returned: [], failed: jobs, errors: [toError(err)] }
+  const returned: string[] = []
+  const failed = new Map<DequeuedJob, Error>()
+  const returnBatch = backend.returnJobs?.bind(backend)
+  if (returnBatch) {
+    const queues = new Map<string, DequeuedJob[]>()
+    for (const job of jobs) {
+      const batch = queues.get(job.queue)
+      if (batch) batch.push(job)
+      else queues.set(job.queue, [job])
     }
+    await Promise.all([...queues.values()].map(async batch => {
+      try {
+        const ids = await within(returnBatch(batch, { countAttempt }), STORAGE_GRACE, 'Returning jobs to the queue')
+        returned.push(...ids)
+      } catch (err) {
+        const error = toError(err)
+        for (const job of batch) failed.set(job, error)
+      }
+    }))
+    return { returned, failed }
   }
 
   // Adapters without returnJobs only have nack, which always uses up an attempt,
   // so take one off first when the job never started.
-  const returned: string[] = []
-  const failed: DequeuedJob[] = []
-  const errors: Error[] = []
   await Promise.all(jobs.map(async job => {
     try {
       const work = countAttempt
@@ -161,11 +173,10 @@ export async function returnJobs(
       await within(work, STORAGE_GRACE, 'Returning a job to the queue')
       returned.push(job.id)
     } catch (err) {
-      failed.push(job)
-      errors.push(toError(err))
+      failed.set(job, toError(err))
     }
   }))
-  return { returned, failed, errors }
+  return { returned, failed }
 }
 
 /**
@@ -192,21 +203,20 @@ export class FailedReturns {
   }
 
   add(outcome: ReturnOutcome, countAttempt: boolean, drain?: StopResult): void {
-    const retryable = outcome.failed.length > 0 && this.canRetry(outcome)
-    for (const job of outcome.failed) this.jobs.set(job, { countAttempt, retryable, drain })
+    for (const [job, error] of outcome.failed) {
+      this.jobs.set(job, { countAttempt, retryable: this.canRetry(error), drain })
+    }
     this.schedule()
   }
 
-  private canRetry(outcome: ReturnOutcome): boolean {
-    return !!this.getBackend().returnJobs && outcome.errors.every(error => {
-      const code = 'code' in error ? error.code : undefined
-      return !/tim(?:e|ed)[ _-]?out/i.test(`${String(code)} ${error.name} ${error.message}`)
-    })
+  private canRetry(error: Error): boolean {
+    const code = 'code' in error ? error.code : undefined
+    return !!this.getBackend().returnJobs && !/tim(?:e|ed)[ _-]?out/i.test(`${String(code)} ${error.name} ${error.message}`)
   }
 
   /** Try all eligible jobs again now, or join a try already under way. */
   retry(): Promise<ReturnOutcome> {
-    if (!this.connected) return Promise.resolve({ returned: [], failed: [], errors: [] })
+    if (!this.connected) return Promise.resolve({ returned: [], failed: new Map() })
     return this.retrying ??= this.attempt().finally(() => {
       this.retrying = undefined
       this.schedule()
@@ -225,7 +235,7 @@ export class FailedReturns {
     const outcome = await this.attempt()
     const result = mergeStopResults(drains)
     result.returned += outcome.returned.length
-    result.errors.push(...outcome.errors)
+    result.errors.push(...new Set(outcome.failed.values()))
     const counted = new Set(drains)
     for (const [job, { drain }] of pending) {
       if (drain && counted.has(drain) && !this.jobs.has(job)) result.stranded--
@@ -243,28 +253,25 @@ export class FailedReturns {
   }
 
   report(outcome: ReturnOutcome): void {
-    outcome.failed.forEach((job, index) => {
-      const error = outcome.errors[index] ?? outcome.errors[0]
+    for (const [job, error] of outcome.failed) {
       this.eventBus.emit('job:storage-error', { jobId: job.id, queue: job.queue, error })
-    })
+    }
   }
 
   private async attempt(): Promise<ReturnOutcome> {
     const pending = [...this.jobs].filter(([, entry]) => entry.retryable)
-    const total: ReturnOutcome = { returned: [], failed: [], errors: [] }
+    const total: ReturnOutcome = { returned: [], failed: new Map() }
     await Promise.all([false, true].map(async countAttempt => {
       const group = pending.filter(([, entry]) => entry.countAttempt === countAttempt).map(([job]) => job)
       if (group.length === 0) return
       const outcome = await returnJobs(this.getBackend(), group, countAttempt)
-      const retryable = outcome.failed.length > 0 && this.canRetry(outcome)
-      const failed = new Set(outcome.failed)
       for (const job of group) {
-        if (!failed.has(job)) this.jobs.delete(job)
-        else this.jobs.get(job)!.retryable = retryable
+        const error = outcome.failed.get(job)
+        if (!error) this.jobs.delete(job)
+        else this.jobs.get(job)!.retryable = this.canRetry(error)
       }
       total.returned.push(...outcome.returned)
-      total.failed.push(...outcome.failed)
-      total.errors.push(...outcome.errors)
+      for (const [job, error] of outcome.failed) total.failed.set(job, error)
     }))
     return total
   }
@@ -351,6 +358,7 @@ export class RunningJobs {
   private readonly watchers = new Set<() => void>()
   private stopController = new AbortController()
   private result: StopResult | undefined
+  private drainDeadline = Infinity
 
   constructor(
     private readonly getBackend: () => BackendAdapter,
@@ -364,6 +372,7 @@ export class RunningJobs {
 
   reset(): void {
     if (this.stopSignal.aborted) this.stopController = new AbortController()
+    this.drainDeadline = Infinity
   }
 
   hold(job: DequeuedJob): JobRun {
@@ -444,11 +453,19 @@ export class RunningJobs {
     }
   }
 
-  async drain(limit: number, buffered: DequeuedJob[] = [], loop?: Promise<void> | null): Promise<StopResult> {
+  shortenDrain(deadline: number): void {
+    if (deadline >= this.drainDeadline) return
+    this.drainDeadline = deadline
+    this.changed()
+  }
+
+  async drain(buffered: DequeuedJob[] = [], loop?: Promise<void> | null): Promise<StopResult> {
     const result = this.result = emptyStopResult()
     const signal = this.stopSignal
     this.stopController.abort()
-    const handlers = limit > 0 ? this.until(() => ![...this.runs].some(run => run.isRunning), limit) : undefined
+    const handlers = this.drainDeadline > Date.now()
+      ? this.until(() => ![...this.runs].some(run => run.isRunning), () => this.drainDeadline)
+      : undefined
 
     const claims = [...this.claims].filter(claim => claim.holdsJobs)
     const fetching = within(Promise.all([loop, Promise.allSettled(claims.map(claim => claim.settled))]), STORAGE_GRACE, 'Fetching jobs')
@@ -471,7 +488,8 @@ export class RunningJobs {
       }
     })
 
-    if (!await this.until(() => this.runs.size === 0, STORAGE_GRACE)) {
+    const storageDeadline = Date.now() + STORAGE_GRACE
+    if (!await this.until(() => this.runs.size === 0, () => storageDeadline)) {
       result.stranded += this.runs.size
       result.errors.push(new ModulqError('STORAGE_TIMEOUT', `Storing the outcome of ${this.runs.size} job(s) did not finish within ${STORAGE_GRACE}ms`))
       this.runs.clear()
@@ -501,7 +519,7 @@ export class RunningJobs {
         this.failedReturns.report(outcome)
       }
       this.failedReturns.add(outcome, false, result)
-      return outcome.failed.length === 0
+      return outcome.failed.size === 0
     }).finally(() => { this.returns.delete(work) })
     this.returns.set(work, queue)
     return work
@@ -513,26 +531,33 @@ export class RunningJobs {
 
   private record(result: StopResult, outcome: ReturnOutcome): void {
     result.returned += outcome.returned.length
-    result.stranded += outcome.failed.length
-    result.errors.push(...outcome.errors)
+    result.stranded += outcome.failed.size
+    result.errors.push(...new Set(outcome.failed.values()))
   }
 
   private changed(): void {
     for (const check of this.watchers) check()
   }
 
-  /** Resolves true once `done()` holds, or false after `limit`. */
-  private until(done: () => boolean, limit: number): Promise<boolean> {
+  /** Resolves true once `done()` holds, or false at the deadline. */
+  private until(done: () => boolean, deadline: () => number): Promise<boolean> {
     if (done()) return Promise.resolve(true)
     return new Promise(resolve => {
+      let timer: ReturnType<typeof setTimeout> | undefined
       const settle = (value: boolean) => {
         clearTimeout(timer)
         this.watchers.delete(check)
         resolve(value)
       }
-      const check = () => { if (done()) settle(true) }
-      const timer = limit > MAX_TIMER ? undefined : setTimeout(() => settle(false), limit)
+      const check = () => {
+        if (done()) return settle(true)
+        const remaining = deadline() - Date.now()
+        if (remaining <= 0) return settle(false)
+        clearTimeout(timer)
+        if (Number.isFinite(remaining)) timer = setTimeout(check, Math.min(remaining, MAX_TIMER))
+      }
       this.watchers.add(check)
+      check()
     })
   }
 }

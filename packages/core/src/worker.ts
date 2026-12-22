@@ -86,14 +86,14 @@ export class WorkerPool {
    * until the time limit. Repeated calls share the first call's result.
    */
   async stop(opts?: StopOpts): Promise<StopResult> {
-    const limit = stopLimit(opts)
-    return (this.stopPromise ??= Promise.resolve().then(() => this.shutdown(limit)))
+    this.jobs.shortenDrain(Date.now() + stopLimit(opts))
+    return (this.stopPromise ??= Promise.resolve().then(() => this.shutdown()))
   }
 
-  private async shutdown(limit: number): Promise<StopResult> {
+  private async shutdown(): Promise<StopResult> {
     this.stopping = true
     clearTimeout(this.pauseTimer)
-    const draining = this.jobs.drain(limit, this.jobBuffer.splice(0), this.loopPromise)
+    const draining = this.jobs.drain(this.jobBuffer.splice(0), this.loopPromise)
     this.wake()
     const result = await draining
     this.running = false

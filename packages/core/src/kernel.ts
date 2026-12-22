@@ -69,6 +69,8 @@ export class Modulq {
   private readonly inlineJobs: RunningJobs
   private readonly failedReturns: FailedReturns
   private stopPromise: Promise<StopResult> | null = null
+  private shutdownDeadline = Infinity
+  private readonly workerDeadlines = new Map<WorkerPool, number>()
   private startup: { controller: AbortController; work: Promise<void> } | undefined
   private readonly signalCleanups = new Set<() => void>()
 
@@ -232,7 +234,10 @@ export class Modulq {
     const stopping = this.stopPromise
     if (stopping) {
       await stopping
-      if (this.stopPromise === stopping) this.stopPromise = null
+      if (this.stopPromise === stopping) {
+        this.stopPromise = null
+        this.shutdownDeadline = Infinity
+      }
     }
     if (this.startup) return this.startup.work
     if (this.runningState) return
@@ -285,17 +290,30 @@ export class Modulq {
    * Repeated calls share the first call's result.
    */
   async stop(opts?: StopOpts): Promise<StopResult> {
-    const limit = stopLimit(opts)
+    const deadline = Date.now() + stopLimit(opts)
     // Deferred so the promise is in place before anything can call stop() again
     if (!this.stopPromise) {
-      this.stopPromise = Promise.resolve().then(() => this.shutdown(limit))
+      const workers = [...this.workers]
+      this.stopPromise = Promise.resolve().then(() => this.shutdown(workers))
       for (const gate of this.gates.values()) gate.setStopping(true)
       this.failedReturns.suspend()
+    }
+    this.shortenShutdown(deadline)
+    for (const [pool, previous] of this.workerDeadlines) {
+      if (this.shutdownDeadline < previous) void this.stopWorker(pool, this.shutdownDeadline)
     }
     return this.stopPromise
   }
 
-  private async shutdown(limit: number): Promise<StopResult> {
+  private shortenShutdown(deadline: number): void {
+    this.shutdownDeadline = Math.min(this.shutdownDeadline, deadline)
+    for (const workerDeadline of this.workerDeadlines.values()) {
+      this.shutdownDeadline = Math.min(this.shutdownDeadline, workerDeadline)
+    }
+    this.inlineJobs.shortenDrain(this.shutdownDeadline)
+  }
+
+  private async shutdown(pools: [string, WorkerPool][]): Promise<StopResult> {
     const startupErrors: Error[] = []
     const startup = this.startup
     if (startup) {
@@ -311,8 +329,8 @@ export class Modulq {
     this.eventBus.emit('kernel:stopping', {})
 
     const [workers, inline] = await Promise.all([
-      this.drainWorkers(limit),
-      this.inlineJobs.drain(limit),
+      this.drainWorkers(this.shutdownDeadline, pools),
+      this.inlineJobs.drain(),
     ])
     const result = await this.failedReturns.retryLast([...workers, inline])
     result.errors.push(...startupErrors)
@@ -384,10 +402,13 @@ export class Modulq {
 
   private async setPaused(queue: string, paused: boolean): Promise<void> {
     const previous = this.queueChanges.get(queue)
-    const change = previous
-      ? previous.catch(() => {}).then(() => this.applyPause(queue, paused))
-      : this.applyPause(queue, paused)
+    let apply!: () => void
+    const change = new Promise<void>((resolve, reject) => {
+      apply = () => { void this.applyPause(queue, paused).then(resolve, reject) }
+    })
     this.queueChanges.set(queue, change)
+    if (previous) void previous.then(apply, apply)
+    else apply()
     try {
       await change
     } finally {
@@ -734,15 +755,23 @@ export class Modulq {
    * result as `stop()`.
    */
   async stopWorkers(opts?: StopOpts): Promise<StopResult> {
-    return mergeStopResults(await this.drainWorkers(stopLimit(opts)))
+    const deadline = Date.now() + stopLimit(opts)
+    if (this.stopPromise) this.shortenShutdown(deadline)
+    return mergeStopResults(await this.drainWorkers(this.stopPromise ? this.shutdownDeadline : deadline))
   }
 
-  private drainWorkers(limit: number): Promise<StopResult[]> {
-    return Promise.all([...this.workers].map(async ([queue, pool]) => {
-      const result = await pool.stop({ timeout: limit })
+  private drainWorkers(deadline: number, pools = [...this.workers]): Promise<StopResult[]> {
+    return Promise.all(pools.map(async ([queue, pool]) => {
+      const result = await this.stopWorker(pool, deadline)
+      this.workerDeadlines.delete(pool)
       if (this.workers.get(queue) === pool) this.workers.delete(queue)
       return result
     }))
+  }
+
+  private stopWorker(pool: WorkerPool, deadline: number): Promise<StopResult> {
+    this.workerDeadlines.set(pool, Math.min(this.workerDeadlines.get(pool) ?? Infinity, deadline))
+    return pool.stop({ timeout: Math.max(0, deadline - Date.now()) })
   }
 
   /**

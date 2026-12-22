@@ -122,7 +122,7 @@ const { finished, returned } = await q.stop({ timeout: 10_000 })
 |--------|---------|-------------|
 | `timeout` | `25000` | How long running handlers get from the start of draining, in ms, before their jobs are returned to the queue. `Infinity` for no limit. |
 
-**Returns:** `Promise<StopResult>`. Resolves even if the storage or a plugin fails. Repeated calls share the first call's result.
+**Returns:** `Promise<StopResult>`. Resolves even if the storage or a plugin fails. Repeated calls share the first call's result. Each `stop()` or `stopWorkers()` call can shorten an existing drain to an earlier deadline measured from that call.
 
 | Field | Description |
 |-------|-------------|

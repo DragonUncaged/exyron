@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Modulq } from '../src/index.js'
-import type { BackendAdapter, Job, JobContext, Kernel, ModulqPlugin } from '../src/index.js'
+import type { BackendAdapter, Job, JobContext, Kernel, ModulqPlugin, StopResult } from '../src/index.js'
 import { gate } from './support/lifecycle-suite.js'
 
 /** In-memory adapter with only the required methods, as a third-party one may have. */
@@ -460,6 +460,93 @@ describe('shutdown with a minimal adapter', () => {
     }
   })
 
+  it('lets middleware await a reentrant resume after pause returns its job', async () => {
+    enablePause()
+    const entered = gate()
+    const storing = gate()
+    const persist = gate()
+    const save = backend.pauseQueue!
+    backend.pauseQueue = async queue => {
+      storing.open()
+      await persist.opened
+      return save(queue)
+    }
+    const resume = vi.fn(backend.resumeQueue!)
+    backend.resumeQueue = resume
+    const handler = vi.fn(async () => {})
+    q.handle('work', handler)
+    q.pipeline('process', async (ctx, next) => {
+      const resumed = new Promise<void>((resolve, reject) => {
+        ctx.signal.addEventListener('abort', () => { void q.resume('work').then(resolve, reject) }, { once: true })
+      })
+      entered.open()
+      await resumed
+      await next()
+    })
+    const id = await q.enqueue('work', {})
+    const processing = q.processNext('work')
+    await entered.opened
+
+    const pausing = q.pause('work')
+    await storing.opened
+    try {
+      expect(resume).not.toHaveBeenCalled()
+    } finally {
+      persist.open()
+      await pausing
+      expect(await processing).toBe(false)
+    }
+    expect(await q.isPaused('work')).toBe(false)
+    expect(handler).not.toHaveBeenCalled()
+    expect(jobs.get(id)).toMatchObject({ status: 'pending', attempt: 1 })
+  })
+
+  it('shares a pause poll so overlapping callers can observe an external resume', async () => {
+    enablePause()
+    q.handle('work', async () => {})
+    await q.pause('work')
+    await backend.resumeQueue!('work')
+    const id = await q.enqueue('work', {})
+    const entered = gate()
+    const deliver = gate()
+    const read = vi.fn(async () => {
+      entered.open()
+      await deliver.opened
+      return false
+    })
+    backend.isQueuePaused = read
+
+    const first = q.processNext('work')
+    await entered.opened
+    const second = q.processNext('work')
+    deliver.open()
+    expect((await Promise.all([first, second])).sort()).toEqual([false, true])
+    expect(read).toHaveBeenCalledOnce()
+    expect(jobs.get(id)?.status).toBe('completed')
+  })
+
+  it('discards a shared pause poll when a local pause is stored', async () => {
+    enablePause()
+    await q.pause('work')
+    await backend.resumeQueue!('work')
+    const entered = gate()
+    const deliver = gate()
+    backend.isQueuePaused = async () => {
+      entered.open()
+      await deliver.opened
+      return false
+    }
+    const dequeue = vi.fn(backend.dequeue)
+    backend.dequeue = dequeue
+
+    const processing = q.processNext('work')
+    await entered.opened
+    await q.pause('work')
+    deliver.open()
+    expect(await processing).toBe(false)
+    expect(dequeue).not.toHaveBeenCalled()
+  })
+
   it('refuses to pause instead of pausing only this process', async () => {
     for (const call of [q.pause('work'), q.resume('work'), q.isPaused('work')]) {
       await expect(call).rejects.toMatchObject({ code: 'PAUSE_UNSUPPORTED', message: expect.stringContaining('"minimal"') })
@@ -478,6 +565,66 @@ describe('shutdown with a minimal adapter', () => {
     expect(result).toBeUndefined()
     await vi.advanceTimersByTimeAsync(200)
     expect(result).toMatchObject({ timedOut: 1, returned: 1 })
+  })
+
+  it.each([
+    ['stopWorkers', Infinity, 'stop', 300],
+    ['stop', Infinity, 'stop', 300],
+    ['stopWorkers', 4000, 'stop', 300],
+    ['stop', Infinity, 'stopWorkers', 300],
+    ['stopWorkers', Infinity, 'stopWorkers', 300],
+    ['stopWorkers', 400, 'stop', 350],
+  ] as const)('%s(%s) and %s(%s) use the earliest deadline', async (firstCall, firstLimit, secondCall, secondLimit) => {
+    const stoppedPlugin = vi.fn()
+    await q.stop()
+    q.use({ name: 'observer', version: '1.0.0', init: () => {}, stop: stoppedPlugin })
+    await q.start()
+    vi.mocked(backend.disconnect).mockClear()
+    const started = gate()
+    const startedInline = gate()
+    const finish = gate()
+    q.handle('worker', async () => { started.open(); await finish.opened })
+    q.handle('inline', async () => { startedInline.open(); await finish.opened })
+    const workerId = await q.enqueue('worker', {})
+    q.startWorker('worker')
+    await started.opened
+    const full = firstCall === 'stop' || secondCall === 'stop'
+    let inlineId: string | undefined
+    if (full) {
+      inlineId = await q.enqueue('inline', {})
+      void q.processNext('inline')
+      await startedInline.opened
+    }
+
+    vi.useFakeTimers()
+    let first: StopResult | undefined
+    let second: StopResult | undefined
+    void q[firstCall]({ timeout: firstLimit }).then(result => { first = result })
+    try {
+      const elapsed = 100
+      await vi.advanceTimersByTimeAsync(elapsed)
+      void q[secondCall]({ timeout: secondLimit }).then(result => { second = result })
+      const remaining = Math.min(firstLimit - elapsed, secondLimit)
+      await vi.advanceTimersByTimeAsync(remaining - 1)
+      expect(first).toBeUndefined()
+      expect(second).toBeUndefined()
+      expect(jobs.get(workerId)?.status).toBe('active')
+
+      await vi.advanceTimersByTimeAsync(1)
+      const counts = (call: 'stop' | 'stopWorkers') => {
+        const count = call === 'stop' ? 2 : 1
+        return { finished: 0, timedOut: count, returned: count, stranded: 0 }
+      }
+      expect(first).toMatchObject(counts(firstCall))
+      expect(second).toMatchObject(counts(secondCall))
+      if (firstCall === 'stop' && secondCall === 'stop') expect(first).toBe(second)
+      expect(jobs.get(workerId)).toMatchObject({ status: 'pending', attempt: 2 })
+      if (inlineId) expect(jobs.get(inlineId)).toMatchObject({ status: 'pending', attempt: 2 })
+      expect(stoppedPlugin).toHaveBeenCalledTimes(full ? 1 : 0)
+      expect(backend.disconnect).toHaveBeenCalledTimes(full ? 1 : 0)
+    } finally {
+      finish.open()
+    }
   })
 
   it('resolves within a bound when the storage never answers, even with no time limit', async () => {
@@ -548,6 +695,39 @@ describe('shutdown with a minimal adapter', () => {
     expect(returned).toHaveBeenCalledTimes(2)
     expect(statusAtStop).toHaveReturnedWith('pending')
     expect(jobs.get(id)).toMatchObject({ status: 'pending', attempt: 2 })
+  })
+
+  it('preserves each queue’s successful returns and retries only its eligible failures', async () => {
+    enableOwnedReturns(backend)
+    const returnOwned = backend.returnJobs!
+    const transient = new Error('temporary failure')
+    const timeout = new Error('connection timed out')
+    const attempts = new Map<string, number>()
+    backend.returnJobs = async (claims, opts) => {
+      const returned: string[] = []
+      for (const queue of new Set(claims.map(job => job.queue))) {
+        const attempt = (attempts.get(queue) ?? 0) + 1
+        attempts.set(queue, attempt)
+        if (queue === 'retry' && attempt === 1) throw transient
+        if (queue === 'timeout') throw timeout
+        returned.push(...await returnOwned(claims.filter(job => job.queue === queue), opts))
+      }
+      return returned
+    }
+    const ids: string[] = []
+    for (const queue of ['ready', 'retry', 'timeout']) {
+      const started = gate()
+      q.handle(queue, () => { started.open(); return new Promise(() => {}) })
+      ids.push(await q.enqueue(queue, {}))
+      void q.processNext(queue)
+      await started.opened
+    }
+
+    expect(await q.stop({ timeout: 0 })).toMatchObject({
+      timedOut: 3, returned: 2, stranded: 1, errors: expect.arrayContaining([transient, timeout]),
+    })
+    expect(ids.map(id => jobs.get(id)?.status)).toEqual(['pending', 'pending', 'active'])
+    expect(Object.fromEntries(attempts)).toEqual({ ready: 1, retry: 2, timeout: 1 })
   })
 
   it('leaves a failed fallback return stranded without retrying nack', async () => {

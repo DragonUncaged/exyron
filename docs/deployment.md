@@ -318,7 +318,7 @@ const result = await q.stop({ timeout: 10_000 }) // milliseconds; default 25_000
 
 The default of 25 seconds fits inside the 30 seconds Kubernetes allows. Docker allows only 10, so lower the limit there or raise `--stop-timeout`. `timeout: Infinity` waits for as long as the handlers take.
 
-The handler deadline starts when draining begins. Outstanding fetches get a separate storage grace period of up to five seconds. A fetch that completes after shutdown or restart returns its jobs to the queue. If startup is still underway, shutdown gives it up to five seconds before proceeding.
+Each stop call measures its handler deadline from the time of that call. Outstanding fetches get a separate storage grace period of up to five seconds. A fetch that completes after shutdown or restart returns its jobs to the queue. If startup is still underway, shutdown gives it up to five seconds before proceeding.
 
 When the handler deadline passes, jobs still running go back to the queue and use up one attempt. Jobs that were fetched or are waiting in process middleware keep their attempts, and their handlers cannot start after the jobs are returned. Modulq ignores a late handler's outcome. SQLite, Redis, and Postgres also check the original completion token when applying a handler's `ctx.updateJob()` call. Use `ctx.signal` to interrupt work when Modulq returns the job.
 
@@ -354,7 +354,7 @@ A pause stops new jobs from starting on that one queue. Running jobs finish, enq
 
 `pause()` gives this process up to five seconds to finish in-flight fetches and return jobs whose handlers have yet to start. An idle blocking fetch can stay open. A fetch that finishes late returns its jobs without dispatching them. If the hand-back fails or times out, `pause()` rejects with `PAUSE_RETURN_FAILED`. The queue stays paused and the process retries failed returns when the adapter checks ownership and the return failed with an error other than a timeout. Workers in other processes notice the pause or resume at their next `pauseCheckInterval` check, one second by default.
 
-`q.processNext()` returns `false` for a paused queue. The HTTP and gRPC worker plugins get no jobs from it either. Every process must run a version with pausing; older ones ignore it.
+`q.processNext()` returns `false` for a paused queue. The HTTP and gRPC worker plugins get no jobs from it either. Every process must run a version with pausing; older ones ignore it. A process keeps one small record per queue name it has fetched from, and the HTTP and gRPC worker plugins’ `queues` option limits the names callers can use.
 
 SQLite, Redis and Postgres support pausing. With an adapter that does not, these methods throw `PAUSE_UNSUPPORTED`.
 
