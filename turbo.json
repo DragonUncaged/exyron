@@ -6,7 +6,8 @@
       "outputs": ["dist/**"]
     },
     "test": {
-      "dependsOn": ["build"]
+      "dependsOn": ["build"],
+      "env": ["REDIS_URL", "POSTGRES_URL"]
     },
     "lint": {},
     "clean": {

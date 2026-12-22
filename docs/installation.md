@@ -165,13 +165,22 @@ pnpm test
 
 ```bash
 docker-compose up -d
+export REDIS_URL=redis://localhost:6379
+export POSTGRES_URL=postgres://psyqueue:psyqueue@localhost:5432/psyqueue
 pnpm test                    # all tests including Redis/Postgres integration
+```
+
+The Redis and Postgres tests write to the servers these variables name, and the Postgres tests
+truncate the queue tables, so point them at disposable databases.
+
+```bash
+unset REDIS_URL POSTGRES_URL # skip the Redis/Postgres tests again
 ```
 
 ### Without Docker (SQLite only)
 
 ```bash
-pnpm test                    # Redis/Postgres tests auto-skip
+pnpm test                    # Redis/Postgres tests skip when the variables are unset
 ```
 
 ### Run Benchmarks

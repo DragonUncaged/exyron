@@ -1,26 +1,13 @@
-import { describe, it, expect, beforeEach, afterEach, beforeAll } from 'vitest'
-import { Pool } from 'pg'
+import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import type { Pool } from 'pg'
 import { PostgresBackendAdapter, serializeJobParams, deserializeJobRow } from '../src/adapter.js'
 import type { Job, JobStatus } from '@psyqueue/core'
 
-// ─── Availability check ───────────────────────────────────────────────────────
+// ─── Test server ──────────────────────────────────────────────────────────────
 
-let pgAvailable = false
-
-beforeAll(async () => {
-  try {
-    const pool = new Pool({
-      connectionString: 'postgres://psyqueue:psyqueue@localhost:5432/psyqueue_test',
-      connectionTimeoutMillis: 1000,
-    })
-    const client = await pool.connect()
-    client.release()
-    await pool.end()
-    pgAvailable = true
-  } catch {
-    // Postgres not available — real DB tests will be skipped
-  }
-})
+// Real Postgres tests run only against a server named explicitly in POSTGRES_URL.
+// They truncate the queue tables there, so point it at a disposable database.
+const POSTGRES_URL = process.env['POSTGRES_URL']
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -294,14 +281,14 @@ describe('PostgresBackendAdapter – getPool guard (always runs)', () => {
   })
 })
 
-// ─── Real Postgres tests (skip if unavailable) ────────────────────────────────
+// ─── Real Postgres tests (skip if POSTGRES_URL is unset) ────────────────────────────────
 
-describe.skipIf(!pgAvailable)('PostgresBackendAdapter – real Postgres', () => {
+describe.skipIf(!POSTGRES_URL)('PostgresBackendAdapter – real Postgres', () => {
   let adapter: PostgresBackendAdapter
 
   beforeEach(async () => {
     adapter = new PostgresBackendAdapter({
-      connectionString: 'postgres://psyqueue:psyqueue@localhost:5432/psyqueue_test',
+      connectionString: POSTGRES_URL,
     })
     await adapter.connect()
 
