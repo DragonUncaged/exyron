@@ -164,6 +164,19 @@ describe('typed jobs', () => {
       expect(err.message).toContain('(payload) (received null)')
     })
 
+    it('reports an unknown received kind when a rejected property throws on reread', async () => {
+      let reads = 0
+      const payload = {
+        get to() {
+          if (++reads === 2) throw new Error('second read')
+          return 'invalid email'
+        },
+      }
+
+      const err = await failure(q.enqueue(email, payload))
+      expect(err.issues).toEqual([{ path: ['to'], received: 'unknown' }])
+    })
+
     it('never exposes payload values, even when the library quotes them', async () => {
       const secret = 'hunter2-private'
       const tier = defineJob('tier', z.object({ tier: z.enum(['free', 'paid']) }))

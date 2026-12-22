@@ -620,7 +620,9 @@ All errors extend `ModulqError` which has a `code` property.
 | `RateLimitError` | `RATE_LIMIT_EXCEEDED` | Tenant exceeded rate limit |
 | `DuplicateJobError` | `DUPLICATE_JOB` | Job with same idempotency key exists |
 | `SchemaError` | `SCHEMA_MISMATCH` | Payload does not match expected schema |
-| `PayloadValidationError` | `INVALID_PAYLOAD` | Payload rejected at enqueue by its job definition. Has `jobName`, `issues` (`path` and `received` kind, never the value) and, from `enqueueBulk`, `itemIndex` |
+| `PayloadValidationError` | `INVALID_PAYLOAD` | Payload rejected at enqueue by its job definition. Has `jobName`, `issues` (`path` and `received` kind) and, from `enqueueBulk`, `itemIndex` |
+
+Record and map keys can appear in issue paths.
 
 ```typescript
 import { ModulqError, RateLimitError } from '@modulq/core'

@@ -84,7 +84,7 @@ export class SchemaError extends ModulqError {
 export interface PayloadIssue {
   /** Keys leading to the rejected value; empty when the payload itself was rejected. */
   path: Array<string | number>
-  /** Kind of value found there: a `typeof` result, `'null'`, `'array'`, or `'nothing'`. */
+  /** Kind of value found there: a `typeof` result, `'null'`, `'array'`, `'nothing'`, or `'unknown'` if inspection fails. */
   received: string
 }
 

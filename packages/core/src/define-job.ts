@@ -79,11 +79,17 @@ export async function resolveJob(
  */
 function describeIssue(issue: StandardSchemaV1.Issue, payload: unknown): PayloadIssue {
   const keys = (issue.path ?? []).map(segment => (typeof segment === 'object' ? segment.key : segment))
-  let value: any = payload
-  for (const key of keys) value = value instanceof Map ? value.get(key) : value?.[key]
+  let received: string
+  try {
+    let value: any = payload
+    for (const key of keys) value = value instanceof Map ? value.get(key) : value?.[key]
+    received = kindOf(value)
+  } catch {
+    received = 'unknown'
+  }
   return {
     path: keys.map(key => (typeof key === 'symbol' ? String(key) : key)),
-    received: kindOf(value),
+    received,
   }
 }
 
