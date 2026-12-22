@@ -1,0 +1,20 @@
+{
+  "name": "@exyron/k6-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "exyron": "tsx exyron-server.ts",
+    "bullmq": "tsx bullmq-server.ts",
+    "k6": "bash run-k6.sh"
+  },
+  "dependencies": {
+    "@exyron/backend-redis": "workspace:*",
+    "bullmq": "^5.0.0",
+    "express": "^4.22.0",
+    "@exyron/core": "workspace:*",
+    "tsx": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.0"
+  }
+}

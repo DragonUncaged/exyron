@@ -1,0 +1,40 @@
+{
+  "name": "@exyron/benchmarks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "tsx run.ts",
+    "bench:throughput": "tsx throughput.ts",
+    "bench:latency": "tsx latency.ts",
+    "bench:comparison": "tsx comparison.ts",
+    "bench:workflow": "tsx workflow.ts"
+  },
+  "dependencies": {
+    "@exyron/backend-redis": "workspace:*",
+    "@exyron/backend-sqlite": "workspace:*",
+    "@exyron/dashboard": "workspace:*",
+    "@exyron/plugin-audit-log": "workspace:*",
+    "@exyron/plugin-chaos": "workspace:*",
+    "@exyron/plugin-circuit-breaker": "workspace:*",
+    "@exyron/plugin-exactly-once": "workspace:*",
+    "@exyron/plugin-job-fusion": "workspace:*",
+    "@exyron/plugin-metrics": "workspace:*",
+    "@exyron/plugin-saga": "workspace:*",
+    "@exyron/plugin-scheduler": "workspace:*",
+    "@exyron/plugin-schema-versioning": "workspace:*",
+    "@exyron/plugin-tenancy": "workspace:*",
+    "@exyron/plugin-workflows": "workspace:*",
+    "express": "^4.22.0",
+    "ioredis": "^5.4.0",
+    "@exyron/core": "workspace:*",
+    "tsx": "^4.0.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.0"
+  },
+  "optionalDependencies": {
+    "bullmq": "^5.0.0",
+    "pg-boss": "^10.0.0"
+  }
+}

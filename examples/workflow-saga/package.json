@@ -1,0 +1,15 @@
+{
+  "name": "@exyron/example-workflow-saga",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "npx tsx index.ts"
+  },
+  "dependencies": {
+    "@exyron/core": "workspace:*",
+    "@exyron/backend-sqlite": "workspace:*",
+    "@exyron/plugin-workflows": "workspace:*",
+    "@exyron/plugin-saga": "workspace:*"
+  }
+}

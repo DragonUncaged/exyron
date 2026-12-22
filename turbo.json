@@ -1,0 +1,31 @@
+{
+  "$schema": "https://turbo.build/schema.json",
+  "tasks": {
+    "build": {
+      "dependsOn": ["^build"],
+      "outputs": ["dist/**"]
+    },
+    "test": {
+      "dependsOn": ["build"]
+    },
+    "@exyron/backend-postgres#test": {
+      "dependsOn": ["build"],
+      "env": ["POSTGRES_URL"],
+      "cache": false
+    },
+    "@exyron/backend-redis#test": {
+      "dependsOn": ["build"],
+      "env": ["REDIS_URL"],
+      "cache": false
+    },
+    "@exyron/core#test": {
+      "dependsOn": ["build"],
+      "env": ["REDIS_URL"],
+      "cache": false
+    },
+    "lint": {},
+    "clean": {
+      "cache": false
+    }
+  }
+}
