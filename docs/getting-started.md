@@ -6,18 +6,19 @@ This guide walks you through installing Modulq, creating your first job, adding 
 
 Modulq requires Node.js 20+ and uses ESM modules.
 
-```bash
-# Core package + SQLite backend (zero-infra)
-npm install @modulq/core @modulq/backend-sqlite
-```
-
-If you use pnpm or yarn:
+The `@modulq` packages are not published to npm, so clone and build the repository, then add them to an app inside the workspace:
 
 ```bash
-pnpm add @modulq/core @modulq/backend-sqlite
-# or
-yarn add @modulq/core @modulq/backend-sqlite
+git clone https://github.com/DragonUncaged/modulq.git
+cd modulq && pnpm install && pnpm build
+
+# Your app: core package + SQLite backend (zero-infra)
+mkdir examples/my-app && cd examples/my-app
+npm init -y && npm pkg set type=module
+pnpm add --workspace @modulq/core @modulq/backend-sqlite
 ```
+
+Run the later `pnpm add --workspace` commands from the same folder.
 
 ## Your First Job
 
@@ -171,7 +172,7 @@ await q.deadLetter.purge({ before: new Date('2025-01-01') })
 Install the scheduler plugin:
 
 ```bash
-npm install @modulq/plugin-scheduler
+pnpm add --workspace @modulq/plugin-scheduler
 ```
 
 ```typescript
@@ -231,7 +232,7 @@ const ids = await q.enqueueBulk([
 Install the dashboard plugin:
 
 ```bash
-npm install @modulq/dashboard
+pnpm add --workspace @modulq/dashboard
 ```
 
 ```typescript
@@ -301,7 +302,7 @@ q.pipeline('enqueue', async (ctx, next) => {
 When you outgrow SQLite, switch to Redis without changing any application code:
 
 ```bash
-npm install @modulq/backend-redis
+pnpm add --workspace @modulq/backend-redis
 ```
 
 ```typescript
@@ -323,7 +324,7 @@ await q.start()
 Or use Postgres for ACID compliance:
 
 ```bash
-npm install @modulq/backend-postgres
+pnpm add --workspace @modulq/backend-postgres
 ```
 
 ```typescript

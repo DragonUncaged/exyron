@@ -1,15 +1,12 @@
 # Modulq
 
-> The psychic job queue that adapts to your needs. A micro-kernel distributed job queue platform where everything is a plugin.
+> A distributed job queue for Node.js, built as a small kernel where everything else is a plugin.
 
-[![npm version](https://img.shields.io/npm/v/@modulq/core.svg)](https://www.npmjs.com/package/@modulq/core)
-[![CI](https://github.com/ayush-jadaun/modulq/actions/workflows/ci.yml/badge.svg)](https://github.com/ayush-jadaun/modulq/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![GitHub](https://img.shields.io/github/stars/ayush-jadaun/modulq?style=social)](https://github.com/ayush-jadaun/modulq)
 
 ## Why Modulq?
 
-- **Zero-infra start** -- `npm install @modulq/core @modulq/backend-sqlite` and go. No Redis, no Docker.
+- **Zero-infra start** -- The SQLite backend runs in your process. No Redis, no Docker.
 - **Everything is a plugin** -- Use only what you need. The kernel is ~500 lines.
 - **Scales with you** -- Start with SQLite, graduate to Redis/Postgres without rewriting code.
 - **Production-grade performance** -- Competitive with BullMQ on Redis. Benchmark suite included — run it yourself.
@@ -19,8 +16,15 @@
 
 ## Quick Start
 
+The `@modulq` packages are not published to npm, so clone and build the repository, then add them to an app inside the workspace:
+
 ```bash
-npm install @modulq/core @modulq/backend-sqlite
+git clone https://github.com/DragonUncaged/modulq.git
+cd modulq && pnpm install && pnpm build
+
+mkdir examples/my-app && cd examples/my-app
+npm init -y && npm pkg set type=module
+pnpm add --workspace @modulq/core @modulq/backend-sqlite
 ```
 
 ```typescript
@@ -90,7 +94,7 @@ await q.stop()
 Modulq ships with a comprehensive benchmark suite so you can measure performance in YOUR environment:
 
 ```bash
-git clone https://github.com/ayush-jadaun/modulq.git
+git clone https://github.com/DragonUncaged/modulq.git
 cd modulq && pnpm install && pnpm build
 
 # Throughput benchmark (needs Redis)
@@ -217,7 +221,7 @@ const { queue, config } = Modulq.from('enterprise')
 Contributions are welcome. Please open an issue or pull request on GitHub.
 
 ```bash
-git clone https://github.com/ayush-jadaun/modulq.git
+git clone https://github.com/DragonUncaged/modulq.git
 cd modulq
 pnpm install
 pnpm build
@@ -227,3 +231,5 @@ pnpm test
 ## License
 
 [MIT](LICENSE)
+
+Based on [PsyQueue](https://github.com/ayush-jadaun/psyqueue) by Ayush Jadaun, used under the MIT license.
