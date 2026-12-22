@@ -59,6 +59,9 @@ export async function resolveJob(
   opts?: EnqueueOpts,
   itemIndex?: number,
 ): Promise<{ name: string; payload: unknown; opts: EnqueueOpts }> {
+  // An option passed as undefined means "not set", so the default still applies.
+  const given = Object.fromEntries(Object.entries(opts ?? {}).filter(([, value]) => value !== undefined))
+  const mergedOpts = { ...definition.defaults, ...given }
   const result = await definition.schema['~standard'].validate(payload)
   if (result.issues) {
     throw new PayloadValidationError(
@@ -68,9 +71,7 @@ export async function resolveJob(
     )
   }
 
-  // An option passed as undefined means "not set", so the default still applies.
-  const given = Object.fromEntries(Object.entries(opts ?? {}).filter(([, value]) => value !== undefined))
-  return { name: definition.name, payload: result.value, opts: { ...definition.defaults, ...given } }
+  return { name: definition.name, payload: result.value, opts: mergedOpts }
 }
 
 /**

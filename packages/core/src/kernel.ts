@@ -279,17 +279,16 @@ export class Modulq {
     return ids
   }
 
-  /** Validate every defined item, then report the first failure by position. */
+  /** Validate defined items concurrently and report the first failure by position. */
   private async resolveBulk(items: ReadonlyArray<BulkItem<string | JobDefinition>>) {
-    const settled = await Promise.allSettled(
-      items.map(async (item, index) =>
-        typeof item.name === 'string' ? item : resolveJob(item.name, item.payload, item.opts, index),
-      ),
+    const validations = items.map(async (item, index) =>
+      typeof item.name === 'string' ? item : resolveJob(item.name, item.payload, item.opts, index),
     )
-    return settled.map(result => {
-      if (result.status === 'rejected') throw result.reason
-      return result.value
-    })
+    for (const validation of validations) void validation.catch(() => {})
+
+    const resolved = []
+    for (const validation of validations) resolved.push(await validation)
+    return resolved
   }
 
   /**

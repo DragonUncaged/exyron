@@ -141,6 +141,14 @@ describe('typed jobs', () => {
       expect(await backend.getJob(b)).toMatchObject({ queue: 'slow', priority: 1, maxRetries: 9 })
       expect(await backend.getJob(c!)).toMatchObject({ queue: 'fast', priority: 5, maxRetries: 9 })
     })
+
+    it('captures call options before async validation completes', async () => {
+      const opts = { queue: 'original' }
+      const enqueued = q.enqueue(count, { n: 1 }, opts)
+      opts.queue = 'changed'
+
+      expect(await backend.getJob(await enqueued)).toMatchObject({ queue: 'original' })
+    })
   })
 
   describe('PayloadValidationError', () => {
@@ -226,6 +234,22 @@ describe('typed jobs', () => {
         ]),
       )
       expect(err).toMatchObject({ jobName: 'count', itemIndex: 1 })
+      expect(await stored()).toEqual([])
+    })
+
+    it('rejects an invalid first item while a later validation is still pending', async () => {
+      const validate = vi.fn(() => new Promise<never>(() => {}))
+      const stalled = defineJob('stalled', {
+        '~standard': { version: 1, vendor: 'test', validate },
+      })
+
+      const err = await failure(q.enqueueBulk([
+        { name: email, payload: { to: 'invalid' } },
+        { name: stalled, payload: {} },
+      ]))
+
+      expect(err).toMatchObject({ jobName: email.name, itemIndex: 0 })
+      expect(validate).toHaveBeenCalledOnce()
       expect(await stored()).toEqual([])
     })
   })
