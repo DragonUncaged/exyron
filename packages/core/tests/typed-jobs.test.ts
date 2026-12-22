@@ -225,6 +225,23 @@ describe('typed jobs', () => {
       ])
     })
 
+    it('captures routing options and metadata for both forms in a mixed batch', async () => {
+      const plainOpts = { tenantId: 'plain-tenant', meta: { source: 'plain' } }
+      const typedOpts = { tenantId: 'typed-tenant', meta: { source: 'typed' } }
+      const enqueued = q.enqueueBulk([
+        { name: 'plain', payload: {}, opts: plainOpts },
+        { name: count, payload: { n: 1 }, opts: typedOpts },
+      ])
+      plainOpts.tenantId = 'changed'
+      plainOpts.meta.source = 'changed'
+      typedOpts.tenantId = 'changed'
+      typedOpts.meta.source = 'changed'
+
+      const [plainId, typedId] = await enqueued
+      expect(await backend.getJob(plainId!)).toMatchObject({ tenantId: 'plain-tenant', meta: { source: 'plain' } })
+      expect(await backend.getJob(typedId!)).toMatchObject({ tenantId: 'typed-tenant', meta: { source: 'typed' } })
+    })
+
     it('stores nothing if one item fails, and names the first failing item', async () => {
       const err = await failure(
         q.enqueueBulk([

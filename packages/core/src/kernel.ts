@@ -281,9 +281,13 @@ export class Modulq {
 
   /** Validate defined items concurrently and report the first failure by position. */
   private async resolveBulk(items: ReadonlyArray<BulkItem<string | JobDefinition>>) {
-    const validations = items.map(async (item, index) =>
-      typeof item.name === 'string' ? item : resolveJob(item.name, item.payload, item.opts, index),
-    )
+    const validations = items.map(async ({ name, payload, opts }, index) => {
+      if (typeof name !== 'string') return resolveJob(name, payload, opts, index)
+
+      const copiedOpts = { ...opts }
+      if (copiedOpts.meta) copiedOpts.meta = { ...copiedOpts.meta }
+      return { name, payload, opts: copiedOpts }
+    })
     for (const validation of validations) void validation.catch(() => {})
 
     const resolved = []
