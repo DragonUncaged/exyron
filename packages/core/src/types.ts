@@ -116,7 +116,7 @@ export type AtomicOp =
   | { type: 'enqueue'; job: Job }
   | { type: 'ack'; jobId: string }
   | { type: 'nack'; jobId: string; opts?: NackOpts }
-  | { type: 'update'; jobId: string; updates: Partial<Job> }
+  | { type: 'update'; jobId: string; updates: Partial<Job>; completionToken?: string }
 
 export interface BackendAdapter {
   name: string
@@ -151,9 +151,10 @@ export interface BackendAdapter {
    * Returns empty array on timeout. Uses BRPOPLPUSH (Redis) or LISTEN/NOTIFY (Postgres).
    * IMPORTANT: This blocks the connection — caller must use a dedicated connection.
    * When `signal` aborts, stop waiting and return early if possible. A job already
-   * taken from the queue must still be returned to the caller.
+   * taken from the queue must still be returned to the caller. Call `onClaim`
+   * once a job has been taken if its activation still requires an await.
    */
-  blockingDequeue?(queue: string, timeoutMs: number, signal?: AbortSignal): Promise<DequeuedJob[]>
+  blockingDequeue?(queue: string, timeoutMs: number, signal?: AbortSignal, onClaim?: () => void): Promise<DequeuedJob[]>
 
   /**
    * Non-blocking batch pop — grab up to `count` jobs immediately.
@@ -252,6 +253,7 @@ export interface Kernel {
   events: EventBusInterface
   pipeline(event: LifecycleEvent, fn: Middleware, opts?: { phase?: MiddlewarePhase }): void
   getBackend(): BackendAdapter
+  fetchJobs?(queue: string, count: number): Promise<DequeuedJob[]>
   expose(namespace: string, api: Record<string, unknown>): void
   getExposed(namespace: string): Record<string, unknown> | undefined
 }

@@ -85,7 +85,7 @@ Active job tracking uses a plain Redis set (SADD/SREM) instead of a sorted set, 
 
 ### Pausing and Shutdown
 
-A paused queue has a `<keyPrefix>:<queue>:paused` key, which the Lua scripts check before handing out a job. If a blocked worker pops a job from a paused queue, the job goes straight back.
+A paused queue has a `<keyPrefix>:<queue>:paused` key, which the Lua scripts check before handing out a job. If a blocked worker pops a job from a paused queue, the job goes straight back. Shutdown closes the blocking connection even if Redis has yet to finish its readiness handshake.
 
 On `q.stop()`, a worker waiting in BRPOPLPUSH is woken with `CLIENT LIST` and `CLIENT UNBLOCK`. If the Redis user may not run those commands, stopping an idle worker takes up to `blockTimeout`. See [Shutdown and Pausing](../../docs/deployment.md#shutdown-and-pausing).
 

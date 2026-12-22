@@ -174,6 +174,51 @@ export function describeLifecycle(name: string, openStorage: () => Promise<Share
         })
       }
 
+      it('guards an in-flight job update against a newer claim', async () => {
+        const backend = backendOf(a)
+        const atomic = backend.atomic.bind(backend)
+        const updating = gate()
+        const write = gate()
+        backend.atomic = async ops => {
+          updating.open()
+          await write.opened
+          await atomic(ops)
+        }
+        const oldUpdate = gate<PromiseSettledResult<void>>()
+        a.pipeline('process', async (ctx, next) => {
+          const [outcome] = await Promise.allSettled([ctx.updateJob({ priority: 9 })])
+          oldUpdate.open(outcome!)
+          await next()
+        })
+        a.handle('work', async () => 'old handler')
+        const id = await a.enqueue('work', {})
+        const processing = a.processNext('work')
+        await updating.opened
+
+        const otherBackend = backendOf(b)
+        try {
+          await a.pause('work')
+          await a.resume('work')
+          const [current] = await otherBackend.dequeue('work', 1)
+          expect(current?.id).toBe(id)
+
+          await otherBackend.atomic([{ type: 'update', jobId: id, updates: { priority: 3 } }])
+          expect(await getJob(id)).toMatchObject({ priority: 3 })
+          await otherBackend.atomic([
+            { type: 'update', jobId: id, updates: { priority: 5 }, completionToken: current!.completionToken },
+          ])
+          expect(await getJob(id)).toMatchObject({ priority: 5 })
+
+          write.open()
+          expect(await oldUpdate.opened).toMatchObject({ status: 'rejected', reason: { code: 'JOB_RETURNED' } })
+          expect(await processing).toBe(false)
+          expect(await getJob(id)).toMatchObject({ status: 'active', attempt: 1, priority: 5 })
+        } finally {
+          write.open()
+          await processing
+        }
+      })
+
       it('waits as long as it takes with timeout: Infinity', async () => {
         const started = gate()
         const finish = gate()

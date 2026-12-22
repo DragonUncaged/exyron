@@ -318,7 +318,9 @@ const result = await q.stop({ timeout: 10_000 }) // milliseconds; default 25_000
 
 The default of 25 seconds fits inside the 30 seconds Kubernetes allows. Docker allows only 10, so lower the limit there or raise `--stop-timeout`. `timeout: Infinity` waits for as long as the handlers take.
 
-When the limit passes, the jobs still running go back to the queue for another worker. This uses up one attempt, because the handler may already have done part of its work. Jobs that never started keep their attempts. The outcome of a late handler is ignored, so it cannot overwrite a job another worker now holds. To stop such a handler instead of leaving it running, use `ctx.signal`:
+The handler deadline starts when draining begins. Outstanding fetches get a separate storage grace period of up to five seconds. A fetch that completes after shutdown or restart returns its jobs to the queue. If startup is still underway, shutdown gives it up to five seconds before proceeding.
+
+When the handler deadline passes, jobs still running go back to the queue and use up one attempt. Jobs that were fetched or are waiting in process middleware keep their attempts, and their handlers cannot start after the jobs are returned. Modulq ignores a late handler's outcome. SQLite, Redis, and Postgres also check the original completion token when applying a handler's `ctx.updateJob()` call. Use `ctx.signal` to interrupt work when Modulq returns the job.
 
 ```ts
 q.handle('report.build', async (ctx) => {
@@ -328,7 +330,9 @@ q.handle('report.build', async (ctx) => {
 
 `stop()` resolves even when the storage is failing, though a storage that does not answer at all can add about 10 seconds to the limit. Jobs it could not update are counted in `stranded` and stay marked active until stale-job recovery, which the Redis backend has. The reasons are in `errors`.
 
-Signals are only handled if you ask for it:
+During the drain, HTTP and gRPC fetches return an empty job list. Acknowledgements and negative acknowledgements remain available until the plugins stop. Outside a drain, job storage failures emit `job:storage-error` with `jobId`, `queue`, and `error`.
+
+To handle shutdown signals, register a callback.
 
 ```ts
 q.stopOnSignals({ timeout: 10_000, onStopped: () => process.exit(0) }) // SIGTERM and SIGINT
@@ -346,7 +350,7 @@ await q.resume('email.send')
 
 A pause stops new jobs from starting on that one queue. Running jobs finish, enqueueing still works and other queues carry on. It is kept in the storage, so it applies to every process using the queue and lasts until `resume`, across restarts.
 
-Once `pause()` resolves, the storage hands out no more jobs from the queue. Jobs already fetched but not started go back to it: at once in the process that called `pause()`, and in other processes within one second. That second is the worker's `pauseCheckInterval`, which also bounds how soon a resume is noticed. Only Redis workers fetch ahead; on SQLite and Postgres there is nothing to hand back.
+`pause()` gives this process up to five seconds to finish in-flight fetches and return jobs whose handlers have yet to start. An idle blocking fetch can stay open. A fetch that finishes late returns its jobs without dispatching them. If the hand-back fails or times out, `pause()` rejects with `PAUSE_RETURN_FAILED`. The queue stays paused and the process retries failed returns. Workers in other processes notice the pause or resume at their next `pauseCheckInterval` check, one second by default.
 
 `q.processNext()` returns `false` for a paused queue. The HTTP and gRPC worker plugins get no jobs from it either. Every process must run a version with pausing; older ones ignore it.
 

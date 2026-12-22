@@ -22,9 +22,10 @@ export class PluginRegistry {
     plugin.init(this.kernel)
   }
 
-  async startAll(): Promise<void> {
+  async startAll(signal?: AbortSignal): Promise<void> {
     this.startOrder = this.resolveOrder()
     for (const name of this.startOrder) {
+      if (signal?.aborted) return
       const plugin = this.plugins.get(name)!
       if (plugin.start) await plugin.start()
     }

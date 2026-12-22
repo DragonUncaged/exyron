@@ -120,7 +120,7 @@ const { finished, returned } = await q.stop({ timeout: 10_000 })
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `timeout` | `25000` | How long running handlers get, in ms, before their jobs are returned to the queue. `Infinity` for no limit. |
+| `timeout` | `25000` | How long running handlers get from the start of draining, in ms, before their jobs are returned to the queue. `Infinity` for no limit. |
 
 **Returns:** `Promise<StopResult>`. Resolves even if the storage or a plugin fails. Repeated calls share the first call's result.
 
@@ -142,7 +142,7 @@ q.stopOnSignals({ timeout: 10_000, onStopped: (result, signal) => process.exit(0
 
 #### `q.pause(queue)`, `q.resume(queue)`: `Promise<void>`, `q.isPaused(queue): Promise<boolean>`
 
-Pause and resume one queue for every process that shares the storage. See [Pausing a queue](deployment.md#pausing-a-queue). Throws `PAUSE_UNSUPPORTED` if the storage adapter cannot pause.
+Pause and resume one queue for every process that shares the storage. See [Pausing a queue](deployment.md#pausing-a-queue). Throws `PAUSE_UNSUPPORTED` if the storage adapter cannot pause. If this process cannot return its unstarted jobs within five seconds, `pause()` rejects with `PAUSE_RETURN_FAILED` while the queue stays paused and returns are retried.
 
 #### `q.enqueue(name, payload, opts?): Promise<string>`
 
@@ -542,6 +542,8 @@ interface BackendAdapter {
 ```
 
 The optional methods `blockingDequeue`, `batchDequeue`, `ackBatch` and `ackAndFetch` are used by `startWorker()` when available. The Redis backend implements all of them. SQLite and Postgres backends use standard `dequeue()` with polling.
+
+An atomic `update` may include a `completionToken`. SQLite, Redis, and Postgres apply a tokened update only while the job is active and the stored token matches. Omitting the token leaves the update unconditional.
 
 All three backends implement `returnJobs` and the pause methods. While a queue is paused, an adapter's `dequeue`, `batchDequeue`, `blockingDequeue` and `ackAndFetch` must not hand out jobs from it. Without `returnJobs`, shutdown returns jobs through `nack` and `atomic`, which do not check the completion token.
 

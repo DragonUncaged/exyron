@@ -52,9 +52,12 @@ export class Modulq {
   private backend: BackendAdapter | null = null
   private runningState = false
   private readonly workers = new Map<string, WorkerPool>()
+  private readonly queueChanges = new Map<string, Promise<void>>()
+  private readonly pausing = new Set<string>()
   /** Jobs started by processNext rather than by a worker */
   private readonly inlineJobs: RunningJobs
   private stopPromise: Promise<StopResult> | null = null
+  private startup: { controller: AbortController; work: Promise<void> } | undefined
   private readonly signalCleanups = new Set<() => void>()
 
   get isRunning(): boolean {
@@ -114,6 +117,11 @@ export class Modulq {
         })
       },
       getBackend: () => this.getBackend(),
+      fetchJobs: async (queue, count) => {
+        if (this.stopPromise || this.pausing.has(queue)) return []
+        const backend = this.getBackend()
+        return await this.inlineJobs.fetch(queue, () => backend.dequeue(queue, count), jobs => jobs) ?? []
+      },
       expose: (namespace: string, api: Record<string, unknown>) => {
         this.exposed.set(namespace, api)
         if (namespace === 'backend') {
@@ -205,6 +213,25 @@ export class Modulq {
    * Start the queue: connect the backend and start all plugins.
    */
   async start(): Promise<void> {
+    const stopping = this.stopPromise
+    if (stopping) {
+      await stopping
+      if (this.stopPromise === stopping) this.stopPromise = null
+    }
+    if (this.startup) return this.startup.work
+    if (this.runningState) return
+
+    const controller = new AbortController()
+    const work = Promise.resolve().then(() => this.startUp(controller.signal))
+    const startup = this.startup = { controller, work }
+    try {
+      await work
+    } finally {
+      if (this.startup === startup) this.startup = undefined
+    }
+  }
+
+  private async startUp(signal: AbortSignal): Promise<void> {
     if (!this.backend) {
       throw new ModulqError('NO_BACKEND', 'Cannot start without a backend. Register a backend plugin first.')
     }
@@ -220,13 +247,11 @@ export class Modulq {
       }, { phase: 'execute', pluginName: '__core__' })
     }
 
-    // A stop still under way must not tear down what is started here
-    await this.stopPromise
-    this.stopPromise = null
-    this.inlineJobs.reset()
-
     await this.backend.connect()
-    await this.pluginRegistry.startAll()
+    if (signal.aborted) return
+    this.inlineJobs.reset()
+    await this.pluginRegistry.startAll(signal)
+    if (signal.aborted || this.stopPromise) return
     this.runningState = true
     this.eventBus.emit('kernel:started', {})
   }
@@ -246,6 +271,17 @@ export class Modulq {
   }
 
   private async shutdown(limit: number): Promise<StopResult> {
+    const startupErrors: Error[] = []
+    const startup = this.startup
+    if (startup) {
+      try {
+        await within(startup.work, STORAGE_GRACE, 'Starting the queue')
+      } catch (err) {
+        startup.controller.abort()
+        if (this.startup === startup) this.startup = undefined
+        startupErrors.push(toError(err))
+      }
+    }
     this.runningState = false
     this.eventBus.emit('kernel:stopping', {})
 
@@ -253,6 +289,7 @@ export class Modulq {
       (await Promise.all([this.drainWorkers(limit), this.inlineJobs.drain(limit).then(r => [r])])).flat(),
     )
 
+    result.errors.push(...startupErrors)
     try {
       await this.pluginRegistry.stopAll()
     } catch (err) {
@@ -320,11 +357,43 @@ export class Modulq {
   }
 
   private async setPaused(queue: string, paused: boolean): Promise<void> {
+    const previous = this.queueChanges.get(queue)
+    const change = previous
+      ? previous.catch(() => {}).then(() => this.applyPause(queue, paused))
+      : this.applyPause(queue, paused)
+    this.queueChanges.set(queue, change)
+    try {
+      await change
+    } finally {
+      if (this.queueChanges.get(queue) === change) this.queueChanges.delete(queue)
+    }
+  }
+
+  private async applyPause(queue: string, paused: boolean): Promise<void> {
     const backend = this.pausableBackend()
-    const store = () => paused ? backend.pauseQueue(queue) : backend.resumeQueue(queue)
     const worker = this.workers.get(queue)
-    const changed = worker ? await worker.changePaused(paused, store) : await store()
-    if (changed) this.eventBus.emit(paused ? 'queue:paused' : 'queue:resumed', { queue })
+    if (!paused) {
+      const changed = await backend.resumeQueue(queue)
+      const applied = await worker?.changePaused(false)
+      if (changed || applied) this.eventBus.emit('queue:resumed', { queue })
+      return
+    }
+
+    this.pausing.add(queue)
+    const storing = Promise.resolve().then(() => backend.pauseQueue(queue))
+    const inline = Promise.allSettled([this.inlineJobs.pause(queue), worker?.changePaused(true, storing)])
+    try {
+      const changed = await storing
+      if (changed) this.eventBus.emit('queue:paused', { queue })
+      const failures = await inline
+      for (const failure of failures) {
+        if (failure.status === 'rejected') throw failure.reason
+      }
+      const applied = failures[1]
+      if (!changed && applied?.status === 'fulfilled' && applied.value) this.eventBus.emit('queue:paused', { queue })
+    } finally {
+      this.pausing.delete(queue)
+    }
   }
 
   private pausableBackend() {
@@ -378,8 +447,10 @@ export class Modulq {
    */
   async processNext(queue: string): Promise<boolean> {
     const backend = this.getBackend()
-    const run = await this.inlineJobs.claim(() => backend.dequeue(queue, 1))
-    if (!run) return false
+    if (this.stopPromise || this.pausing.has(queue)) return false
+    const run = await this.inlineJobs.fetch(queue, () => backend.dequeue(queue, 1),
+      ([job]) => job ? this.inlineJobs.hold(job) : undefined)
+    if (!run || run.wasReturned) return false
     return this.inlineJobs.track(run, this.processRun(run, backend))
   }
 
@@ -410,12 +481,10 @@ export class Modulq {
       signal: run.signal,
       updateJob: async (id, updates) => {
         run.assertHeld()
-        await backend.atomic([{ type: 'update', jobId: id, updates }])
-        Object.assign(job, updates)
+        await backend.atomic([{ type: 'update', jobId: id, updates, completionToken }])
+        run.assertHeld()
       },
     })
-
-    this.eventBus.emit('job:started', { jobId: job.id, queue: job.queue, name: job.name })
 
     // Register the job handler as a finalize middleware so user/plugin middleware runs first
     const handlerMiddleware: Middleware = async (c, next) => {
@@ -428,7 +497,8 @@ export class Modulq {
       // Run the process pipeline
       await this.middlewarePipeline.run('process', ctx)
 
-      // Run the handler
+      if (!run.enter()) return false
+      this.eventBus.emit('job:started', { jobId: job.id, queue: job.queue, name: job.name })
       await handlerMiddleware(ctx, async () => {})
       if (!run.end()) return true
 
@@ -469,7 +539,8 @@ export class Modulq {
       })
       return true
     } catch (err) {
-      if (!run.end()) return true
+      if (run.hasEnded) throw err
+      if (!run.end()) return false
 
       // Failure path
       const error = err instanceof Error ? err : new Error(String(err))

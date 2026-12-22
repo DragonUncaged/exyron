@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Modulq } from '../src/index.js'
-import type { BackendAdapter, Job, ModulqPlugin } from '../src/index.js'
+import type { BackendAdapter, Job, JobContext, ModulqPlugin } from '../src/index.js'
 import { gate } from './support/lifecycle-suite.js'
 
 /** In-memory adapter with only the required methods, as a third-party one may have. */
@@ -100,6 +100,238 @@ describe('shutdown with a minimal adapter', () => {
     const stopping = q.stop()
     deliver.open()
     expect(await stopping).toMatchObject({ returned: 1, timedOut: 0, stranded: 0 })
+    expect(jobs.get(id)).toMatchObject({ status: 'pending', attempt: 1 })
+  })
+
+  it('expires the handler deadline while another inline fetch is pending', async () => {
+    const started = gate<JobContext>()
+    const finish = gate()
+    const fetching = gate()
+    const deliver = gate()
+    const dequeue = backend.dequeue
+    backend.dequeue = async (queue, count) => {
+      if (queue === 'other') { fetching.open(); await deliver.opened }
+      return dequeue(queue, count)
+    }
+    q.handle('work', async ctx => { started.open(ctx); await finish.opened })
+    const id = await q.enqueue('work', {})
+    const processing = q.processNext('work')
+    const ctx = await started.opened
+    const fetchingOther = q.processNext('other')
+    await fetching.opened
+    const stopping = q.stop({ timeout: 0 })
+    try {
+      await Promise.resolve()
+      expect(ctx.signal.aborted).toBe(true)
+    } finally {
+      finish.open()
+      deliver.open()
+      await Promise.all([processing, fetchingOther])
+    }
+    expect(await stopping).toMatchObject({ finished: 0, returned: 1, timedOut: 1 })
+    expect(jobs.get(id)).toMatchObject({ status: 'pending', attempt: 2 })
+  })
+
+  it.each(['worker', 'inline'])('returns a %s job waiting in middleware without starting it', async mode => {
+    const entered = gate()
+    const resume = gate()
+    const exited = gate()
+    q.pipeline('process', async (_ctx, next) => {
+      entered.open()
+      await resume.opened
+      await next()
+      exited.open()
+    })
+    const handler = vi.fn(async () => {})
+    q.handle('work', handler)
+    const id = await q.enqueue('work', {})
+    const processing = mode === 'inline' ? q.processNext('work') : undefined
+    if (mode === 'worker') q.startWorker('work')
+    await entered.opened
+
+    try {
+      expect(await q.stop({ timeout: 0 })).toMatchObject({ finished: 0, returned: 1, timedOut: 0 })
+      expect(jobs.get(id)).toMatchObject({ status: 'pending', attempt: 1 })
+    } finally {
+      resume.open()
+      await exited.opened
+      await new Promise<void>(resolve => setImmediate(resolve))
+    }
+    if (processing) expect(await processing).toBe(false)
+    expect(handler).not.toHaveBeenCalled()
+  })
+
+  it('returns a delayed claim from before stop even after restarting', async () => {
+    vi.useFakeTimers()
+    const fetched = gate()
+    const deliver = gate()
+    const dequeue = backend.dequeue
+    backend.dequeue = async (...args) => {
+      const list = await dequeue(...args)
+      fetched.open()
+      await deliver.opened
+      return list
+    }
+    const handler = vi.fn(async () => {})
+    q.handle('work', handler)
+    const id = await q.enqueue('work', {})
+    const processing = q.processNext('work')
+    await fetched.opened
+    const stopping = q.stop({ timeout: 0 })
+    await vi.advanceTimersByTimeAsync(5000)
+    expect((await stopping).errors).toHaveLength(1)
+
+    await q.start()
+    deliver.open()
+    expect(await processing).toBe(false)
+    expect(jobs.get(id)).toMatchObject({ status: 'pending', attempt: 1 })
+    expect(handler).not.toHaveBeenCalled()
+    expect(await q.processNext('work')).toBe(true)
+  })
+
+  it.each([true, false])('stops after an in-flight startup within its grace period (startup settles: %s)', async settles => {
+    vi.useFakeTimers()
+    const other = new Modulq()
+    const { backend: storage } = minimalBackend()
+    const entered = gate()
+    const connected = gate()
+    storage.connect = async () => { entered.open(); await connected.opened }
+    const pluginStarted = vi.fn()
+    other.use({ ...plugin(storage), start: pluginStarted })
+
+    const starting = other.start()
+    const stopping = other.stop({ timeout: 0 })
+    await entered.opened
+    await vi.advanceTimersByTimeAsync(0)
+    expect(storage.disconnect).not.toHaveBeenCalled()
+    if (settles) connected.open()
+    else await vi.advanceTimersByTimeAsync(5000)
+
+    expect((await stopping).errors).toHaveLength(settles ? 0 : 1)
+    expect(storage.disconnect).toHaveBeenCalledOnce()
+    connected.open()
+    await starting
+    expect(pluginStarted).toHaveBeenCalledTimes(settles ? 1 : 0)
+    expect(other.isRunning).toBe(false)
+  })
+
+  it('emits storage errors with job details outside a drain', async () => {
+    const failed = gate<unknown>()
+    const error = new Error('storage unavailable')
+    backend.ack = async () => { throw error }
+    q.events.on('job:storage-error', event => failed.open(event.data))
+    q.handle('work', async () => {})
+    const id = await q.enqueue('work', {})
+    q.startWorker('work')
+    expect(await failed.opened).toEqual({ jobId: id, queue: 'work', error })
+    expect((await q.stop()).errors).toEqual([])
+  })
+
+  function enablePause() {
+    const paused = new Set<string>()
+    const dequeue = backend.dequeue
+    backend.dequeue = async (queue, count) => paused.has(queue) ? [] : dequeue(queue, count)
+    backend.pauseQueue = async queue => { const changed = !paused.has(queue); paused.add(queue); return changed }
+    backend.resumeQueue = async queue => paused.delete(queue)
+    backend.isQueuePaused = async queue => paused.has(queue)
+  }
+
+  it.each(['inline', 'batch', 'ackAndFetch'])('waits for an in-flight %s claim and returns its job during pause', async mode => {
+    enablePause()
+    const fetched = gate()
+    const deliver = gate()
+    const paused = gate()
+    const dequeue = backend.dequeue
+    const delayed = async (queue: string, count: number) => {
+      const list = await dequeue(queue, count)
+      if (list.length) { fetched.open(); await deliver.opened }
+      return list
+    }
+    const handler = vi.fn(async () => {})
+    q.handle('work', handler)
+    if (mode === 'inline') backend.dequeue = delayed
+    if (mode === 'batch') {
+      backend.supportsBlocking = true
+      backend.blockingDequeue = async () => []
+      backend.batchDequeue = delayed
+    }
+    if (mode === 'ackAndFetch') {
+      backend.ackAndFetch = async (jobId, token) => {
+        const ackResult = await backend.ack(jobId, token)
+        const [nextJob] = await delayed('work', 1)
+        return { ackResult, nextJob: nextJob ?? null }
+      }
+      await q.enqueue('work', { first: true })
+    }
+    const id = await q.enqueue('work', {})
+    const processing = mode === 'inline' ? q.processNext('work') : undefined
+    if (mode !== 'inline') q.startWorker('work', { batchSize: 1 })
+    await fetched.opened
+
+    q.events.on('queue:paused', () => paused.open())
+    let completed = false
+    const pausing = q.pause('work').then(() => { completed = true })
+    try {
+      await paused.opened
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(completed).toBe(false)
+      expect(jobs.get(id)?.status).toBe('active')
+    } finally {
+      deliver.open()
+      await pausing
+    }
+    if (processing) expect(await processing).toBe(false)
+    expect(jobs.get(id)).toMatchObject({ status: 'pending', attempt: 1 })
+    expect(handler).toHaveBeenCalledTimes(mode === 'ackAndFetch' ? 1 : 0)
+  })
+
+  it('pauses without waiting for a blocking fetch that holds no job', async () => {
+    enablePause()
+    const waiting = gate()
+    const release = gate()
+    backend.supportsBlocking = true
+    backend.blockingDequeue = async () => { waiting.open(); await release.opened; return [] }
+    q.startWorker('work')
+    await waiting.opened
+    try {
+      await q.pause('work')
+      expect(await q.isPaused('work')).toBe(true)
+    } finally {
+      release.open()
+    }
+  })
+
+  it('rejects pause if a fetched job could not be returned and retries while paused', async () => {
+    vi.useFakeTimers()
+    enablePause()
+    const fetched = gate()
+    const deliver = gate()
+    const dequeue = backend.dequeue
+    const atomic = backend.atomic
+    const returned = vi.fn()
+      .mockRejectedValueOnce(new Error('temporary storage failure'))
+      .mockImplementation(atomic)
+    backend.atomic = returned
+    backend.dequeue = async (...args) => {
+      const list = await dequeue(...args)
+      fetched.open()
+      await deliver.opened
+      return list
+    }
+    const id = await q.enqueue('work', {})
+    q.startWorker('work')
+    await fetched.opened
+    const pausing = q.pause('work')
+    deliver.open()
+    await expect(pausing).rejects.toMatchObject({
+      code: 'PAUSE_RETURN_FAILED',
+      message: expect.stringMatching(/is paused.*will be retried/),
+    })
+    expect(await q.isPaused('work')).toBe(true)
+    expect(jobs.get(id)?.status).toBe('active')
+
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(returned).toHaveBeenCalledTimes(2)
     expect(jobs.get(id)).toMatchObject({ status: 'pending', attempt: 1 })
   })
 

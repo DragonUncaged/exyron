@@ -16,12 +16,8 @@ import { createContext } from './context.js'
 import {
   RunningJobs,
   STORAGE_GRACE,
-  emptyStopResult,
-  mergeStopResults,
-  returnJobs,
   sleepUntilAborted,
   stopLimit,
-  toError,
   within,
   type JobRun,
 } from './running-jobs.js'
@@ -55,14 +51,11 @@ export class WorkerPool {
   private pendingResolves: Array<() => void> = []
   /** Local buffer of pre-fetched jobs ready for dispatch */
   private jobBuffer: DequeuedJob[] = []
-  /** Jobs the storage refused to take back. Retried, but never run: it may have them already. */
-  private unreturned: DequeuedJob[] = []
-  private readonly returning = new Set<Promise<void>>()
   private readonly jobs: RunningJobs
   private stopPromise: Promise<StopResult> | null = null
-  private stopResult: StopResult | null = null
 
   private paused = false
+  private persistingPause = false
   private pauseTimer: ReturnType<typeof setTimeout> | undefined
   /** Bumped by every check and local change, so an older check cannot overwrite a newer answer */
   private pauseEpoch = 0
@@ -99,45 +92,40 @@ export class WorkerPool {
   }
 
   private async shutdown(limit: number): Promise<StopResult> {
-    const result = this.stopResult = emptyStopResult()
     this.stopping = true
     clearTimeout(this.pauseTimer)
-
-    const draining = this.jobs.drain(limit)
+    const draining = this.jobs.drain(limit, this.jobBuffer.splice(0), this.loopPromise)
     this.wake()
-    void this.returnToQueue([...this.unreturned.splice(0), ...this.jobBuffer.splice(0)])
-
-    // A blocking dequeue that cannot be interrupted ends by itself after blockTimeout.
-    const loopLimit = this.backend.supportsBlocking ? Math.max(STORAGE_GRACE, this.blockTimeout + 1000) : STORAGE_GRACE
-    const loop = within(this.loopPromise ?? Promise.resolve(), loopLimit, 'The dequeue loop')
-      .catch(err => { result.errors.push(toError(err)) })
-
-    const drained = await draining
-    await loop
-    await Promise.all(this.returning)
+    const result = await draining
     this.running = false
     this.loopPromise = null
-    this.stopResult = null
-    return mergeStopResults([drained, { ...result, stranded: this.unreturned.length }])
+    return result
   }
 
-  /**
-   * Apply a pause or resume made through this process. Resolves once fetched jobs
-   * are back in the queue. Returns whether this changed anything.
-   */
-  async changePaused(paused: boolean, store: () => Promise<boolean>): Promise<boolean> {
+  async changePaused(paused: boolean, storing?: Promise<boolean>): Promise<boolean> {
     this.pauseEpoch++
-    const changed = await store()
-    this.pauseEpoch++
+    const previous = this.paused
     const applied = this.applyPaused(paused)
-    await Promise.all(this.returning)
-    return changed || applied
+    if (!paused) return applied
+
+    this.persistingPause = true
+    const returned = Promise.allSettled([this.jobs.pause(this.queue, this.jobBuffer.splice(0))])
+    try {
+      await storing
+    } catch (err) {
+      this.applyPaused(previous)
+      throw err
+    } finally {
+      this.persistingPause = false
+    }
+    const [outcome] = await returned
+    if (outcome?.status === 'rejected') throw outcome.reason
+    return applied
   }
 
   private applyPaused(paused: boolean): boolean {
     if (this.paused === paused) return false
     this.paused = paused
-    if (paused) void this.returnToQueue(this.jobBuffer.splice(0))
     this.wake()
     return true
   }
@@ -151,8 +139,7 @@ export class WorkerPool {
   }
 
   private async checkPaused(): Promise<void> {
-    if (!this.backend.isQueuePaused || this.stopping) return
-    if (this.unreturned.length > 0) void this.returnToQueue(this.unreturned.splice(0))
+    if (!this.backend.isQueuePaused || this.stopping || this.persistingPause) return
     const epoch = ++this.pauseEpoch
     let paused: boolean
     try {
@@ -162,23 +149,9 @@ export class WorkerPool {
     }
     if (epoch !== this.pauseEpoch || this.stopping) return
     if (this.applyPaused(paused)) {
+      if (paused) void this.jobs.pause(this.queue, this.jobBuffer.splice(0)).catch(() => {})
       this.eventBus.emit(paused ? 'queue:paused' : 'queue:resumed', { queue: this.queue }, 'worker')
     }
-  }
-
-  /** Give fetched jobs back without using up an attempt. Never throws. */
-  private returnToQueue(jobs: DequeuedJob[]): Promise<void> {
-    if (jobs.length === 0) return Promise.resolve()
-    const work = (async () => {
-      const outcome = await returnJobs(this.backend, jobs)
-      this.unreturned.push(...outcome.failed)
-      if (this.stopResult) {
-        this.stopResult.returned += outcome.returned.length
-        this.stopResult.errors.push(...outcome.errors)
-      }
-    })()
-    this.returning.add(work)
-    return work.finally(() => this.returning.delete(work))
   }
 
   /** Whether newly fetched jobs may be started. */
@@ -260,7 +233,7 @@ export class WorkerPool {
    */
   private dispatchFromBuffer(): number {
     let dispatched = 0
-    while (this.jobBuffer.length > 0 && this.freeSlots > 0) {
+    while (this.accepting && this.jobBuffer.length > 0 && this.freeSlots > 0) {
       this.dispatch(this.jobBuffer.shift()!)
       dispatched++
     }
@@ -269,10 +242,15 @@ export class WorkerPool {
 
   private dispatch(job: DequeuedJob): void {
     this.activeCount++
-    const run = this.jobs.start(job)
+    const run = this.jobs.hold(job)
+    const release = () => this.releaseSlot()
+    run.signal.addEventListener('abort', release, { once: true })
     this.jobs.track(run, this.processJob(run))
       .catch(() => {}) // Storage refused the outcome; the job stays active for stale recovery
-      .finally(() => this.releaseSlot())
+      .finally(() => {
+        run.signal.removeEventListener('abort', release)
+        if (!run.wasReturned) release()
+      })
   }
 
   /**
@@ -344,60 +322,33 @@ export class WorkerPool {
         await this.waitForCapacity()
         if (!this.accepting || this.freeSlots <= 0) continue
 
-        let jobs: DequeuedJob[]
+        const buffer = (jobs: DequeuedJob[]) => {
+          this.jobBuffer.push(...jobs)
+          return jobs.length
+        }
 
         if (this.backend.supportsBlocking && this.backend.blockingDequeue) {
           if (!queueWasEmpty && this.backend.batchDequeue) {
-            // FAST PATH: non-blocking batch grab
-            // Grab more than concurrency to build up buffer
-            jobs = await this.backend.batchDequeue(this.queue, this.fetchSize)
-
-            if (jobs.length === 0) {
-              queueWasEmpty = true
-              continue
-            }
-            queueWasEmpty = false
+            queueWasEmpty = !await this.jobs.fetch(this.queue,
+              () => this.backend.batchDequeue!(this.queue, this.fetchSize), buffer)
           } else {
-            // BLOCKING PATH: queue was empty, wait with BRPOPLPUSH
-            jobs = await this.backend.blockingDequeue(this.queue, this.blockTimeout, this.jobs.stopSignal)
-
-            if (jobs.length === 0) {
-              // Timeout, or a pause made the storage withhold the job. Find out now,
-              // so a paused queue that has jobs is not popped over and over.
+            const count = await this.jobs.fetch(this.queue,
+              claimed => this.backend.blockingDequeue!(this.queue, this.blockTimeout, this.jobs.stopSignal, claimed),
+              buffer, true)
+            if (!count) {
               await this.checkPaused()
               continue
             }
-
-            // Queue active again, grab more to fill buffer
             queueWasEmpty = false
-            if (this.backend.batchDequeue && this.accepting) {
-              // On failure keep the job already taken; the next fetch reports the problem
-              const more = await this.backend.batchDequeue(this.queue, this.fetchSize - jobs.length).catch(() => [])
-              jobs.push(...more)
+            if (this.backend.batchDequeue && this.accepting && count < this.fetchSize) {
+              await this.jobs.fetch(this.queue,
+                () => this.backend.batchDequeue!(this.queue, this.fetchSize - count).catch(() => []), buffer)
             }
           }
         } else {
-          // POLL MODE for non-blocking backends (SQLite, etc.)
           const count = Math.max(1, this.freeSlots)
-          jobs = await this.backend.dequeue(this.queue, count)
-          if (jobs.length === 0) {
+          if (!await this.jobs.fetch(this.queue, () => this.backend.dequeue(this.queue, count), buffer)) {
             await this.sleep(this.opts.pollInterval ?? 50)
-            continue
-          }
-        }
-
-        // Stopped or paused while the fetch was under way
-        if (!this.accepting) {
-          await this.returnToQueue(jobs)
-          continue
-        }
-
-        // Dispatch up to concurrency, buffer the rest
-        for (const job of jobs) {
-          if (this.freeSlots > 0) {
-            this.dispatch(job)
-          } else {
-            this.jobBuffer.push(job)
           }
         }
       } catch {
@@ -434,12 +385,10 @@ export class WorkerPool {
       signal: run.signal,
       updateJob: async (id, updates) => {
         run.assertHeld()
-        await backend.atomic([{ type: 'update', jobId: id, updates }])
-        Object.assign(job, updates)
+        await backend.atomic([{ type: 'update', jobId: id, updates, completionToken }])
+        run.assertHeld()
       },
     })
-
-    this.eventBus.emit('job:started', { jobId: job.id, queue: job.queue, name: job.name })
 
     // Register the job handler as a finalize middleware so user/plugin middleware runs first
     const handlerMiddleware: Middleware = async (c, next) => {
@@ -452,7 +401,8 @@ export class WorkerPool {
       // Run the process pipeline
       await this.pipeline.run('process', ctx)
 
-      // Run the handler
+      if (!run.enter()) return
+      this.eventBus.emit('job:started', { jobId: job.id, queue: job.queue, name: job.name })
       await handlerMiddleware(ctx, async () => {})
       if (!run.end()) return
 
@@ -486,13 +436,12 @@ export class WorkerPool {
       // Use ackAndFetch when available to fuse ack + dequeue in one call
       const resultJson = job.result !== undefined ? JSON.stringify(job.result) : undefined
       if (backend.ackAndFetch && this.accepting) {
-        const { nextJob } = await backend.ackAndFetch(job.id, completionToken, job.queue, resultJson)
-        if (nextJob) {
-          if (this.accepting) this.jobBuffer.push(nextJob)
-          else void this.returnToQueue([nextJob])
-        }
+        // A pause can invalidate the next claim, but this job must still be acknowledged.
+        await this.jobs.fetch(this.queue, async () => {
+          const { nextJob } = await backend.ackAndFetch!(job.id, completionToken, job.queue, resultJson)
+          return nextJob ? [nextJob] : []
+        }, jobs => this.jobBuffer.push(...jobs))
       } else {
-        const resultJson = job.result !== undefined ? JSON.stringify(job.result) : undefined
         await backend.ack(job.id, completionToken, resultJson)
       }
       this.eventBus.emit('job:completed', {
@@ -502,6 +451,7 @@ export class WorkerPool {
         result: job.result,
       })
     } catch (err) {
+      if (run.hasEnded) throw err
       if (!run.end()) return
 
       // Failure path

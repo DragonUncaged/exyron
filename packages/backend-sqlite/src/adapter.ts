@@ -429,7 +429,9 @@ export class SQLiteBackendAdapter implements BackendAdapter {
 
             if (sets.length > 0) {
               values.push(op.jobId)
-              db.prepare(`UPDATE jobs SET ${sets.join(', ')} WHERE id = ?`).run(...values)
+              const guard = op.completionToken === undefined ? '' : " AND status = 'active' AND completion_token = ?"
+              if (op.completionToken !== undefined) values.push(op.completionToken)
+              db.prepare(`UPDATE jobs SET ${sets.join(', ')} WHERE id = ?${guard}`).run(...values)
             }
             break
           }

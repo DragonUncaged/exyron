@@ -1,5 +1,5 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-import RedisModule from 'ioredis'
+import RedisModule, { type Redis as RedisClient } from 'ioredis'
 import { randomUUID } from 'node:crypto'
 // Handle ESM/CJS interop — ioredis exports differently depending on context
 const Redis = (RedisModule as any).default ?? RedisModule
@@ -636,6 +636,13 @@ end
 return returned
 `
 
+const UPDATE_HELD_JOB_SCRIPT = `
+local held = redis.call('HMGET', KEYS[1], 'status', 'completion_token')
+if held[1] == 'active' and held[2] == ARGV[1] then
+  redis.call('HSET', KEYS[1], unpack(ARGV, 2))
+end
+`
+
 const DISCONNECT_TIMEOUT = 3000
 
 export class RedisBackendAdapter implements BackendAdapter {
@@ -645,7 +652,7 @@ export class RedisBackendAdapter implements BackendAdapter {
 
   private client: any = null
   /** Single blocking client -- created once, reused for all BRPOPLPUSH calls */
-  private blockingClient: Promise<any> | null = null
+  private blockingClient: { client: RedisClient; ready: Promise<void> } | null = null
   /** Lets the command connection find the blocking one and interrupt its wait */
   private readonly blockingName = `modulq-blocking-${randomUUID()}`
   private readonly opts: RedisAdapterOpts
@@ -738,7 +745,8 @@ export class RedisBackendAdapter implements BackendAdapter {
 
     // Close the single blocking client first
     if (blockingClient) {
-      await blockingClient.then(quitOrDrop).catch(() => {})
+      if (blockingClient.client.status === 'ready') await quitOrDrop(blockingClient.client).catch(() => {})
+      else blockingClient.client.disconnect()
     }
     if (client) await quitOrDrop(client)
   }
@@ -1155,7 +1163,9 @@ export class RedisBackendAdapter implements BackendAdapter {
           if (upd.meta !== undefined) updates.push('meta', JSON.stringify(upd.meta))
 
           if (updates.length > 0) {
-            await client.hset(this.jobKey(op.jobId), ...updates)
+            const key = this.jobKey(op.jobId)
+            if (op.completionToken === undefined) await client.hset(key, ...updates)
+            else await client.eval(UPDATE_HELD_JOB_SCRIPT, 1, key, op.completionToken, ...updates)
           }
           break
         }
@@ -1163,16 +1173,13 @@ export class RedisBackendAdapter implements BackendAdapter {
     }
   }
 
-  async blockingDequeue(queue: string, timeoutMs: number, signal?: AbortSignal): Promise<DequeuedJob[]> {
-    const commandClient = this.getClient()
-    // Create ONE blocking client on first call, then reuse it forever. Sharing the
-    // promise keeps workers that start together from opening one each and leaking it.
-    if (!this.blockingClient) {
-      this.blockingClient = this.createBlockingClient()
-      this.blockingClient.catch(() => { this.blockingClient = null })
-    }
-    const blockingClient = await this.blockingClient
+  async blockingDequeue(queue: string, timeoutMs: number, signal?: AbortSignal, onClaim?: () => void): Promise<DequeuedJob[]> {
     if (signal?.aborted) return []
+    const commandClient = this.getClient()
+    const connection = this.blockingClient ??= this.createBlockingClient()
+    await connection.ready
+    if (signal?.aborted || this.blockingClient !== connection) return []
+    const blockingClient = connection.client
 
     const timeoutSec = Math.max(1, Math.ceil(timeoutMs / 1000))
 
@@ -1199,7 +1206,8 @@ export class RedisBackendAdapter implements BackendAdapter {
     // null on timeout or interrupt
     if (!jobId) return []
 
-    const token = `${jobId}:${Date.now()}`
+    onClaim?.()
+    const token = `${jobId}:${randomUUID()}`
     const startedAt = new Date().toISOString()
 
     // Activate the job using the command client (non-blocking) — 1 Lua call
@@ -1294,30 +1302,24 @@ export class RedisBackendAdapter implements BackendAdapter {
     return recovered ?? []
   }
 
-  private async createBlockingClient(): Promise<any> {
-    let client: any
-    if (this.opts.url) {
-      client = new Redis(this.opts.url, { connectionName: this.blockingName })
-    } else {
-      client = new Redis({
-        host: this.opts.host ?? 'localhost',
-        port: this.opts.port ?? 6379,
-        password: this.opts.password,
-        db: this.opts.db ?? 0,
-        connectionName: this.blockingName,
-      })
-    }
+  private createBlockingClient(): { client: RedisClient; ready: Promise<void> } {
+    const options = { connectionName: this.blockingName, lazyConnect: true }
+    const client = this.opts.url
+      ? new Redis(this.opts.url, options)
+      : new Redis({
+          host: this.opts.host ?? 'localhost',
+          port: this.opts.port ?? 6379,
+          password: this.opts.password,
+          db: this.opts.db ?? 0,
+          ...options,
+        })
 
-    // Wait for ready
-    await new Promise<void>((resolve, reject) => {
-      const onReady = () => { client.off('error', onError); resolve() }
-      const onError = (err: Error) => { client.off('ready', onReady); reject(err) }
-      client.once('ready', onReady)
-      client.once('error', onError)
-      if (client.status === 'ready') resolve()
+    const connection = { client, ready: client.connect() }
+    void connection.ready.catch(() => {
+      if (this.blockingClient === connection) this.blockingClient = null
+      client.disconnect()
     })
-
-    return client
+    return connection
   }
 
   private getClient(): any {

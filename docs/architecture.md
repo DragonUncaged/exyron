@@ -192,7 +192,8 @@ The event bus provides decoupled communication between the kernel, plugins, and 
 | `queue:paused` | `{ queue }` | Queue paused, here or noticed by a worker here |
 | `queue:resumed` | `{ queue }` | Queue resumed, here or noticed by a worker here |
 | `job:enqueued` | `{ jobId, queue, name }` | Job persisted |
-| `job:started` | `{ jobId, queue, name }` | Job dequeued, about to process |
+| `job:started` | `{ jobId, queue, name }` | Handler is about to run |
+| `job:storage-error` | `{ jobId, queue, error }` | Job storage operation failed outside shutdown |
 | `job:completed` | `{ jobId, queue, name, result }` | Handler succeeded |
 | `job:failed` | `{ jobId, queue, name, error }` | Handler threw |
 | `job:retry` | `{ jobId, queue, name, attempt, delay, error }` | Job requeued for retry |

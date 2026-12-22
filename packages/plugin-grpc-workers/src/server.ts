@@ -10,6 +10,7 @@ export interface GrpcServerOpts {
   tokens?: string[]
   queues?: string[]
   backend: BackendAdapter
+  fetchJobs?: BackendAdapter['dequeue']
   onEvent?: (event: string, data: Record<string, unknown>) => void
 }
 
@@ -176,7 +177,7 @@ export class GrpcWorkerServer {
         return
       }
 
-      const jobs = await this.opts.backend.dequeue(queue, count || 1)
+      const jobs = await (this.opts.fetchJobs ?? this.opts.backend.dequeue.bind(this.opts.backend))(queue, count || 1)
 
       const jobMessages = jobs.map((j: DequeuedJob) => ({
         id: j.id,

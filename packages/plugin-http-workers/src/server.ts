@@ -6,6 +6,7 @@ export interface HttpServerOpts {
   auth?: { type: 'bearer'; tokens: string[] }
   queues?: string[]
   backend: BackendAdapter
+  fetchJobs?: BackendAdapter['dequeue']
   onEvent?: (event: string, data: Record<string, unknown>) => void
 }
 
@@ -86,7 +87,7 @@ export class HttpWorkerServer {
         return
       }
 
-      const jobs = await this.opts.backend.dequeue(queue, count)
+      const jobs = await (this.opts.fetchJobs ?? this.opts.backend.dequeue.bind(this.opts.backend))(queue, count)
       const mapped = jobs.map((j: DequeuedJob) => ({
         id: j.id,
         queue: j.queue,

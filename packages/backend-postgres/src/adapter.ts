@@ -636,8 +636,10 @@ export class PostgresBackendAdapter implements BackendAdapter {
 
           if (sets.length > 0) {
             values.push(op.jobId)
+            const guard = op.completionToken === undefined ? '' : ` AND status = 'active' AND completion_token = $${idx + 1}`
+            if (op.completionToken !== undefined) values.push(op.completionToken)
             await client.query(
-              `UPDATE modulq_jobs SET ${sets.join(', ')} WHERE id = $${idx}`,
+              `UPDATE modulq_jobs SET ${sets.join(', ')} WHERE id = $${idx}${guard}`,
               values,
             )
           }
