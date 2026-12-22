@@ -1,0 +1,40 @@
+{
+  "name": "@psyqueue/benchmarks",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bench": "tsx run.ts",
+    "bench:throughput": "tsx throughput.ts",
+    "bench:latency": "tsx latency.ts",
+    "bench:comparison": "tsx comparison.ts",
+    "bench:workflow": "tsx workflow.ts"
+  },
+  "dependencies": {
+    "@psyqueue/backend-redis": "workspace:*",
+    "@psyqueue/backend-sqlite": "workspace:*",
+    "@psyqueue/dashboard": "workspace:*",
+    "@psyqueue/plugin-audit-log": "workspace:*",
+    "@psyqueue/plugin-chaos": "workspace:*",
+    "@psyqueue/plugin-circuit-breaker": "workspace:*",
+    "@psyqueue/plugin-exactly-once": "workspace:*",
+    "@psyqueue/plugin-job-fusion": "workspace:*",
+    "@psyqueue/plugin-metrics": "workspace:*",
+    "@psyqueue/plugin-saga": "workspace:*",
+    "@psyqueue/plugin-scheduler": "workspace:*",
+    "@psyqueue/plugin-schema-versioning": "workspace:*",
+    "@psyqueue/plugin-tenancy": "workspace:*",
+    "@psyqueue/plugin-workflows": "workspace:*",
+    "express": "^4.22.0",
+    "ioredis": "^5.4.0",
+    "@psyqueue/core": "workspace:*",
+    "tsx": "^4.0.0",
+    "zod": "^3.24.0"
+  },
+  "devDependencies": {
+    "@types/express": "^4.17.0"
+  },
+  "optionalDependencies": {
+    "bullmq": "^5.0.0",
+    "pg-boss": "^10.0.0"
+  }
+}
