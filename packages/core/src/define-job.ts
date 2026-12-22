@@ -70,12 +70,13 @@ const OPTION_KEYS = Object.keys({
 
 /**
  * Copy the caller's options over the defaults before anything is awaited, so later
- * changes by the caller cannot reach the job. Undefined or null means "not set".
+ * changes by the caller cannot reach the job. Undefined means "not set"; null clears the default.
  */
 export function captureOpts(opts: EnqueueOpts = {}, defaults: EnqueueOpts = {}): EnqueueOpts {
   const captured: Record<string, unknown> = {}
   for (const key of OPTION_KEYS) {
-    const value = opts[key] ?? defaults[key]
+    const option = opts[key]
+    const value = option === undefined ? defaults[key] : option
     if (value !== undefined) captured[key] = value instanceof Date ? new Date(value) : value
   }
   if (captured.meta) captured.meta = { ...captured.meta }

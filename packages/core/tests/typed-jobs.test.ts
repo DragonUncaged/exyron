@@ -142,6 +142,13 @@ describe('typed jobs', () => {
       expect(await backend.getJob(c!)).toMatchObject({ queue: 'fast', priority: 5, maxRetries: 9 })
     })
 
+    it('clears the default deadline when the call passes null', async () => {
+      const job = defineJob('deadline', z.object({}), { deadline: new Date(Date.now() + 60_000) })
+      const id = await q.enqueue(job, {}, { deadline: null } as any)
+
+      expect(await backend.getJob(id)).toMatchObject({ deadline: undefined })
+    })
+
     it('captures call options before async validation completes', async () => {
       const opts = { queue: 'original' }
       const enqueued = q.enqueue(count, { n: 1 }, opts)
