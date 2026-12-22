@@ -374,6 +374,103 @@ describe('shutdown with a minimal adapter', () => {
     expect(result.errors.every((e: any) => e.code === 'STORAGE_TIMEOUT')).toBe(true)
   })
 
+  it('keeps retrying a failed return after its worker is gone', async () => {
+    vi.useFakeTimers()
+    const started = gate()
+    q.handle('work', () => { started.open(); return new Promise(() => {}) })
+    const id = await q.enqueue('work', {})
+    q.startWorker('work')
+    await started.opened
+    const nack = backend.nack
+    backend.nack = async () => { throw new Error('storage down') }
+    expect(await q.stopWorkers({ timeout: 0 })).toMatchObject({ timedOut: 1, returned: 0, stranded: 1 })
+    await vi.advanceTimersByTimeAsync(3000)
+    expect(jobs.get(id)?.status).toBe('active')
+
+    backend.nack = nack
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(jobs.get(id)).toMatchObject({ status: 'pending', attempt: 2 })
+  })
+
+  it('tries a failed return once more when stopping, and says so', async () => {
+    const started = gate()
+    q.handle('work', () => { started.open(); return new Promise(() => {}) })
+    const id = await q.enqueue('work', {})
+    q.startWorker('work')
+    await started.opened
+    const nack = backend.nack
+    backend.nack = async () => { throw new Error('storage down') }
+    await q.stopWorkers({ timeout: 0 })
+    backend.nack = nack
+    expect(await q.stop()).toMatchObject({ timedOut: 0, returned: 1, stranded: 0, errors: [] })
+    expect(jobs.get(id)).toMatchObject({ status: 'pending', attempt: 2 })
+  })
+
+  for (const mode of ['a worker', 'processNext'] as const) {
+    const run = (queue: string) => mode === 'a worker'
+      ? new Promise<void>(resolve => {
+          for (const event of ['job:retry', 'job:completed', 'job:requeued']) q.events.on(event, () => resolve())
+          q.startWorker(queue, { pollInterval: 5 })
+        })
+      : q.processNext(queue)
+
+    it(`does not run a job that a job:started listener returned, with ${mode}`, async () => {
+      const handler = vi.fn(async () => {})
+      const returned = gate()
+      q.handle('work', handler)
+      q.events.on('job:started', () => { void q.stop({ timeout: 0 }).then(returned.open) })
+      const id = await q.enqueue('work', {})
+      void run('work')
+      await returned.opened
+      expect(handler).not.toHaveBeenCalled()
+      expect(jobs.get(id)).toMatchObject({ status: 'pending', attempt: 1 })
+    })
+
+    it(`announces a job before its middleware, with ${mode}`, async () => {
+      const seen: string[] = []
+      q.events.on('job:started', () => { seen.push('job:started') })
+      q.pipeline('process', async () => { seen.push('middleware'); throw new Error('rejected') })
+      q.handle('work', async () => { seen.push('handler') })
+      await q.enqueue('work', {}, { maxRetries: 3 })
+      await run('work')
+      await q.stopWorkers({ timeout: 0 })
+      expect(seen.slice(0, 2)).toEqual(['job:started', 'middleware'])
+      expect(seen).not.toContain('handler')
+    })
+
+    it(`fails a job whose result cannot be serialized, with ${mode}`, async () => {
+      q.handle('work', async () => ({ big: 1n }))
+      const id = await q.enqueue('work', {}, { maxRetries: 1 })
+      const dead = new Promise<void>(resolve => { q.events.on('job:dead', () => resolve()) })
+      void run('work')
+      await dead
+      expect(jobs.get(id)?.status).toBe('dead')
+    })
+  }
+
+  it('stops an instance that never had a storage', async () => {
+    expect(await new Modulq().stop()).toMatchObject({ returned: 0, stranded: 0, errors: [] })
+  })
+
+  it('gives a plugin that never stops five seconds, then stops the rest', async () => {
+    vi.useFakeTimers()
+    const other = new Modulq()
+    const { backend: storage } = minimalBackend()
+    const last = vi.fn(async () => {})
+    other.use(plugin(storage))
+    other.use({ name: 'last', version: '1.0.0', init: () => {}, stop: last })
+    other.use({ name: 'hung', version: '1.0.0', init: () => {}, stop: () => new Promise(() => {}) })
+    await other.start()
+    let result: any
+    void other.stop().then(r => { result = r })
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(result).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(result.errors.map((e: any) => e.code)).toEqual(['PLUGIN_STOP_TIMEOUT'])
+    expect(last).toHaveBeenCalledOnce()
+    expect(storage.disconnect).toHaveBeenCalledOnce()
+  })
+
   it('stops every plugin and disconnects although one plugin fails', async () => {
     const other = new Modulq()
     const { backend: storage } = minimalBackend()

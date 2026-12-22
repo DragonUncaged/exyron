@@ -1,5 +1,6 @@
 import type { ModulqPlugin, Kernel } from './types.js'
 import { DependencyError, CircularDependencyError, ModulqError } from './errors.js'
+import { STORAGE_GRACE, within } from './running-jobs.js'
 
 export class PluginRegistry {
   private plugins = new Map<string, ModulqPlugin>()
@@ -31,14 +32,15 @@ export class PluginRegistry {
     }
   }
 
-  /** Stop every plugin, even if some fail. Throws an AggregateError afterwards if any did. */
+  /** Stop every plugin, even if some fail or hang. Throws an AggregateError afterwards if any did. */
   async stopAll(): Promise<void> {
     const reversed = [...this.startOrder].reverse()
     const errors: unknown[] = []
     for (const hook of ['stop', 'destroy'] as const) {
       for (const name of reversed) {
         try {
-          await this.plugins.get(name)![hook]?.()
+          const work = Promise.resolve(this.plugins.get(name)![hook]?.())
+          await within(work, STORAGE_GRACE, `The ${hook} hook of plugin "${name}"`, 'PLUGIN_STOP_TIMEOUT')
         } catch (err) {
           errors.push(err)
         }

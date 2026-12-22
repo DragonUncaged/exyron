@@ -700,9 +700,9 @@ export class RedisBackendAdapter implements BackendAdapter {
     return `${this.prefix}:scheduled`
   }
 
-  /** Exists while the queue is paused */
+  /** Exists while the queue is paused. Every other key starts with `<prefix>:`, so no queue or lock name can clash. */
   private pausedKey(queue: string): string {
-    return `${this.prefix}:${queue}:paused`
+    return `${this.prefix}/paused:${queue}`
   }
 
   private lockKey(key: string): string {

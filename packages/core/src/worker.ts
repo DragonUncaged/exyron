@@ -19,6 +19,7 @@ import {
   sleepUntilAborted,
   stopLimit,
   within,
+  type FailedReturns,
   type JobRun,
 } from './running-jobs.js'
 
@@ -28,6 +29,7 @@ interface RegisteredHandler {
 }
 
 interface WorkerInternals {
+  failedReturns: FailedReturns
   enqueue: (name: string, payload: unknown, opts?: EnqueueOpts) => Promise<string>
   classifyError: (error: Error) => 'transient' | 'validation' | 'rate-limit' | 'fatal' | 'unknown'
   calculateBackoff: (job: Job) => number
@@ -70,7 +72,7 @@ export class WorkerPool {
     private opts: WorkerOpts,
     private internals: WorkerInternals,
   ) {
-    this.jobs = new RunningJobs(() => backend, eventBus)
+    this.jobs = new RunningJobs(() => backend, eventBus, internals.failedReturns)
   }
 
   start(): void {
@@ -390,6 +392,8 @@ export class WorkerPool {
       },
     })
 
+    this.eventBus.emit('job:started', { jobId: job.id, queue: job.queue, name: job.name })
+
     // Register the job handler as a finalize middleware so user/plugin middleware runs first
     const handlerMiddleware: Middleware = async (c, next) => {
       const result = await registered.handler(c)
@@ -401,9 +405,12 @@ export class WorkerPool {
       // Run the process pipeline
       await this.pipeline.run('process', ctx)
 
+      // Nothing may come between this check and the handler: the job may just have been returned
       if (!run.enter()) return
-      this.eventBus.emit('job:started', { jobId: job.id, queue: job.queue, name: job.name })
       await handlerMiddleware(ctx, async () => {})
+      // Before the job counts as ended, so a result that cannot be serialized fails the job
+      const discarded = ctx.state['_deadLetter'] || ctx.state['_requeue']
+      const resultJson = discarded || job.result === undefined ? undefined : JSON.stringify(job.result)
       if (!run.end()) return
 
       // Check if middleware requested dead letter
@@ -434,7 +441,6 @@ export class WorkerPool {
       }
 
       // Use ackAndFetch when available to fuse ack + dequeue in one call
-      const resultJson = job.result !== undefined ? JSON.stringify(job.result) : undefined
       if (backend.ackAndFetch && this.accepting) {
         // A pause can invalidate the next claim, but this job must still be acknowledged.
         await this.jobs.fetch(this.queue, async () => {

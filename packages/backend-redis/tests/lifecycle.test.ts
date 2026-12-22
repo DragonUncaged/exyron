@@ -14,7 +14,7 @@ function tempPrefix() {
     keyPrefix,
     remove: async () => {
       const client = new Redis(REDIS_URL!)
-      const keys = await client.keys(`${keyPrefix}:*`)
+      const keys = await client.keys(`${keyPrefix}*`)
       if (keys.length > 0) await client.del(...keys)
       await client.quit()
     },
@@ -43,6 +43,20 @@ describe.skipIf(!REDIS_URL)('Redis: fetching ahead', () => {
     await q.stop({ timeout: 0 })
     await client.quit()
     await area.remove()
+  })
+
+  it('keeps a queue pause apart from locks and from queues with similar names', async () => {
+    const backend = backendOf(q)
+    expect(await backend.acquireLock('paused', 60_000)).toBe(true)
+    expect(await q.isPaused('lock')).toBe(false)
+    await q.pause('lock')
+    await q.resume('lock')
+    expect(await backend.acquireLock('paused', 60_000)).toBe(false)
+
+    await q.enqueue('work', {}, { queue: 'paused' })
+    await q.pause('ready')
+    expect(await q.isPaused('paused')).toBe(false)
+    expect(await backend.dequeue('paused', 1)).toHaveLength(1)
   })
 
   it('returns a job that ackAndFetch delivers after stopping began', async () => {
@@ -104,8 +118,12 @@ describe.skipIf(!REDIS_URL)('Redis: fetching ahead', () => {
     q.handle('work', async () => { throw new Error('must not run') })
     q.startWorker('work', { blockTimeout: 60_000, pauseCheckInterval: 60_000 })
     await until(async () => String(await client.client('LIST')).includes(`name=${(backendOf(q) as any).blockingName}`), 'the worker connected')
-    // Set by "another process"; the worker's own timer will not notice for a minute
-    await client.set(`${area.keyPrefix}:work:paused`, '1')
+    // Paused by "another process"; the worker's own timer will not notice for a minute
+    const other = new Modulq()
+    other.use(redis({ url: REDIS_URL!, keyPrefix: area.keyPrefix }))
+    await other.start()
+    await other.pause('work')
+    await other.stop()
     const noticed = gate()
     q.events.on('queue:paused', () => noticed.open())
     const id = await q.enqueue('work', {})

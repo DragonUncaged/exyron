@@ -25,6 +25,7 @@ import { createContext } from './context.js'
 import { ModulqError } from './errors.js'
 import { WorkerPool } from './worker.js'
 import {
+  FailedReturns,
   RunningJobs,
   STORAGE_GRACE,
   mergeStopResults,
@@ -56,6 +57,7 @@ export class Modulq {
   private readonly pausing = new Set<string>()
   /** Jobs started by processNext rather than by a worker */
   private readonly inlineJobs: RunningJobs
+  private readonly failedReturns: FailedReturns
   private stopPromise: Promise<StopResult> | null = null
   private startup: { controller: AbortController; work: Promise<void> } | undefined
   private readonly signalCleanups = new Set<() => void>()
@@ -106,7 +108,8 @@ export class Modulq {
   constructor() {
     this.eventBus = new EventBus()
     this.middlewarePipeline = new MiddlewarePipeline()
-    this.inlineJobs = new RunningJobs(() => this.getBackend(), this.eventBus)
+    this.failedReturns = new FailedReturns(() => this.getBackend(), this.eventBus)
+    this.inlineJobs = new RunningJobs(() => this.getBackend(), this.eventBus, this.failedReturns)
 
     this.kernel = {
       events: this.eventBus,
@@ -250,6 +253,7 @@ export class Modulq {
     await this.backend.connect()
     if (signal.aborted) return
     this.inlineJobs.reset()
+    this.failedReturns.resume()
     await this.pluginRegistry.startAll(signal)
     if (signal.aborted || this.stopPromise) return
     this.runningState = true
@@ -285,11 +289,15 @@ export class Modulq {
     this.runningState = false
     this.eventBus.emit('kernel:stopping', {})
 
-    const result = mergeStopResults(
-      (await Promise.all([this.drainWorkers(limit), this.inlineJobs.drain(limit).then(r => [r])])).flat(),
-    )
-
-    result.errors.push(...startupErrors)
+    const [earlier, workers, inline] = await Promise.all([
+      this.failedReturns.retryLast(),
+      this.drainWorkers(limit),
+      this.inlineJobs.drain(limit),
+    ])
+    const result = mergeStopResults([...workers, inline])
+    result.returned += earlier.returned.length
+    result.stranded += earlier.failed.length
+    result.errors.push(...earlier.errors, ...startupErrors)
     try {
       await this.pluginRegistry.stopAll()
     } catch (err) {
@@ -486,6 +494,8 @@ export class Modulq {
       },
     })
 
+    this.eventBus.emit('job:started', { jobId: job.id, queue: job.queue, name: job.name })
+
     // Register the job handler as a finalize middleware so user/plugin middleware runs first
     const handlerMiddleware: Middleware = async (c, next) => {
       const result = await registered.handler(c)
@@ -497,9 +507,12 @@ export class Modulq {
       // Run the process pipeline
       await this.middlewarePipeline.run('process', ctx)
 
+      // Nothing may come between this check and the handler: the job may just have been returned
       if (!run.enter()) return false
-      this.eventBus.emit('job:started', { jobId: job.id, queue: job.queue, name: job.name })
       await handlerMiddleware(ctx, async () => {})
+      // Before the job counts as ended, so a result that cannot be serialized fails the job
+      const discarded = ctx.state['_deadLetter'] || ctx.state['_requeue']
+      const resultJson = discarded || job.result === undefined ? undefined : JSON.stringify(job.result)
       if (!run.end()) return true
 
       // Check if middleware requested dead letter
@@ -529,7 +542,6 @@ export class Modulq {
         return true
       }
 
-      const resultJson = job.result !== undefined ? JSON.stringify(job.result) : undefined
       await backend.ack(job.id, completionToken, resultJson)
       this.eventBus.emit('job:completed', {
         jobId: job.id,
@@ -633,6 +645,7 @@ export class Modulq {
       this.eventBus,
       opts,
       {
+        failedReturns: this.failedReturns,
         enqueue: (name, payload, o) => this.enqueue(name, payload, o),
         classifyError: (error) => this.classifyError(error),
         calculateBackoff: (job) => this.calculateBackoff(job),

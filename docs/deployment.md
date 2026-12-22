@@ -328,7 +328,9 @@ q.handle('report.build', async (ctx) => {
 })
 ```
 
-`stop()` resolves even when the storage is failing, though a storage that does not answer at all can add about 10 seconds to the limit. Jobs it could not update are counted in `stranded` and stay marked active until stale-job recovery, which the Redis backend has. The reasons are in `errors`.
+`stop()` resolves even when the storage is failing, though a storage that does not answer at all can add about 10 seconds to the limit, plus the time its plugins take to stop. Jobs it could not update are counted in `stranded` and stay marked active until stale-job recovery, which the Redis backend has. The reasons are in `errors`.
+
+Each plugin's `stop` and `destroy` hook gets five seconds. If a hook takes longer, `stop()` records a `PLUGIN_STOP_TIMEOUT` error and moves on, and the storage may disconnect before that plugin is done. A plugin that has to flush for longer should flush as it goes, or start on the `kernel:stopping` event.
 
 During the drain, HTTP and gRPC fetches return an empty job list. Acknowledgements and negative acknowledgements remain available until the plugins stop. Outside a drain, job storage failures emit `job:storage-error` with `jobId`, `queue`, and `error`.
 
