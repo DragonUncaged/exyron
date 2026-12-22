@@ -12,6 +12,7 @@ export function createJob(name: string, payload: unknown, opts: EnqueueOpts = {}
     queue: opts.queue ?? name,
     name,
     payload,
+    schemaVersion: opts.schemaVersion,
     priority: opts.priority ?? 0,
     deadline: opts.deadline,
     runAt: opts.runAt,

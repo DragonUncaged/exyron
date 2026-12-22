@@ -67,6 +67,57 @@ Key points:
 - `processNext` dequeues one job, runs the handler, and acks/nacks automatically.
 - The `ctx.log` logger prefixes messages with the job ID.
 
+## Typed Jobs
+
+Define a job once with a schema and use the definition in place of its name. The payload is checked when the job is queued and typed inside the handler, with no cast:
+
+```typescript
+import { defineJob } from '@modulq/core'
+import { z } from 'zod'
+
+const sendEmail = defineJob(
+  'email.send',
+  z.object({
+    to: z.string().email(),
+    subject: z.string().default('Hello'),
+  }),
+  { maxRetries: 5 }, // optional default enqueue options
+)
+
+q.handle(sendEmail, async (ctx) => {
+  const { to, subject } = ctx.job.payload // { to: string; subject: string }
+})
+
+await q.enqueue(sendEmail, { to: 'alice@example.com' })
+await q.enqueue(sendEmail, { to: 42 }) // compile error
+```
+
+The schema can come from any library that implements [Standard Schema](https://standardschema.dev), such as zod, valibot or arktype. Definitions also work in `q.enqueueBulk` items (`{ name: sendEmail, payload }`) and in `ctx.enqueue`.
+
+A bad payload throws a `PayloadValidationError` before any middleware runs or anything is stored:
+
+```typescript
+import { PayloadValidationError } from '@modulq/core'
+
+try {
+  await q.enqueue(sendEmail, untrustedInput)
+} catch (err) {
+  if (err instanceof PayloadValidationError) {
+    err.code    // 'INVALID_PAYLOAD'
+    err.jobName // 'email.send'
+    err.issues  // [{ path: ['to'], received: 'string' }]
+  }
+}
+```
+
+Good to know:
+- The schema's output is stored, so defaults and transforms run once, at enqueue. The worker does not validate again.
+- Payloads are stored as JSON. Keep the output JSON-safe: a schema that outputs a `Date` gives the handler a string.
+- Issues leave out the rejected values and the library's own messages, which often quote those values. To see the messages while debugging, run the schema yourself.
+- Jobs queued under the plain string name are not validated.
+
+See the runnable [typed jobs example](../examples/17-typed-jobs/index.ts).
+
 ## Production Worker Mode
 
 For production use, `startWorker()` launches a continuous worker pool that automatically dequeues and processes jobs. It uses blocking reads (BRPOPLPUSH) for Redis backends and polling for SQLite/Postgres.
