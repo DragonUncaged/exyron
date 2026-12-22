@@ -242,6 +242,27 @@ describe('typed jobs', () => {
       expect(await backend.getJob(typedId!)).toMatchObject({ tenantId: 'typed-tenant', meta: { source: 'typed' } })
     })
 
+    it('captures dates and inherited options for both forms in a mixed batch', async () => {
+      class Tenant {
+        deadline = new Date(1000)
+        get tenantId() {
+          return 'inherited'
+        }
+      }
+      const plainOpts = new Tenant()
+      const typedOpts = new Tenant()
+      const enqueued = q.enqueueBulk([
+        { name: 'plain', payload: {}, opts: plainOpts },
+        { name: count, payload: { n: 1 }, opts: typedOpts },
+      ])
+      plainOpts.deadline.setTime(2000)
+      typedOpts.deadline.setTime(2000)
+
+      for (const id of await enqueued) {
+        expect(await backend.getJob(id)).toMatchObject({ tenantId: 'inherited', deadline: new Date(1000) })
+      }
+    })
+
     it('stores nothing if one item fails, and names the first failing item', async () => {
       const err = await failure(
         q.enqueueBulk([

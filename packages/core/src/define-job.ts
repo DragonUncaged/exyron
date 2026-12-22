@@ -46,7 +46,40 @@ export function defineJob<S extends StandardSchemaV1>(
       `The schema of job "${name}" does not implement Standard Schema v1 (https://standardschema.dev)`,
     )
   }
-  return Object.freeze({ name, schema, defaults: Object.freeze({ ...defaults }) })
+  return Object.freeze({ name, schema, defaults: Object.freeze(captureOpts(defaults)) })
+}
+
+/** Every enqueue option; the compiler rejects this list if one is missing. */
+const OPTION_KEYS = Object.keys({
+  queue: true,
+  tenantId: true,
+  priority: true,
+  deadline: true,
+  runAt: true,
+  cron: true,
+  idempotencyKey: true,
+  schemaVersion: true,
+  maxRetries: true,
+  timeout: true,
+  backoff: true,
+  backoffBase: true,
+  backoffCap: true,
+  backoffJitter: true,
+  meta: true,
+} satisfies Record<keyof EnqueueOpts, true>) as Array<keyof EnqueueOpts>
+
+/**
+ * Copy the caller's options over the defaults before anything is awaited, so later
+ * changes by the caller cannot reach the job. Undefined or null means "not set".
+ */
+export function captureOpts(opts: EnqueueOpts = {}, defaults: EnqueueOpts = {}): EnqueueOpts {
+  const captured: Record<string, unknown> = {}
+  for (const key of OPTION_KEYS) {
+    const value = opts[key] ?? defaults[key]
+    if (value !== undefined) captured[key] = value instanceof Date ? new Date(value) : value
+  }
+  if (captured.meta) captured.meta = { ...captured.meta }
+  return captured
 }
 
 /**
@@ -59,10 +92,7 @@ export async function resolveJob(
   opts?: EnqueueOpts,
   itemIndex?: number,
 ): Promise<{ name: string; payload: unknown; opts: EnqueueOpts }> {
-  // An option passed as undefined means "not set", so the default still applies.
-  const given = Object.fromEntries(Object.entries(opts ?? {}).filter(([, value]) => value !== undefined))
-  const mergedOpts = { ...definition.defaults, ...given }
-  if (mergedOpts.meta) mergedOpts.meta = { ...mergedOpts.meta }
+  const mergedOpts = captureOpts(opts, definition.defaults)
   const result = await definition.schema['~standard'].validate(payload)
   if (result.issues) {
     throw new PayloadValidationError(

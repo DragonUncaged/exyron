@@ -21,6 +21,7 @@ import { MiddlewarePipeline } from './middleware-pipeline.js'
 import { createJob } from './job.js'
 import { createContext } from './context.js'
 import {
+  captureOpts,
   resolveJob,
   type BulkItem,
   type JobDefinition,
@@ -284,9 +285,7 @@ export class Modulq {
     const validations = items.map(async ({ name, payload, opts }, index) => {
       if (typeof name !== 'string') return resolveJob(name, payload, opts, index)
 
-      const copiedOpts = { ...opts }
-      if (copiedOpts.meta) copiedOpts.meta = { ...copiedOpts.meta }
-      return { name, payload, opts: copiedOpts }
+      return { name, payload, opts: captureOpts(opts) }
     })
     for (const validation of validations) void validation.catch(() => {})
 
