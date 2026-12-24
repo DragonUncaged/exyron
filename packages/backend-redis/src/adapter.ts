@@ -1,5 +1,6 @@
 // eslint-disable-next-line @typescript-eslint/no-require-imports
-import RedisModule from 'ioredis'
+import RedisModule, { type Redis as RedisClient } from 'ioredis'
+import { randomUUID } from 'node:crypto'
 // Handle ESM/CJS interop — ioredis exports differently depending on context
 const Redis = (RedisModule as any).default ?? RedisModule
 import type {
@@ -163,6 +164,7 @@ export function computePendingScore(priority: number, createdAt: Date): number {
 // KEYS[2] = active sorted set key
 // KEYS[3] = job hash key prefix
 // KEYS[4] = priority sorted set key
+// KEYS[5] = paused flag key
 // ARGV[1] = count
 // ARGV[2] = started_at ISO string
 // Returns: array of [id, token, jsonEncodedHashData, ...] triplets
@@ -173,6 +175,8 @@ local hash_prefix = KEYS[3]
 local priority_key = KEYS[4]
 local count = tonumber(ARGV[1])
 local started_at = ARGV[2]
+
+if redis.call('EXISTS', KEYS[5]) == 1 then return {} end
 
 local results = {}
 local time = redis.call('TIME')
@@ -221,16 +225,26 @@ return results
 // Activate a single job after BRPOPLPUSH returns its ID
 // KEYS[1] = active sorted set key
 // KEYS[2] = job hash key
+// KEYS[3] = paused flag key
+// KEYS[4] = ready list key
+// KEYS[5] = processing list key
 // ARGV[1] = completion token
 // ARGV[2] = started_at ISO string
 // ARGV[3] = job_id
-// Returns: cjson-encoded HGETALL array, or nil if job hash is missing
+// Returns: cjson-encoded HGETALL array, or nil if job hash is missing or the queue is
+// paused. BRPOPLPUSH cannot see a pause, so in that case the job goes back where it was.
 export const ACTIVATE_SCRIPT = `
 local active_key = KEYS[1]
 local hash_key = KEYS[2]
 local token = ARGV[1]
 local started_at = ARGV[2]
 local job_id = ARGV[3]
+
+if redis.call('EXISTS', KEYS[3]) == 1 then
+  redis.call('LREM', KEYS[5], 1, job_id)
+  redis.call('RPUSH', KEYS[4], job_id)
+  return nil
+end
 
 local exists = redis.call('EXISTS', hash_key)
 if exists == 0 then return nil end
@@ -287,6 +301,7 @@ return 1
 // KEYS[4] = active set key
 // KEYS[5] = job hash prefix
 // KEYS[6] = priority sorted set key
+// KEYS[7] = paused flag key
 // ARGV[1] = completion token
 // ARGV[2] = completed_at
 // ARGV[3] = current job id
@@ -330,6 +345,10 @@ redis.call('PUBLISH', event_channel, event_json)
 redis.call('XADD', event_stream, 'MAXLEN', '~', 500, '*', 'event', 'completed', 'jobId', job_id, 'result', result_json)
 
 -- Step 2: Fetch next job — check priority sorted set first, then ready list
+if redis.call('EXISTS', KEYS[7]) == 1 then
+  return {1}
+end
+
 local next_id = nil
 local priority_items = redis.call('ZPOPMIN', priority_key, 1)
 if #priority_items >= 2 then
@@ -589,6 +608,43 @@ end
 return recovered
 `
 
+// Return jobs: put active jobs back at the end they are popped from
+// KEYS[1] = active set key, KEYS[2] = ready list key, KEYS[3] = priority sorted set key,
+// KEYS[4] = hash prefix
+// ARGV[1] = attempts used up (0 or 1)
+// ARGV[2..] = job id, completion token, priority score ('' for normal jobs), repeated
+// Returns: array of the job IDs put back. Jobs whose token no longer matches are skipped.
+export const RETURN_JOBS_SCRIPT = `
+local returned = {}
+for i = 2, #ARGV, 3 do
+  local id = ARGV[i]
+  local score = ARGV[i + 2]
+  local hash_key = KEYS[4] .. id
+  local held = redis.call('HMGET', hash_key, 'status', 'completion_token')
+  if held[1] == 'active' and held[2] == ARGV[i + 1] then
+    redis.call('SREM', KEYS[1], id)
+    redis.call('HSET', hash_key, 'status', 'pending', 'started_at', '', 'completion_token', '', '_started_ms', '')
+    redis.call('HINCRBY', hash_key, 'attempt', ARGV[1])
+    if score ~= '' then
+      redis.call('ZADD', KEYS[3], score, id)
+    else
+      redis.call('RPUSH', KEYS[2], id)
+    end
+    table.insert(returned, id)
+  end
+end
+return returned
+`
+
+const UPDATE_HELD_JOB_SCRIPT = `
+local held = redis.call('HMGET', KEYS[1], 'status', 'completion_token')
+if held[1] == 'active' and held[2] == ARGV[1] then
+  redis.call('HSET', KEYS[1], unpack(ARGV, 2))
+end
+`
+
+const DISCONNECT_TIMEOUT = 3000
+
 export class RedisBackendAdapter implements BackendAdapter {
   readonly name = 'redis'
   readonly type = 'redis'
@@ -596,7 +652,9 @@ export class RedisBackendAdapter implements BackendAdapter {
 
   private client: any = null
   /** Single blocking client -- created once, reused for all BRPOPLPUSH calls */
-  private blockingClient: any = null
+  private blockingClient: { client: RedisClient; ready: Promise<void> } | null = null
+  /** Lets the command connection find the blocking one and interrupt its wait */
+  private readonly blockingName = `exyron-blocking-${randomUUID()}`
   private readonly opts: RedisAdapterOpts
   private readonly prefix: string
 
@@ -642,6 +700,11 @@ export class RedisBackendAdapter implements BackendAdapter {
     return `${this.prefix}:scheduled`
   }
 
+  /** Exists while the queue is paused. Every other key starts with `<prefix>:`, so no queue or lock name can clash. */
+  private pausedKey(queue: string): string {
+    return `${encodeURIComponent(this.prefix)}/paused/${encodeURIComponent(queue)}`
+  }
+
   private lockKey(key: string): string {
     return `${this.prefix}:lock:${key}`
   }
@@ -676,16 +739,16 @@ export class RedisBackendAdapter implements BackendAdapter {
   }
 
   async disconnect(): Promise<void> {
-    // Close the single blocking client first
-    if (this.blockingClient) {
-      await this.blockingClient.quit().catch(() => {})
-      this.blockingClient = null
-    }
+    const { client, blockingClient } = this
+    this.client = null
+    this.blockingClient = null
 
-    if (this.client) {
-      await this.client.quit()
-      this.client = null
+    // Close the single blocking client first
+    if (blockingClient) {
+      if (blockingClient.client.status === 'ready') await quitOrDrop(blockingClient.client).catch(() => {})
+      else blockingClient.client.disconnect()
     }
+    if (client) await quitOrDrop(client)
   }
 
   async healthCheck(): Promise<boolean> {
@@ -775,11 +838,12 @@ export class RedisBackendAdapter implements BackendAdapter {
     // Single Lua call: check priority sorted set first, then RPOP from ready list
     const results = await client.eval(
       DEQUEUE_SCRIPT,
-      4,
+      5,
       this.readyKey(queue),
       this.activeKey(queue),
       this.jobHashPrefix(),
       this.priorityKey(queue),
+      this.pausedKey(queue),
       String(count),
       startedAt,
     ) as string[] | null
@@ -833,13 +897,14 @@ export class RedisBackendAdapter implements BackendAdapter {
 
     const result = await client.eval(
       ACK_AND_FETCH_SCRIPT,
-      6,
+      7,
       this.jobKey(jobId),
       this.keyPrefix(),
       this.readyKey(queue),
       this.activeKey(queue),
       this.jobHashPrefix(),
       this.priorityKey(queue),
+      this.pausedKey(queue),
       completionToken ?? '',
       completedAt,
       jobId,
@@ -893,6 +958,45 @@ export class RedisBackendAdapter implements BackendAdapter {
       String(delay),
       String(Date.now()),
     )
+  }
+
+  async returnJobs(jobs: DequeuedJob[], opts?: { countAttempt?: boolean }): Promise<string[]> {
+    const client = this.getClient()
+    const byQueue = new Map<string, DequeuedJob[]>()
+    for (const job of jobs) byQueue.set(job.queue, [...(byQueue.get(job.queue) ?? []), job])
+
+    const returned: string[] = []
+    for (const [queue, held] of byQueue) {
+      const args: string[] = []
+      // Last fetched goes back first, so the jobs come out again in the same order
+      for (const job of held.reverse()) {
+        const score = job.priority > 0 ? String(computePendingScore(job.priority, job.createdAt)) : ''
+        args.push(job.id, job.completionToken, score)
+      }
+      returned.push(...await client.eval(
+        RETURN_JOBS_SCRIPT,
+        4,
+        this.activeKey(queue),
+        this.readyKey(queue),
+        this.priorityKey(queue),
+        this.jobHashPrefix(),
+        opts?.countAttempt ? '1' : '0',
+        ...args,
+      ) as string[])
+    }
+    return returned
+  }
+
+  async pauseQueue(queue: string): Promise<boolean> {
+    return await this.getClient().set(this.pausedKey(queue), new Date().toISOString(), 'NX') === 'OK'
+  }
+
+  async resumeQueue(queue: string): Promise<boolean> {
+    return await this.getClient().del(this.pausedKey(queue)) === 1
+  }
+
+  async isQueuePaused(queue: string): Promise<boolean> {
+    return await this.getClient().exists(this.pausedKey(queue)) === 1
   }
 
   async getJob(jobId: string): Promise<Job | null> {
@@ -1059,7 +1163,9 @@ export class RedisBackendAdapter implements BackendAdapter {
           if (upd.meta !== undefined) updates.push('meta', JSON.stringify(upd.meta))
 
           if (updates.length > 0) {
-            await client.hset(this.jobKey(op.jobId), ...updates)
+            const key = this.jobKey(op.jobId)
+            if (op.completionToken === undefined) await client.hset(key, ...updates)
+            else await client.eval(UPDATE_HELD_JOB_SCRIPT, 1, key, op.completionToken, ...updates)
           }
           break
         }
@@ -1067,15 +1173,19 @@ export class RedisBackendAdapter implements BackendAdapter {
     }
   }
 
-  async blockingDequeue(queue: string, timeoutMs: number): Promise<DequeuedJob[]> {
-    // Create ONE blocking client on first call, then reuse it forever
-    if (!this.blockingClient) {
-      this.blockingClient = await this.createBlockingClient()
-    }
-    const blockingClient = this.blockingClient
+  async blockingDequeue(queue: string, timeoutMs: number, signal?: AbortSignal, onClaim?: () => void): Promise<DequeuedJob[]> {
+    if (signal?.aborted) return []
     const commandClient = this.getClient()
+    const connection = this.blockingClient ??= this.createBlockingClient()
+    await connection.ready
+    if (signal?.aborted || this.blockingClient !== connection) return []
+    const blockingClient = connection.client
 
     const timeoutSec = Math.max(1, Math.ceil(timeoutMs / 1000))
+
+    let waiting = true
+    const interrupt = () => { void this.interruptBlocking(commandClient, () => waiting) }
+    signal?.addEventListener('abort', interrupt)
 
     let jobId: string | null = null
     try {
@@ -1088,20 +1198,27 @@ export class RedisBackendAdapter implements BackendAdapter {
       )
     } catch {
       return []
+    } finally {
+      waiting = false
+      signal?.removeEventListener('abort', interrupt)
     }
 
-    // null on timeout
+    // null on timeout or interrupt
     if (!jobId) return []
 
-    const token = `${jobId}:${Date.now()}`
+    onClaim?.()
+    const token = `${jobId}:${randomUUID()}`
     const startedAt = new Date().toISOString()
 
     // Activate the job using the command client (non-blocking) — 1 Lua call
     const rawData = await commandClient.eval(
       ACTIVATE_SCRIPT,
-      2,
+      5,
       this.activeKey(queue),
       this.jobKey(jobId),
+      this.pausedKey(queue),
+      this.readyKey(queue),
+      this.processingKey(queue),
       token,
       startedAt,
       jobId,
@@ -1120,6 +1237,24 @@ export class RedisBackendAdapter implements BackendAdapter {
 
     const job = deserializeJobFromHash(hashData)
     return [{ ...job, completionToken: token }]
+  }
+
+  /**
+   * End the BRPOPLPUSH under way as if it had timed out. Closing the connection
+   * instead could lose a job Redis had just popped. Several queues can be waiting in
+   * line on the one connection, so repeat until this caller's wait is over.
+   */
+  private async interruptBlocking(commandClient: any, isWaiting: () => boolean): Promise<void> {
+    try {
+      while (isWaiting()) {
+        const clients: string = await commandClient.client('LIST')
+        const id = clients.split('\n').find(line => line.includes(` name=${this.blockingName} `))?.match(/^id=(\d+)/)?.[1]
+        if (id && isWaiting()) await commandClient.client('UNBLOCK', id, 'TIMEOUT')
+        if (isWaiting()) await new Promise(r => setTimeout(r, 20))
+      }
+    } catch {
+      // Not allowed or not supported here: the wait ends by itself after its timeout
+    }
   }
 
   async batchDequeue(queue: string, count: number): Promise<DequeuedJob[]> {
@@ -1167,29 +1302,24 @@ export class RedisBackendAdapter implements BackendAdapter {
     return recovered ?? []
   }
 
-  private async createBlockingClient(): Promise<any> {
-    let client: any
-    if (this.opts.url) {
-      client = new Redis(this.opts.url)
-    } else {
-      client = new Redis({
-        host: this.opts.host ?? 'localhost',
-        port: this.opts.port ?? 6379,
-        password: this.opts.password,
-        db: this.opts.db ?? 0,
-      })
-    }
+  private createBlockingClient(): { client: RedisClient; ready: Promise<void> } {
+    const options = { connectionName: this.blockingName, lazyConnect: true }
+    const client = this.opts.url
+      ? new Redis(this.opts.url, options)
+      : new Redis({
+          host: this.opts.host ?? 'localhost',
+          port: this.opts.port ?? 6379,
+          password: this.opts.password,
+          db: this.opts.db ?? 0,
+          ...options,
+        })
 
-    // Wait for ready
-    await new Promise<void>((resolve, reject) => {
-      const onReady = () => { client.off('error', onError); resolve() }
-      const onError = (err: Error) => { client.off('ready', onReady); reject(err) }
-      client.once('ready', onReady)
-      client.once('error', onError)
-      if (client.status === 'ready') resolve()
+    const connection = { client, ready: client.connect() }
+    void connection.ready.catch(() => {
+      if (this.blockingClient === connection) this.blockingClient = null
+      client.disconnect()
     })
-
-    return client
+    return connection
   }
 
   private getClient(): any {
@@ -1197,5 +1327,17 @@ export class RedisBackendAdapter implements BackendAdapter {
       throw new Error('Redis backend not connected. Call connect() first.')
     }
     return this.client
+  }
+}
+
+/** QUIT, or just close the connection if Redis does not answer. */
+async function quitOrDrop(client: any): Promise<void> {
+  let timer: NodeJS.Timeout | undefined
+  const expired = new Promise<void>(resolve => { timer = setTimeout(resolve, DISCONNECT_TIMEOUT) })
+  try {
+    await Promise.race([client.quit(), expired])
+  } finally {
+    clearTimeout(timer)
+    client.disconnect()
   }
 }

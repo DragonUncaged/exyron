@@ -7,6 +7,7 @@ export function createContext(
   internals: {
     enqueue: (name: string, payload: unknown, opts?: EnqueueOpts) => Promise<string>
     updateJob: (jobId: string, updates: Partial<Job>) => Promise<void>
+    signal?: AbortSignal
   }
 ): JobContext {
   const log: Logger = {
@@ -21,6 +22,7 @@ export function createContext(
     event,
     state: {},
     log,
+    signal: internals.signal ?? new AbortController().signal,
     requeue(opts) {
       ctx.state['_requeue'] = opts ?? {}
     },

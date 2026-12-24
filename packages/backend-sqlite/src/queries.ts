@@ -78,6 +78,19 @@ export const DELETE_EXPIRED_LOCK = `DELETE FROM locks WHERE key = ? AND expires_
 
 export const RELEASE_LOCK = `DELETE FROM locks WHERE key = ?`
 
+// Only while this worker still holds the job, i.e. the completion token matches
+export const RETURN_JOB = `
+UPDATE jobs
+SET status = 'pending', started_at = NULL, completion_token = NULL, attempt = attempt + ?
+WHERE id = ? AND status = 'active' AND completion_token = ?
+`
+
+export const PAUSE_QUEUE = `INSERT OR IGNORE INTO paused_queues (queue, paused_at) VALUES (?, ?)`
+
+export const RESUME_QUEUE = `DELETE FROM paused_queues WHERE queue = ?`
+
+export const SELECT_PAUSED = `SELECT 1 FROM paused_queues WHERE queue = ?`
+
 export interface ListJobsQuery {
   sql: string
   countSql: string

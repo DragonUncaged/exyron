@@ -124,5 +124,6 @@ function buildCompensationContext(
     updateJob: async () => {},
     enqueue: async (_name: string, _payload: unknown) => '',
     log,
+    signal: new AbortController().signal,
   }
 }

@@ -124,7 +124,7 @@ export type AtomicOp =
   | { type: 'enqueue'; job: Job }
   | { type: 'ack'; jobId: string }
   | { type: 'nack'; jobId: string; opts?: NackOpts }
-  | { type: 'update'; jobId: string; updates: Partial<Job> }
+  | { type: 'update'; jobId: string; updates: Partial<Job>; completionToken?: string }
 
 export interface BackendAdapter {
   name: string
@@ -158,8 +158,11 @@ export interface BackendAdapter {
    * Block until a job is available or timeout expires.
    * Returns empty array on timeout. Uses BRPOPLPUSH (Redis) or LISTEN/NOTIFY (Postgres).
    * IMPORTANT: This blocks the connection — caller must use a dedicated connection.
+   * When `signal` aborts, stop waiting and return early if possible. A job already
+   * taken from the queue must still be returned to the caller. Call `onClaim`
+   * once a job has been taken if its activation still requires an await.
    */
-  blockingDequeue?(queue: string, timeoutMs: number): Promise<DequeuedJob[]>
+  blockingDequeue?(queue: string, timeoutMs: number, signal?: AbortSignal, onClaim?: () => void): Promise<DequeuedJob[]>
 
   /**
    * Non-blocking batch pop — grab up to `count` jobs immediately.
@@ -184,6 +187,27 @@ export interface BackendAdapter {
    * Returns the IDs of recovered jobs.
    */
   recoverStaleJobs?(queue: string, maxAgeMs: number): Promise<string[]>
+
+  /**
+   * Put active jobs back in their queue, ahead of newer jobs. A job whose completion
+   * token no longer matches is held by someone else and must be left alone.
+   * `countAttempt` uses up one attempt; without it the job keeps the count it had.
+   * Returns the IDs of the jobs that were put back.
+   */
+  returnJobs?(jobs: DequeuedJob[], opts?: { countAttempt?: boolean }): Promise<string[]>
+
+  /**
+   * Pause a queue for every process using this storage, until `resumeQueue`.
+   * While paused, `dequeue`, `batchDequeue`, `blockingDequeue` and `ackAndFetch`
+   * must not hand out jobs from it. Returns false if it was already paused.
+   * Implement all three pause methods or none.
+   */
+  pauseQueue?(queue: string): Promise<boolean>
+
+  /** Undo `pauseQueue`. Returns false if the queue was not paused. */
+  resumeQueue?(queue: string): Promise<boolean>
+
+  isQueuePaused?(queue: string): Promise<boolean>
 }
 
 // === Event Types ===
@@ -217,6 +241,11 @@ export interface JobContext {
   enqueue<D extends JobDefinition>(job: D, payload: JobInput<D>, opts?: EnqueueOpts): Promise<string>
   enqueue(name: string, payload: unknown, opts?: EnqueueOpts): Promise<string>
   log: Logger
+  /**
+   * Aborts when shutdown reaches its time limit and this job goes back to its queue.
+   * From then on the handler's outcome is ignored, so it should stop working.
+   */
+  signal: AbortSignal
 }
 
 export type Middleware = (ctx: JobContext, next: () => Promise<void>) => Promise<void>
@@ -233,6 +262,7 @@ export interface Kernel {
   events: EventBusInterface
   pipeline(event: LifecycleEvent, fn: Middleware, opts?: { phase?: MiddlewarePhase }): void
   getBackend(): BackendAdapter
+  fetchJobs?(queue: string, count: number): Promise<DequeuedJob[]>
   expose(namespace: string, api: Record<string, unknown>): void
   getExposed(namespace: string): Record<string, unknown> | undefined
 }
@@ -288,4 +318,34 @@ export interface WorkerOpts {
   batchSize?: number
   /** Milliseconds between polls for non-blocking backends (default: 50) */
   pollInterval?: number
+  /** Milliseconds between checks for a pause or resume made by another process (default: 1000) */
+  pauseCheckInterval?: number
+}
+
+// === Shutdown Types ===
+
+export interface StopOpts {
+  /**
+   * Milliseconds to wait for running handlers before returning their jobs to the
+   * queue (default: 25000). Use `Infinity` for no limit.
+   */
+  timeout?: number
+}
+
+export interface StopResult {
+  /** Handlers that settled within the limit, whether they succeeded or failed */
+  finished: number
+  /** Jobs put back in their queue: fetched but never started, or timed out */
+  returned: number
+  /** Handlers still running at the limit */
+  timedOut: number
+  /** Jobs left marked active because the storage could not be updated */
+  stranded: number
+  /** Storage and plugin errors met while stopping */
+  errors: Error[]
+}
+
+export interface StopOnSignalsOpts extends StopOpts {
+  /** Called once `stop()` has finished and the signal listeners are gone */
+  onStopped?: (result: StopResult, signal: 'SIGTERM' | 'SIGINT') => void
 }

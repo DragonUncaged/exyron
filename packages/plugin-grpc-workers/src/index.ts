@@ -32,6 +32,7 @@ export function grpcWorkers(opts: GrpcWorkersOpts): ExyronPlugin {
         tokens: opts.auth !== false ? opts.tokens : undefined,
         queues: opts.queues,
         backend,
+        fetchJobs: kernel.fetchJobs?.bind(kernel),
         onEvent: (event, data) => {
           kernel!.events.emit(event, data, 'grpc-workers')
         },

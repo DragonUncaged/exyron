@@ -1,3 +1,4 @@
+import { gate } from '../../core/tests/support/lifecycle-suite.js'
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { grpcWorkers } from '../src/index.js'
 import { Exyron } from '@exyron/core'
@@ -134,6 +135,43 @@ describe('gRPC Workers Plugin', () => {
 
   afterEach(async () => {
     try { await q.stop() } catch (_e) { /* ignore */ }
+  })
+
+  it('stops fetching during the local drain while allowing ack and nack', async () => {
+    q = new Exyron()
+    q.use(sqlite({ path: ':memory:' }))
+    q.use(grpcWorkers({ port }))
+    await q.start()
+
+    const started = gate()
+    const finish = gate()
+    const stopping = gate()
+    q.events.on('kernel:stopping', () => stopping.open())
+    q.handle('local', async () => { started.open(); await finish.opened })
+    await q.enqueue('local', {})
+    const local = q.processNext('local')
+    await started.opened
+    await q.enqueueBulk(['ack', 'nack', 'later'].map(name => ({ name, payload: {}, opts: { queue: 'remote' } })))
+
+    const client = createClient(port)
+    let stopped: Promise<unknown> | undefined
+    try {
+      const fetchJobs = (count: number) => callWithMeta<{ jobs: Array<{ id: string; completion_token: string }> }>(
+        client.FetchJobs.bind(client), { queue: 'remote', count },
+      )
+      const { jobs: [ack, nack] } = await fetchJobs(2)
+      stopped = q.stop({ timeout: Infinity })
+      await stopping.opened
+      expect(await fetchJobs(1)).toEqual({ jobs: [] })
+      expect(await callWithMeta(client.Ack.bind(client), {
+        job_id: ack!.id, completion_token: ack!.completion_token,
+      })).toEqual({ already_completed: false })
+      expect(await callWithMeta(client.Nack.bind(client), { job_id: nack!.id, requeue: true })).toEqual({ ok: true })
+    } finally {
+      client.close()
+      finish.open()
+      await Promise.all([stopped, local])
+    }
   })
 
   it('starts server and accepts connections', async () => {

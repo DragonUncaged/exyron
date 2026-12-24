@@ -1,6 +1,5 @@
 import type {
   BackendAdapter,
-  DequeuedJob,
   EnqueueOpts,
   EventBusInterface,
   Job,
@@ -13,6 +12,9 @@ import type {
   MiddlewarePhase,
   PaginatedResult,
   ExyronPlugin,
+  StopOnSignalsOpts,
+  StopOpts,
+  StopResult,
   WorkerOpts,
 } from './types.js'
 import { EventBus } from './event-bus.js'
@@ -31,6 +33,18 @@ import {
 } from './define-job.js'
 import { ExyronError } from './errors.js'
 import { WorkerPool } from './worker.js'
+import {
+  FailedReturns,
+  QueueGate,
+  RunningJobs,
+  STORAGE_GRACE,
+  mergeStopResults,
+  sleepUntilAborted,
+  stopLimit,
+  toError,
+  within,
+  type JobRun,
+} from './running-jobs.js'
 import { presets, type PresetConfig } from './presets.js'
 
 interface RegisteredHandler {
@@ -49,6 +63,16 @@ export class Exyron {
   private backend: BackendAdapter | null = null
   private runningState = false
   private readonly workers = new Map<string, WorkerPool>()
+  private readonly queueChanges = new Map<string, Promise<void>>()
+  private readonly gates = new Map<string, QueueGate>()
+  /** Jobs started by processNext rather than by a worker */
+  private readonly inlineJobs: RunningJobs
+  private readonly failedReturns: FailedReturns
+  private stopPromise: Promise<StopResult> | null = null
+  private shutdownDeadline = Infinity
+  private readonly workerDeadlines = new Map<WorkerPool, number>()
+  private startup: { controller: AbortController; work: Promise<void> } | undefined
+  private readonly signalCleanups = new Set<() => void>()
 
   get isRunning(): boolean {
     return this.runningState
@@ -96,6 +120,8 @@ export class Exyron {
   constructor() {
     this.eventBus = new EventBus()
     this.middlewarePipeline = new MiddlewarePipeline()
+    this.failedReturns = new FailedReturns(() => this.getBackend(), this.eventBus)
+    this.inlineJobs = new RunningJobs(() => this.getBackend(), this.eventBus, this.failedReturns)
 
     this.kernel = {
       events: this.eventBus,
@@ -106,6 +132,12 @@ export class Exyron {
         })
       },
       getBackend: () => this.getBackend(),
+      fetchJobs: async (queue, count) => {
+        const backend = this.getBackend()
+        const gate = this.queueGate(queue)
+        if (gate.pausedInStorage) await this.checkPause(queue, backend)
+        return await this.inlineJobs.fetch(queue, gate, () => backend.dequeue(queue, count), jobs => jobs) ?? []
+      },
       expose: (namespace: string, api: Record<string, unknown>) => {
         this.exposed.set(namespace, api)
         if (namespace === 'backend') {
@@ -199,6 +231,28 @@ export class Exyron {
    * Start the queue: connect the backend and start all plugins.
    */
   async start(): Promise<void> {
+    const stopping = this.stopPromise
+    if (stopping) {
+      await stopping
+      if (this.stopPromise === stopping) {
+        this.stopPromise = null
+        this.shutdownDeadline = Infinity
+      }
+    }
+    if (this.startup) return this.startup.work
+    if (this.runningState) return
+
+    const controller = new AbortController()
+    const work = Promise.resolve().then(() => this.startUp(controller.signal))
+    const startup = this.startup = { controller, work }
+    try {
+      await work
+    } finally {
+      if (this.startup === startup) this.startup = undefined
+    }
+  }
+
+  private async startUp(signal: AbortSignal): Promise<void> {
     if (!this.backend) {
       throw new ExyronError('NO_BACKEND', 'Cannot start without a backend. Register a backend plugin first.')
     }
@@ -215,22 +269,214 @@ export class Exyron {
     }
 
     await this.backend.connect()
-    await this.pluginRegistry.startAll()
+    if (signal.aborted) return
+    if (!this.stopPromise) {
+      for (const gate of this.gates.values()) gate.setStopping(false)
+      this.inlineJobs.reset()
+      this.failedReturns.resume()
+    }
+    await this.pluginRegistry.startAll(signal)
+    if (signal.aborted || this.stopPromise) return
     this.runningState = true
     this.eventBus.emit('kernel:started', {})
   }
 
   /**
-   * Stop the queue: stop all workers, plugins, and disconnect the backend.
+   * Stop the queue. Takes no new jobs, returns fetched jobs that never started,
+   * gives running handlers until `timeout` (default 25 seconds), returns the jobs
+   * of those still running, then stops the plugins and disconnects.
+   *
+   * Resolves even if the storage or a plugin fails; see `errors` in the result.
+   * Repeated calls share the first call's result.
    */
-  async stop(): Promise<void> {
-    this.runningState = false
-    await this.stopWorkers()
-    await this.pluginRegistry.stopAll()
-    if (this.backend) {
-      await this.backend.disconnect()
+  async stop(opts?: StopOpts): Promise<StopResult> {
+    const deadline = Date.now() + stopLimit(opts)
+    // Deferred so the promise is in place before anything can call stop() again
+    if (!this.stopPromise) {
+      const workers = [...this.workers]
+      this.stopPromise = Promise.resolve().then(() => this.shutdown(workers))
+      for (const gate of this.gates.values()) gate.setStopping(true)
+      this.failedReturns.suspend()
     }
-    this.eventBus.emit('kernel:stopped', {})
+    this.shortenShutdown(deadline)
+    for (const [pool, previous] of this.workerDeadlines) {
+      if (this.shutdownDeadline < previous) void this.stopWorker(pool, this.shutdownDeadline)
+    }
+    return this.stopPromise
+  }
+
+  private shortenShutdown(deadline: number): void {
+    this.shutdownDeadline = Math.min(this.shutdownDeadline, deadline)
+    for (const workerDeadline of this.workerDeadlines.values()) {
+      this.shutdownDeadline = Math.min(this.shutdownDeadline, workerDeadline)
+    }
+    this.inlineJobs.shortenDrain(this.shutdownDeadline)
+  }
+
+  private async shutdown(pools: [string, WorkerPool][]): Promise<StopResult> {
+    const startupErrors: Error[] = []
+    const startup = this.startup
+    if (startup) {
+      try {
+        await within(startup.work, STORAGE_GRACE, 'Starting the queue')
+      } catch (err) {
+        startup.controller.abort()
+        if (this.startup === startup) this.startup = undefined
+        startupErrors.push(toError(err))
+      }
+    }
+    this.runningState = false
+    this.eventBus.emit('kernel:stopping', {})
+
+    const [workers, inline] = await Promise.all([
+      this.drainWorkers(this.shutdownDeadline, pools),
+      this.inlineJobs.drain(),
+    ])
+    const result = await this.failedReturns.retryLast([...workers, inline])
+    result.errors.push(...startupErrors)
+    try {
+      await this.pluginRegistry.stopAll()
+    } catch (err) {
+      result.errors.push(...(err instanceof AggregateError ? err.errors.map(toError) : [toError(err)]))
+    }
+    if (this.backend) {
+      try {
+        await within(this.backend.disconnect(), STORAGE_GRACE, 'Disconnecting the storage')
+      } catch (err) {
+        result.errors.push(toError(err))
+      }
+    }
+
+    for (const cleanup of this.signalCleanups) cleanup()
+    this.eventBus.emit('kernel:stopped', result)
+    return result
+  }
+
+  /**
+   * Call `stop()` when the process receives SIGTERM or SIGINT. Opt-in: without this
+   * call no signal listener is ever installed. The listeners are removed once
+   * stopping has finished, or when the returned function is called.
+   *
+   * Does not exit the process; a handler that ignored its time limit can keep it
+   * alive, so call `process.exit()` in `onStopped` if it must end.
+   */
+  stopOnSignals(opts: StopOnSignalsOpts = {}): () => void {
+    stopLimit(opts) // Reject a bad limit now, not in the middle of a shutdown
+
+    let received = false
+    const onSignal = (signal: NodeJS.Signals) => {
+      if (received) return
+      received = true
+      void this.stop(opts).then(result => opts.onStopped?.(result, signal as 'SIGTERM' | 'SIGINT'))
+    }
+    const cleanup = () => {
+      process.off('SIGTERM', onSignal)
+      process.off('SIGINT', onSignal)
+      this.signalCleanups.delete(cleanup)
+    }
+    process.on('SIGTERM', onSignal)
+    process.on('SIGINT', onSignal)
+    this.signalCleanups.add(cleanup)
+    return cleanup
+  }
+
+  /**
+   * Stop new jobs from starting on one queue, in every process that shares the
+   * storage, until `resume`. Running jobs finish and enqueueing still works.
+   * Jobs this process had fetched but not started are back in the queue once this
+   * resolves; other processes follow within their `pauseCheckInterval`.
+   */
+  async pause(queue: string): Promise<void> {
+    await this.setPaused(queue, true)
+  }
+
+  /** Let jobs on a paused queue start again, in every process that shares the storage. */
+  async resume(queue: string): Promise<void> {
+    await this.setPaused(queue, false)
+  }
+
+  /** Whether a queue is paused, by this process or any other. */
+  async isPaused(queue: string): Promise<boolean> {
+    return this.pausableBackend().isQueuePaused(queue)
+  }
+
+  private async setPaused(queue: string, paused: boolean): Promise<void> {
+    const previous = this.queueChanges.get(queue)
+    let apply!: () => void
+    const change = new Promise<void>((resolve, reject) => {
+      apply = () => { void this.applyPause(queue, paused).then(resolve, reject) }
+    })
+    this.queueChanges.set(queue, change)
+    if (previous) void previous.then(apply, apply)
+    else apply()
+    try {
+      await change
+    } finally {
+      if (this.queueChanges.get(queue) === change) this.queueChanges.delete(queue)
+    }
+  }
+
+  private async applyPause(queue: string, paused: boolean): Promise<void> {
+    const backend = this.pausableBackend()
+    const gate = this.queueGate(queue)
+    if (!paused) {
+      const changed = await backend.resumeQueue(queue)
+      const applied = gate.finishPause(false)
+      this.workers.get(queue)?.wake()
+      if (changed || applied) this.eventBus.emit('queue:resumed', { queue })
+      return
+    }
+
+    gate.beginPause()
+    const storing = Promise.resolve().then(() => backend.pauseQueue(queue))
+    const returned = this.returnPausedJobs(queue)
+    let changed: boolean
+    try {
+      changed = await storing
+    } catch (err) {
+      gate.finishPause()
+      this.workers.get(queue)?.wake()
+      throw err
+    }
+    const applied = gate.finishPause(true)
+    if (changed || applied) this.eventBus.emit('queue:paused', { queue })
+    for (const outcome of await returned) {
+      if (outcome.status === 'rejected') throw outcome.reason
+    }
+  }
+
+  private queueGate(queue: string): QueueGate {
+    let gate = this.gates.get(queue)
+    if (!gate) {
+      gate = new QueueGate()
+      gate.setStopping(this.stopPromise !== null)
+      this.gates.set(queue, gate)
+    }
+    return gate
+  }
+
+  private returnPausedJobs(queue: string) {
+    return Promise.allSettled([this.inlineJobs.pause(queue), this.workers.get(queue)?.returnPausedJobs()])
+  }
+
+  private async checkPause(queue: string, backend: BackendAdapter): Promise<void> {
+    if (!backend.isQueuePaused) return
+    await this.queueGate(queue).check(() => backend.isQueuePaused!(queue), paused => {
+      if (paused) void this.returnPausedJobs(queue)
+      this.workers.get(queue)?.wake()
+      this.eventBus.emit(paused ? 'queue:paused' : 'queue:resumed', { queue }, 'worker')
+    }).catch(() => {})
+  }
+
+  private pausableBackend() {
+    const backend = this.getBackend()
+    if (!backend.pauseQueue || !backend.resumeQueue || !backend.isQueuePaused) {
+      throw new ExyronError(
+        'PAUSE_UNSUPPORTED',
+        `Storage "${backend.name}" cannot pause queues: its adapter does not implement pauseQueue, resumeQueue and isQueuePaused`,
+      )
+    }
+    return backend as BackendAdapter & Required<Pick<BackendAdapter, 'pauseQueue' | 'resumeQueue' | 'isQueuePaused'>>
   }
 
   /**
@@ -296,23 +542,26 @@ export class Exyron {
 
   /**
    * Dequeue and process the next job from a queue.
-   * Returns true if a job was processed, false if the queue was empty.
+   * Returns true if a job was processed, false if the queue was empty, paused, or stopping.
    */
   async processNext(queue: string): Promise<boolean> {
     const backend = this.getBackend()
-    const dequeued = await backend.dequeue(queue, 1)
+    const gate = this.queueGate(queue)
+    if (gate.pausedInStorage) await this.checkPause(queue, backend)
+    const run = await this.inlineJobs.fetch(queue, gate, () => backend.dequeue(queue, 1),
+      ([job]) => job ? this.inlineJobs.hold(job) : undefined)
+    if (!run || run.wasReturned) return false
+    return this.inlineJobs.track(run, this.processRun(run, backend, gate))
+  }
 
-    if (dequeued.length === 0) {
-      return false
-    }
-
-    const dequeuedJob = dequeued[0]! as DequeuedJob
-    const job = dequeuedJob as Job
-    const completionToken = dequeuedJob.completionToken
+  private async processRun(run: JobRun, backend: BackendAdapter, gate: QueueGate): Promise<boolean> {
+    const job = run.job as Job
+    const completionToken = run.job.completionToken
 
     const registered = this.handlers.get(job.name)
     if (!registered) {
       // No handler registered for this job name — nack with dead letter
+      run.end()
       await backend.nack(job.id, {
         requeue: false,
         deadLetter: true,
@@ -329,9 +578,11 @@ export class Exyron {
 
     const ctx = createContext(job, 'process', {
       enqueue: (n, p, o) => this.enqueue(n, p, o),
+      signal: run.signal,
       updateJob: async (id, updates) => {
-        await backend.atomic([{ type: 'update', jobId: id, updates }])
-        Object.assign(job, updates)
+        run.assertHeld()
+        await backend.atomic([{ type: 'update', jobId: id, updates, completionToken }])
+        run.assertHeld()
       },
     })
 
@@ -348,8 +599,13 @@ export class Exyron {
       // Run the process pipeline
       await this.middlewarePipeline.run('process', ctx)
 
-      // Run the handler
+      // Nothing may come between this check and the handler: the job may just have been returned
+      if (!run.enter(gate)) return false
       await handlerMiddleware(ctx, async () => {})
+      // Before the job counts as ended, so a result that cannot be serialized fails the job
+      const discarded = ctx.state['_deadLetter'] || ctx.state['_requeue']
+      const resultJson = discarded || job.result === undefined ? undefined : JSON.stringify(job.result)
+      if (!run.end()) return true
 
       // Check if middleware requested dead letter
       if (ctx.state['_deadLetter']) {
@@ -378,7 +634,6 @@ export class Exyron {
         return true
       }
 
-      const resultJson = job.result !== undefined ? JSON.stringify(job.result) : undefined
       await backend.ack(job.id, completionToken, resultJson)
       this.eventBus.emit('job:completed', {
         jobId: job.id,
@@ -388,6 +643,9 @@ export class Exyron {
       })
       return true
     } catch (err) {
+      if (run.hasEnded) throw err
+      if (!run.end()) return false
+
       // Failure path
       const error = err instanceof Error ? err : new Error(String(err))
 
@@ -409,8 +667,8 @@ export class Exyron {
         if (delay > 0 && delay <= 1000) {
           // Short delay: wait in-process then requeue immediately.
           // This avoids needing the scheduler plugin for quick retries.
-          await new Promise(r => setTimeout(r, delay))
-          await backend.nack(job.id, { requeue: true, delay: 0 })
+          const remaining = await sleepUntilAborted(delay, this.inlineJobs.stopSignal)
+          await backend.nack(job.id, { requeue: true, delay: remaining })
         } else if (delay > 1000) {
           // Long delay: use scheduled set. Warn if no scheduler.
           await backend.nack(job.id, { requeue: true, delay })
@@ -462,6 +720,9 @@ export class Exyron {
    * Uses blocking reads (BRPOPLPUSH) for Redis, polling for other backends.
    */
   startWorker(queue: string, opts: WorkerOpts = {}): void {
+    if (this.stopPromise) {
+      throw new ExyronError('STOPPED', `Cannot start a worker for queue "${queue}" after stop(); call start() first`)
+    }
     if (this.workers.has(queue)) {
       throw new ExyronError('WORKER_EXISTS', `Worker already running for queue "${queue}"`)
     }
@@ -470,12 +731,15 @@ export class Exyron {
 
     const pool = new WorkerPool(
       queue,
+      this.queueGate(queue),
       backend,
       this.middlewarePipeline,
       this.handlers,
       this.eventBus,
       opts,
       {
+        failedReturns: this.failedReturns,
+        checkPause: () => this.checkPause(queue, backend),
         enqueue: (name, payload, o) => this.enqueue(name, payload, o),
         classifyError: (error) => this.classifyError(error),
         calculateBackoff: (job) => this.calculateBackoff(job),
@@ -487,12 +751,27 @@ export class Exyron {
   }
 
   /**
-   * Stop all worker pools.
+   * Stop all worker pools without disconnecting, with the same time limit and
+   * result as `stop()`.
    */
-  async stopWorkers(): Promise<void> {
-    const stops = [...this.workers.values()].map(w => w.stop())
-    await Promise.allSettled(stops)
-    this.workers.clear()
+  async stopWorkers(opts?: StopOpts): Promise<StopResult> {
+    const deadline = Date.now() + stopLimit(opts)
+    if (this.stopPromise) this.shortenShutdown(deadline)
+    return mergeStopResults(await this.drainWorkers(this.stopPromise ? this.shutdownDeadline : deadline))
+  }
+
+  private drainWorkers(deadline: number, pools = [...this.workers]): Promise<StopResult[]> {
+    return Promise.all(pools.map(async ([queue, pool]) => {
+      const result = await this.stopWorker(pool, deadline)
+      this.workerDeadlines.delete(pool)
+      if (this.workers.get(queue) === pool) this.workers.delete(queue)
+      return result
+    }))
+  }
+
+  private stopWorker(pool: WorkerPool, deadline: number): Promise<StopResult> {
+    this.workerDeadlines.set(pool, Math.min(this.workerDeadlines.get(pool) ?? Infinity, deadline))
+    return pool.stop({ timeout: Math.max(0, deadline - Date.now()) })
   }
 
   /**
