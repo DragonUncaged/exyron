@@ -187,14 +187,18 @@ The event bus provides decoupled communication between the kernel, plugins, and 
 | Event | Data | When |
 |-------|------|------|
 | `kernel:started` | `{}` | Queue has started |
-| `kernel:stopped` | `{}` | Queue has stopped |
+| `kernel:stopping` | `{}` | `stop()` was called; running handlers still have until the time limit |
+| `kernel:stopped` | `{ finished, returned, timedOut, stranded, errors }` | Queue has stopped |
+| `queue:paused` | `{ queue }` | Queue paused, here or noticed by a worker here |
+| `queue:resumed` | `{ queue }` | Queue resumed, here or noticed by a worker here |
 | `job:enqueued` | `{ jobId, queue, name }` | Job persisted |
 | `job:started` | `{ jobId, queue, name }` | Job dequeued, about to process |
+| `job:storage-error` | `{ jobId, queue, error }` | Job storage operation failed outside shutdown |
 | `job:completed` | `{ jobId, queue, name, result }` | Handler succeeded |
 | `job:failed` | `{ jobId, queue, name, error }` | Handler threw |
 | `job:retry` | `{ jobId, queue, name, attempt, delay, error }` | Job requeued for retry |
 | `job:dead` | `{ jobId, queue, name, error, attempt }` | Job moved to dead letter |
-| `job:requeued` | `{ jobId, queue, name }` | Job requeued by middleware |
+| `job:requeued` | `{ jobId, queue, name, reason? }` | Job requeued by middleware, or by shutdown (`reason: 'shutdown-timeout'`) |
 | `job:replayed` | `{ jobId, queue, name }` | Dead letter replayed |
 
 ### Wildcard Subscriptions

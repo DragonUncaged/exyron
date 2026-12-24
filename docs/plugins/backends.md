@@ -90,7 +90,9 @@ q.use(redis({
 | `password` | `string` | - | Redis password |
 | `db` | `number` | `0` | Redis database number |
 | `url` | `string` | - | Full Redis connection URL. Overrides host/port/password/db. |
-| `keyPrefix` | `string` | `'exyron'` | Prefix for all Redis keys |
+| `keyPrefix` | `string` | `'exyron'` | Redis namespace prefix |
+
+Pause flags use `<prefix>/paused/<queue>`, with both the prefix and queue URL-encoded. A Redis ACL user restricted by key pattern needs access to both `<encoded-prefix>/paused/*` and `<prefix>:*`.
 
 ### When to Use
 

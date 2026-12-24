@@ -1,3 +1,4 @@
+import { gate } from '../../core/tests/support/lifecycle-suite.js'
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { httpWorkers } from '../src/index.js'
 import { Exyron } from '@exyron/core'
@@ -15,6 +16,47 @@ describe('HTTP Workers Plugin', () => {
 
   afterEach(async () => {
     try { await q.stop() } catch (_e) { /* ignore */ }
+  })
+
+  it('stops fetching during the local drain while allowing ack and nack', async () => {
+    q = new Exyron()
+    q.use(sqlite({ path: ':memory:' }))
+    q.use(httpWorkers({ port }))
+    await q.start()
+
+    const started = gate()
+    const finish = gate()
+    const stopping = gate()
+    q.events.on('kernel:stopping', () => stopping.open())
+    q.handle('local', async () => { started.open(); await finish.opened })
+    await q.enqueue('local', {})
+    const local = q.processNext('local')
+    await started.opened
+    await q.enqueueBulk(['ack', 'nack', 'later'].map(name => ({ name, payload: {}, opts: { queue: 'remote' } })))
+
+    const fetchJobs = async (count: number) => {
+      const res = await fetch(`${baseUrl}/jobs/fetch?queue=remote&count=${count}`)
+      expect(res.status).toBe(200)
+      return (await res.json() as { jobs: Array<{ id: string; completionToken: string }> }).jobs
+    }
+    const [ack, nack] = await fetchJobs(2)
+    const stopped = q.stop({ timeout: Infinity })
+    await stopping.opened
+    try {
+      expect(await fetchJobs(1)).toEqual([])
+      const post = async (action: string, id: string, body: unknown) => {
+        const res = await fetch(`${baseUrl}/jobs/${id}/${action}`, {
+          method: 'POST', body: JSON.stringify(body),
+        })
+        expect(res.status).toBe(200)
+        return res.json()
+      }
+      expect(await post('ack', ack!.id, { completionToken: ack!.completionToken })).toEqual({ alreadyCompleted: false })
+      expect(await post('nack', nack!.id, { requeue: true })).toEqual({ ok: true })
+    } finally {
+      finish.open()
+      await Promise.all([stopped, local])
+    }
   })
 
   it('starts server and responds to requests', async () => {

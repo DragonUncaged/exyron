@@ -25,6 +25,8 @@ export interface PostgresAdapterOpts {
   max?: number // pool size
 }
 
+const DISCONNECT_TIMEOUT = 3000
+
 // Row shape returned by pg for our jobs table
 interface JobRow {
   id: string
@@ -179,15 +181,28 @@ export class PostgresBackendAdapter implements BackendAdapter {
       ssl: this.opts.ssl ? { rejectUnauthorized: false } : undefined,
       max: this.opts.max ?? 10,
     })
+    // Without a listener, losing an idle connection would crash the process.
+    // The pool drops that connection itself, and the next query reports the problem.
+    this.pool.on('error', () => {})
 
     // Run schema migrations
     await this.pool.query(SCHEMA_SQL)
   }
 
   async disconnect(): Promise<void> {
-    if (this.pool) {
-      await this.pool.end()
-      this.pool = null
+    const pool = this.pool
+    if (!pool) return
+    this.pool = null
+
+    // end() waits for every query under way, which may never come back
+    let timer: NodeJS.Timeout | undefined
+    const expired = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`Postgres did not disconnect within ${DISCONNECT_TIMEOUT}ms`)), DISCONNECT_TIMEOUT)
+    })
+    try {
+      await Promise.race([pool.end(), expired])
+    } finally {
+      clearTimeout(timer)
     }
   }
 
@@ -238,6 +253,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
          WHERE queue = $1
            AND status = 'pending'
            AND (run_at IS NULL OR run_at <= NOW())
+           AND NOT EXISTS (SELECT 1 FROM exyron_paused_queues WHERE queue = $1)
          ORDER BY priority DESC, created_at ASC
          LIMIT $2
          FOR UPDATE SKIP LOCKED`,
@@ -342,6 +358,37 @@ export class PostgresBackendAdapter implements BackendAdapter {
        WHERE id = $2`,
       [runAt, jobId],
     )
+  }
+
+  async returnJobs(jobs: DequeuedJob[], opts?: { countAttempt?: boolean }): Promise<string[]> {
+    // Only jobs this worker still holds, i.e. whose completion token matches
+    const result = await this.getPool().query<{ id: string }>(
+      `UPDATE exyron_jobs AS j
+       SET status = 'pending', started_at = NULL, completion_token = NULL, attempt = attempt + $3
+       FROM unnest($1::text[], $2::text[]) AS held (id, token)
+       WHERE j.id = held.id AND j.completion_token = held.token AND j.status = 'active'
+       RETURNING j.id`,
+      [jobs.map(job => job.id), jobs.map(job => job.completionToken), opts?.countAttempt ? 1 : 0],
+    )
+    return result.rows.map(row => row.id)
+  }
+
+  async pauseQueue(queue: string): Promise<boolean> {
+    const result = await this.getPool().query(
+      `INSERT INTO exyron_paused_queues (queue) VALUES ($1) ON CONFLICT DO NOTHING`,
+      [queue],
+    )
+    return result.rowCount === 1
+  }
+
+  async resumeQueue(queue: string): Promise<boolean> {
+    const result = await this.getPool().query(`DELETE FROM exyron_paused_queues WHERE queue = $1`, [queue])
+    return result.rowCount === 1
+  }
+
+  async isQueuePaused(queue: string): Promise<boolean> {
+    const result = await this.getPool().query(`SELECT 1 FROM exyron_paused_queues WHERE queue = $1`, [queue])
+    return result.rowCount === 1
   }
 
   async getJob(jobId: string): Promise<Job | null> {
@@ -589,8 +636,10 @@ export class PostgresBackendAdapter implements BackendAdapter {
 
           if (sets.length > 0) {
             values.push(op.jobId)
+            const guard = op.completionToken === undefined ? '' : ` AND status = 'active' AND completion_token = $${idx + 1}`
+            if (op.completionToken !== undefined) values.push(op.completionToken)
             await client.query(
-              `UPDATE exyron_jobs SET ${sets.join(', ')} WHERE id = $${idx}`,
+              `UPDATE exyron_jobs SET ${sets.join(', ')} WHERE id = $${idx}${guard}`,
               values,
             )
           }

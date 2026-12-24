@@ -28,6 +28,10 @@ await q.start()
 |--------|------|---------|-------------|
 | `path` | `string` | *required* | SQLite database file path. Use `':memory:'` for in-memory databases. |
 
+## Pausing
+
+Paused queues are kept in the `paused_queues` table, which `q.start()` adds to existing databases. See [Shutdown and Pausing](../../docs/deployment.md#shutdown-and-pausing).
+
 ## When to Use
 
 - Local development and prototyping

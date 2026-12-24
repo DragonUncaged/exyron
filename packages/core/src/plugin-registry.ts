@@ -1,5 +1,6 @@
 import type { ExyronPlugin, Kernel } from './types.js'
 import { DependencyError, CircularDependencyError, ExyronError } from './errors.js'
+import { STORAGE_GRACE, within } from './running-jobs.js'
 
 export class PluginRegistry {
   private plugins = new Map<string, ExyronPlugin>()
@@ -22,24 +23,30 @@ export class PluginRegistry {
     plugin.init(this.kernel)
   }
 
-  async startAll(): Promise<void> {
+  async startAll(signal?: AbortSignal): Promise<void> {
     this.startOrder = this.resolveOrder()
     for (const name of this.startOrder) {
+      if (signal?.aborted) return
       const plugin = this.plugins.get(name)!
       if (plugin.start) await plugin.start()
     }
   }
 
+  /** Stop every plugin, even if some fail or hang. Throws an AggregateError afterwards if any did. */
   async stopAll(): Promise<void> {
     const reversed = [...this.startOrder].reverse()
-    for (const name of reversed) {
-      const plugin = this.plugins.get(name)!
-      if (plugin.stop) await plugin.stop()
+    const errors: unknown[] = []
+    for (const hook of ['stop', 'destroy'] as const) {
+      for (const name of reversed) {
+        try {
+          const work = Promise.resolve(this.plugins.get(name)![hook]?.())
+          await within(work, STORAGE_GRACE, `The ${hook} hook of plugin "${name}"`, 'PLUGIN_STOP_TIMEOUT')
+        } catch (err) {
+          errors.push(err)
+        }
+      }
     }
-    for (const name of reversed) {
-      const plugin = this.plugins.get(name)!
-      if (plugin.destroy) await plugin.destroy()
-    }
+    if (errors.length > 0) throw new AggregateError(errors, `${errors.length} plugin(s) failed to stop`)
   }
 
   getPlugin(name: string): ExyronPlugin | undefined {

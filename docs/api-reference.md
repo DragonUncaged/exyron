@@ -110,13 +110,39 @@ Throws `NO_BACKEND` if no backend plugin has been registered.
 await q.start()
 ```
 
-#### `q.stop(): Promise<void>`
+#### `q.stop(opts?): Promise<StopResult>`
 
-Stop the queue: stop all plugins in reverse order, then disconnect the backend.
+Stop the queue: take no new jobs, return fetched jobs that never started, wait for running handlers, stop all plugins in reverse order, then disconnect the backend. See [Shutting down](deployment.md#shutting-down).
 
 ```typescript
-await q.stop()
+const { finished, returned } = await q.stop({ timeout: 10_000 })
 ```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `timeout` | `25000` | How long running handlers get from the start of draining, in ms, before their jobs are returned to the queue. `Infinity` for no limit. |
+
+**Returns:** `Promise<StopResult>`. Resolves even if the storage or a plugin fails. Repeated calls share the first call's result. Each `stop()` or `stopWorkers()` call can shorten an existing drain to an earlier deadline measured from that call.
+
+| Field | Description |
+|-------|-------------|
+| `finished` | Handlers that settled within the limit, whether they succeeded or failed. |
+| `returned` | Jobs put back in their queue: fetched but never started, or timed out. |
+| `timedOut` | Handlers still running at the limit. |
+| `stranded` | Jobs left marked active because the storage could not be updated. |
+| `errors` | Storage and plugin errors met while stopping. |
+
+#### `q.stopOnSignals(opts?): () => void`
+
+Call `q.stop()` on SIGTERM and SIGINT. Without this call Exyron installs no signal listeners. They are removed once stopping has finished, or when the returned function is called.
+
+```typescript
+q.stopOnSignals({ timeout: 10_000, onStopped: (result, signal) => process.exit(0) })
+```
+
+#### `q.pause(queue)`, `q.resume(queue)`: `Promise<void>`, `q.isPaused(queue): Promise<boolean>`
+
+Pause and resume one queue for every process that shares the storage. See [Pausing a queue](deployment.md#pausing-a-queue). Throws `PAUSE_UNSUPPORTED` if the storage adapter cannot pause. If this process cannot return its unstarted jobs within five seconds, `pause()` rejects with `PAUSE_RETURN_FAILED` while the queue stays paused. Returns are retried if the adapter checks ownership and the failure was an error other than a timeout.
 
 #### `q.enqueue(name, payload, opts?): Promise<string>`
 
@@ -178,7 +204,7 @@ const hadWork = await q.processNext('email.send')
 |------|------|-------------|
 | `queue` | `string` | Queue name to dequeue from. |
 
-**Returns:** `Promise<boolean>` -- `true` if a job was processed (success or failure), `false` if the queue was empty.
+**Returns:** `Promise<boolean>` -- `true` if a job was processed (success or failure), `false` if the queue was empty or paused, or the instance is stopping.
 
 Processing flow:
 1. Dequeues one job from the backend.
@@ -210,9 +236,9 @@ q.startWorker('email.send', {
 
 Throws `WORKER_EXISTS` if a worker is already running for the given queue. Workers are automatically stopped when `q.stop()` is called.
 
-#### `q.stopWorkers(): Promise<void>`
+#### `q.stopWorkers(opts?): Promise<StopResult>`
 
-Stop all running worker pools. Waits for in-flight handlers to complete before resolving.
+Stop all running worker pools, with the same time limit and result as [`q.stop()`](#qstopopts-promisestopresult).
 
 ```typescript
 await q.stopWorkers()
@@ -376,6 +402,8 @@ interface WorkerOpts {
   batchSize?: number
   /** Poll interval for non-blocking backends in ms (default: 50) */
   pollInterval?: number
+  /** Interval between checks for a pause made by another process in ms (default: 1000) */
+  pauseCheckInterval?: number
 }
 ```
 
@@ -385,6 +413,7 @@ interface WorkerOpts {
 | `blockTimeout` | `5000` | For blocking backends (Redis): how long to wait in BRPOPLPUSH before retrying, in ms. |
 | `batchSize` | `2 * concurrency` | How many jobs to pre-fetch per Redis call. Higher values reduce round-trips but use more memory. |
 | `pollInterval` | `50` | For non-blocking backends (SQLite, Postgres): sleep duration in ms when the queue is empty. |
+| `pauseCheckInterval` | `1000` | How long a pause or resume made by another process can go unnoticed, in ms. One small storage call per interval, not per job. |
 
 ### BackoffStrategy
 
@@ -415,6 +444,7 @@ interface JobContext {
   results?: Record<string, unknown>
   state: Record<string, unknown>
   log: Logger
+  signal: AbortSignal  // Aborts when shutdown gives up on this job and returns it to the queue
 
   requeue(opts?: { delay?: number; priority?: number }): void
   deadLetter(reason: string): void
@@ -487,7 +517,7 @@ interface BackendAdapter {
   supportsBlocking?: boolean
 
   /** Block until a job is available or timeout expires. Returns empty array on timeout. */
-  blockingDequeue?(queue: string, timeoutMs: number): Promise<DequeuedJob[]>
+  blockingDequeue?(queue: string, timeoutMs: number, signal?: AbortSignal): Promise<DequeuedJob[]>
 
   /** Non-blocking batch pop -- grab up to `count` jobs immediately. */
   batchDequeue?(queue: string, count: number): Promise<DequeuedJob[]>
@@ -501,10 +531,22 @@ interface BackendAdapter {
     completionToken: string | undefined,
     queue: string,
   ): Promise<{ ackResult: AckResult; nextJob: DequeuedJob | null }>
+
+  // Optional: hand back active jobs whose completion token still matches
+  returnJobs?(jobs: DequeuedJob[], opts?: { countAttempt?: boolean }): Promise<string[]>
+
+  // Optional: pausing. Implement all three or none
+  pauseQueue?(queue: string): Promise<boolean>
+  resumeQueue?(queue: string): Promise<boolean>
+  isQueuePaused?(queue: string): Promise<boolean>
 }
 ```
 
-The optional methods (`blockingDequeue`, `batchDequeue`, `ackBatch`, `ackAndFetch`) are used by `startWorker()` when available. The Redis backend implements all of them. SQLite and Postgres backends use standard `dequeue()` with polling.
+The optional methods `blockingDequeue`, `batchDequeue`, `ackBatch` and `ackAndFetch` are used by `startWorker()` when available. The Redis backend implements all of them. SQLite and Postgres backends use standard `dequeue()` with polling.
+
+An atomic `update` may include a `completionToken`. SQLite, Redis, and Postgres apply a tokened update only while the job is active and the stored token matches. Omitting the token leaves the update unconditional.
+
+All three backends implement `returnJobs` and the pause methods. While a queue is paused, an adapter's `dequeue`, `batchDequeue`, `blockingDequeue` and `ackAndFetch` must not hand out jobs from it. Without `returnJobs`, shutdown returns jobs through `nack` and `atomic`, which do not check the completion token.
 
 ### EventBusInterface
 

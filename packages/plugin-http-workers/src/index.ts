@@ -31,6 +31,7 @@ export function httpWorkers(opts: HttpWorkersOpts): ExyronPlugin {
         auth: opts.auth,
         queues: opts.queues,
         backend,
+        fetchJobs: kernel.fetchJobs?.bind(kernel),
         onEvent: (event, data) => {
           kernel!.events.emit(event, data, 'http-workers')
         },
