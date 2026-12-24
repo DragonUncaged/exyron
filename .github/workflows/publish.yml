@@ -30,6 +30,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       - run: pnpm test
+        env:
+          REDIS_URL: redis://localhost:6379
       - name: Release with Bumpcraft
         run: npx bumpcraft release || true
         env:
