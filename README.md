@@ -87,7 +87,7 @@ await q.stop()
 | Chaos Testing | `@exyron/plugin-chaos` | Inject failures for resilience testing |
 | Offline Sync | `@exyron/plugin-offline-sync` | Local-first with background sync |
 | Job Fusion | `@exyron/plugin-job-fusion` | Batch similar jobs into one |
-| CLI | `@exyron/cli` | Plan-only previews for `migrate`, `replay`, and `audit verify` |
+| CLI | `@exyron/cli` | Inspect queues and jobs, retry failed jobs and replay dead letters from the command line |
 
 ## Benchmark Results
 
@@ -203,6 +203,7 @@ const { queue, config } = Exyron.from('enterprise')
 - [Getting Started](docs/getting-started.md) -- Installation, first job, and step-by-step guide
 - [Architecture](docs/architecture.md) -- Kernel design, plugin system, middleware pipeline
 - [API Reference](docs/api-reference.md) -- Full API documentation for the core package
+- [Command-Line Tool](docs/cli.md) -- Inspect queues and jobs, retry failed jobs, replay dead letters
 - [Comparison](docs/comparison.md) -- Exyron vs BullMQ vs Celery vs Temporal vs pg-boss
 
 ### Plugin Guides
