@@ -92,7 +92,7 @@ q.use(redis({
 | `url` | `string` | - | Full Redis connection URL. Overrides host/port/password/db. |
 | `keyPrefix` | `string` | `'exyron'` | Redis namespace prefix |
 
-Every key and Pub/Sub channel starts with `<prefix>:`. A Redis ACL user restricted by pattern needs the keys `<prefix>:*` and the channels `<prefix>:*`, and nothing else. The [package README](../../packages/backend-redis/README.md#key-layout) lists the keys.
+Every key and Pub/Sub channel starts with `<prefix>:`. A Redis ACL user restricted by pattern needs the keys `<prefix>:*` and the channels `<prefix>:*`, and nothing else. The [storage format](../../spec/FORMAT.md#redis-keys) lists the keys.
 
 ### When to Use
 
