@@ -46,7 +46,8 @@ WHERE id = ?
 `
 
 // With a token, only the claim held under it; without one, the job in any state
-const NACKED = `id = @id AND (@token IS NULL OR (status = 'active' AND completion_token = @token))`
+const NACKED = `id = @id AND (@token IS NULL OR (status = 'active' AND completion_token = @token))
+  AND (@from_statuses IS NULL OR status IN (SELECT value FROM json_each(@from_statuses)))`
 
 export const NACK_DEAD = `
 UPDATE jobs SET status = 'dead', error = @error
@@ -94,11 +95,22 @@ export const RESUME_QUEUE = `DELETE FROM paused_queues WHERE queue = ?`
 
 export const SELECT_PAUSED = `SELECT 1 FROM paused_queues WHERE queue = ?`
 
+// One index seek for each queue, instead of a pass over every row
+export const LIST_QUEUES = `
+WITH RECURSIVE known (queue) AS (
+  SELECT MIN(queue) FROM jobs
+  UNION ALL
+  SELECT (SELECT MIN(queue) FROM jobs WHERE queue > known.queue) FROM known WHERE known.queue IS NOT NULL
+)
+SELECT queue FROM known WHERE queue IS NOT NULL
+`
+
+// Answered from idx_jobs_dequeue alone, which starts with (queue, status)
+export const COUNT_BY_STATUS = `SELECT status, COUNT(*) AS total FROM jobs WHERE queue = ? GROUP BY status`
+
 export interface ListJobsQuery {
   sql: string
-  countSql: string
   params: unknown[]
-  countParams: unknown[]
 }
 
 export function buildListJobsQuery(filter: JobFilter): ListJobsQuery {
@@ -153,13 +165,14 @@ export function buildListJobsQuery(filter: JobFilter): ListJobsQuery {
   const limit = filter.limit ?? 50
   const offset = filter.offset ?? 0
 
-  const sql = `SELECT * FROM jobs ${whereClause} ORDER BY ${sortColumn} ${sortOrder} LIMIT ? OFFSET ?`
-  const countSql = `SELECT COUNT(*) as total FROM jobs ${whereClause}`
-
-  return {
-    sql,
-    countSql,
-    params: [...params, limit, offset],
-    countParams: [...params],
-  }
+  const sql = `
+    WITH page AS (
+      SELECT * FROM jobs ${whereClause}
+      ORDER BY ${sortColumn} ${sortOrder}, id ${sortOrder} LIMIT ? OFFSET ?
+    ),
+    totals AS (SELECT COUNT(*) AS total FROM jobs ${whereClause})
+    SELECT page.*, totals.total FROM totals LEFT JOIN page ON TRUE
+    ORDER BY page.${sortColumn} ${sortOrder}, page.id ${sortOrder}
+  `
+  return { sql, params: [...params, limit === Infinity ? -1 : limit, offset, ...params] }
 }

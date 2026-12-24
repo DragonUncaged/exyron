@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import type http from 'node:http'
 import type { BackendAdapter, Job, PaginatedResult, JobFilter, DequeuedJob, AckResult, NackOpts, AtomicOp } from '@exyron/core'
 import { createDashboardServer } from '../src/server.js'
@@ -17,6 +17,7 @@ function createMockBackend(jobs: Job[]): BackendAdapter {
     async ack(_jobId: string): Promise<AckResult> { return { alreadyCompleted: false } },
     async nack(jobId: string, opts?: NackOpts) {
       const job = jobs.find(j => j.id === jobId)
+      if (opts?.fromStatuses && (!job || !opts.fromStatuses.includes(job.status))) return false
       if (job && opts?.requeue) {
         job.status = 'pending'
       }
@@ -69,6 +70,7 @@ describe('Dashboard API', () => {
   let server: http.Server
   let port: number
   const jobs: Job[] = []
+  let backend: BackendAdapter
   let stopFn: () => Promise<void>
 
   beforeAll(async () => {
@@ -81,7 +83,7 @@ describe('Dashboard API', () => {
       makeJob({ id: 'j5', status: 'dead', queue: 'payments' }),
     )
 
-    const backend = createMockBackend(jobs)
+    backend = createMockBackend(jobs)
     const dashboard = createDashboardServer({
       port: 0,
       getBackend: () => backend,
@@ -153,6 +155,26 @@ describe('Dashboard API', () => {
     // Verify the job was requeued
     const job = jobs.find(j => j.id === 'j5')
     expect(job?.status).toBe('pending')
+  })
+
+  it('POST /api/jobs/:id/retry refuses a job claimed after the dashboard read it', async () => {
+    const job = makeJob({ status: 'failed' })
+    jobs.push(job)
+    const read = vi.spyOn(backend, 'getJob').mockImplementationOnce(async () => {
+      const snapshot = { ...job }
+      await backend.nack(job.id, { requeue: true, fromStatuses: ['failed', 'dead'] })
+      job.status = 'active'
+      return snapshot
+    })
+    try {
+      const res = await fetch(`http://localhost:${port}/api/jobs/${job.id}/retry`, { method: 'POST' })
+      expect(res.status).toBe(409)
+      expect(await res.json()).toEqual({ error: 'Job changed state before it could be retried' })
+      expect(job.status).toBe('active')
+    } finally {
+      read.mockRestore()
+      jobs.pop()
+    }
   })
 
   it('POST /api/jobs/:id/retry returns 400 for non-dead/failed job', async () => {
