@@ -145,7 +145,8 @@ export function describeLifecycle(name: string, openStorage: () => Promise<Share
           expect(result).toEqual({ finished: 0, returned: 1, timedOut: 1, stranded: 0, errors: [] })
           expect(ctx.signal.aborted).toBe(true)
           expect(ctx.signal.reason).toMatchObject({ code: 'JOB_RETURNED' })
-          expect(requeued).toEqual([{ jobId: id, queue: 'work', name: 'work', reason: 'shutdown-timeout' }])
+          const stale = ctx.job as DequeuedJob
+          expect(requeued).toEqual([{ jobId: id, completionToken: stale.completionToken, queue: 'work', name: 'work', reason: 'shutdown-timeout' }])
           expect(await getJob(id)).toMatchObject({ status: 'pending', attempt: 2 })
 
           // Another worker now holds the job
@@ -163,7 +164,6 @@ export function describeLifecycle(name: string, openStorage: () => Promise<Share
           expect(outcomes).toEqual([])
 
           // The first worker's token is no longer good for anything
-          const stale = ctx.job as DequeuedJob
           expect(await backendOf(a).ack(id, stale.completionToken)).toEqual({ alreadyCompleted: true })
           expect(await backendOf(a).returnJobs!([stale])).toEqual([])
           expect((await getJob(id)).status).toBe('active')

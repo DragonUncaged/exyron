@@ -42,7 +42,8 @@ CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs (status);
 
 CREATE TABLE IF NOT EXISTS locks (
   key TEXT PRIMARY KEY,
-  expires_at TEXT NOT NULL
+  expires_at TEXT NOT NULL,
+  token TEXT
 );
 
 CREATE TABLE IF NOT EXISTS paused_queues (

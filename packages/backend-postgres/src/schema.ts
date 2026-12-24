@@ -28,8 +28,10 @@ CREATE TABLE IF NOT EXISTS exyron_jobs (
   run_at TIMESTAMPTZ,
   cron TEXT,
   deadline TIMESTAMPTZ,
-  result JSONB,
-  error JSONB,
+  -- What a handler returns or throws may hold text that JSONB refuses, such as \\u0000.
+  -- Kept as text, a result of null also differs from no result.
+  result TEXT,
+  error JSON,
   meta JSONB NOT NULL DEFAULT '{}',
   completion_token TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -61,7 +63,8 @@ CREATE INDEX IF NOT EXISTS idx_exyron_jobs_status
 CREATE TABLE IF NOT EXISTS exyron_locks (
   key TEXT PRIMARY KEY,
   expires_at TIMESTAMPTZ NOT NULL,
-  acquired_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  acquired_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  token TEXT
 );
 
 CREATE TABLE IF NOT EXISTS exyron_paused_queues (

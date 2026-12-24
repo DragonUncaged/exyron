@@ -339,31 +339,31 @@ describe('SQLiteBackendAdapter', () => {
 
   // 19. acquireLock: first call succeeds, second fails
   it('acquireLock succeeds first, fails second', async () => {
-    const acquired1 = await adapter.acquireLock('my-lock', 5000)
+    const acquired1 = await adapter.acquireLock('my-lock', 5000, 'lease-1')
     expect(acquired1).toBe(true)
 
-    const acquired2 = await adapter.acquireLock('my-lock', 5000)
+    const acquired2 = await adapter.acquireLock('my-lock', 5000, 'lease-2')
     expect(acquired2).toBe(false)
   })
 
   // 20. releaseLock: after release, can acquire again
   it('releaseLock allows re-acquisition', async () => {
-    await adapter.acquireLock('my-lock', 5000)
-    await adapter.releaseLock('my-lock')
+    await adapter.acquireLock('my-lock', 5000, 'lease-1')
+    await adapter.releaseLock('my-lock', 'lease-1')
 
-    const acquired = await adapter.acquireLock('my-lock', 5000)
+    const acquired = await adapter.acquireLock('my-lock', 5000, 'lease-2')
     expect(acquired).toBe(true)
   })
 
   // 21. Lock expiry: expired locks can be re-acquired
   it('expired locks can be re-acquired', async () => {
     // Acquire with 0ms TTL (immediately expired)
-    await adapter.acquireLock('expire-lock', 0)
+    await adapter.acquireLock('expire-lock', 0, 'lease-1')
 
     // Small delay to ensure expiry comparison works
     await new Promise(resolve => setTimeout(resolve, 10))
 
-    const acquired = await adapter.acquireLock('expire-lock', 5000)
+    const acquired = await adapter.acquireLock('expire-lock', 5000, 'lease-2')
     expect(acquired).toBe(true)
   })
 
@@ -558,15 +558,15 @@ describe('SQLiteBackendAdapter', () => {
 
   // 35. Multiple locks independent
   it('different lock keys are independent', async () => {
-    const a = await adapter.acquireLock('lock-a', 5000)
-    const b = await adapter.acquireLock('lock-b', 5000)
+    const a = await adapter.acquireLock('lock-a', 5000, 'lease-1')
+    const b = await adapter.acquireLock('lock-b', 5000, 'lease-2')
     expect(a).toBe(true)
     expect(b).toBe(true)
 
-    const a2 = await adapter.acquireLock('lock-a', 5000)
+    const a2 = await adapter.acquireLock('lock-a', 5000, 'lease-3')
     expect(a2).toBe(false) // lock-a still held
 
-    const b2 = await adapter.acquireLock('lock-b', 5000)
+    const b2 = await adapter.acquireLock('lock-b', 5000, 'lease-4')
     expect(b2).toBe(false) // lock-b still held
   })
 

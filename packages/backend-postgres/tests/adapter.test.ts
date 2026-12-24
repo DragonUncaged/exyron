@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
-import { Pool } from 'pg'
+import { Client, Pool } from 'pg'
 import { PostgresBackendAdapter, serializeJobParams, deserializeJobRow } from '../src/adapter.js'
 import type { Job, JobStatus } from '@exyron/core'
 
@@ -298,11 +298,15 @@ describe.skipIf(!POSTGRES_URL)('PostgresBackendAdapter – real Postgres', () =>
     await pool.query(`CREATE SCHEMA ${schema}`)
     schemaCreated = true
 
-    const { rows: [row] } = await pool.query<{ schema: string | null }>(
-      'SELECT current_schema() AS schema',
-    )
-    if (row?.schema !== schema) {
-      throw new Error(`Postgres test schema isolation failed: expected ${schema}, got ${row?.schema ?? 'no schema'}`)
+    const preflight = new Client({ connectionString })
+    try {
+      await preflight.connect()
+      const { rows: [row] } = await preflight.query<{ schema: string | null }>('SELECT current_schema() AS schema')
+      if (row?.schema !== schema) {
+        throw new Error(`Postgres test schema preflight failed: expected ${schema}, got ${row?.schema ?? 'no schema'}`)
+      }
+    } finally {
+      await preflight.end()
     }
   })
 
@@ -317,6 +321,13 @@ describe.skipIf(!POSTGRES_URL)('PostgresBackendAdapter – real Postgres', () =>
   beforeEach(async () => {
     adapter = new PostgresBackendAdapter({ connectionString })
     await adapter.connect()
+    // Ask through the adapter's own connections: those are the ones the tests write with
+    const { rows: [row] } = await (adapter as unknown as { pool: Pool }).pool.query<{ schema: string | null }>(
+      'SELECT current_schema() AS schema',
+    )
+    if (row?.schema !== schema) {
+      throw new Error(`Postgres test schema isolation failed: expected ${schema}, got ${row?.schema ?? 'no schema'}`)
+    }
     await pool.query(`TRUNCATE ${schema}.exyron_jobs, ${schema}.exyron_locks`)
   })
 
@@ -664,37 +675,37 @@ describe.skipIf(!POSTGRES_URL)('PostgresBackendAdapter – real Postgres', () =>
 
   // 23. acquireLock + releaseLock
   it('acquireLock succeeds first, fails second', async () => {
-    const acquired1 = await adapter.acquireLock('my-lock', 5000)
+    const acquired1 = await adapter.acquireLock('my-lock', 5000, 'lease-1')
     expect(acquired1).toBe(true)
 
-    const acquired2 = await adapter.acquireLock('my-lock', 5000)
+    const acquired2 = await adapter.acquireLock('my-lock', 5000, 'lease-2')
     expect(acquired2).toBe(false)
   })
 
   it('releaseLock allows re-acquisition', async () => {
-    await adapter.acquireLock('my-lock', 5000)
-    await adapter.releaseLock('my-lock')
+    await adapter.acquireLock('my-lock', 5000, 'lease-1')
+    await adapter.releaseLock('my-lock', 'lease-1')
 
-    const acquired = await adapter.acquireLock('my-lock', 5000)
+    const acquired = await adapter.acquireLock('my-lock', 5000, 'lease-2')
     expect(acquired).toBe(true)
   })
 
   it('expired locks can be re-acquired', async () => {
-    await adapter.acquireLock('expire-lock', 0)
+    await adapter.acquireLock('expire-lock', 0, 'lease-1')
     await new Promise(resolve => setTimeout(resolve, 10))
 
-    const acquired = await adapter.acquireLock('expire-lock', 5000)
+    const acquired = await adapter.acquireLock('expire-lock', 5000, 'lease-2')
     expect(acquired).toBe(true)
   })
 
   it('different lock keys are independent', async () => {
-    const a = await adapter.acquireLock('lock-a', 5000)
-    const b = await adapter.acquireLock('lock-b', 5000)
+    const a = await adapter.acquireLock('lock-a', 5000, 'lease-1')
+    const b = await adapter.acquireLock('lock-b', 5000, 'lease-2')
     expect(a).toBe(true)
     expect(b).toBe(true)
 
-    expect(await adapter.acquireLock('lock-a', 5000)).toBe(false)
-    expect(await adapter.acquireLock('lock-b', 5000)).toBe(false)
+    expect(await adapter.acquireLock('lock-a', 5000, 'lease-3')).toBe(false)
+    expect(await adapter.acquireLock('lock-b', 5000, 'lease-4')).toBe(false)
   })
 
   // 24. Empty queue

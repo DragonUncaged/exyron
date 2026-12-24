@@ -3,6 +3,7 @@ import { Redis } from 'ioredis'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Exyron } from '../../core/src/index.js'
 import { backendOf, describeLifecycle, gate, until } from '../../core/tests/support/lifecycle-suite.js'
+import { describeStorage } from '../../core/tests/support/storage-suite.js'
 import { redis } from '../src/index.js'
 
 // Real Redis tests run only against a server named explicitly in REDIS_URL.
@@ -21,10 +22,13 @@ function tempPrefix() {
   }
 }
 
-describeLifecycle('Redis', async () => {
+async function openStorage() {
   const area = tempPrefix()
   return { plugin: () => redis({ url: REDIS_URL!, keyPrefix: area.keyPrefix }), close: area.remove }
-}, { skip: !REDIS_URL })
+}
+
+describeLifecycle('Redis', openStorage, { skip: !REDIS_URL })
+describeStorage('Redis', openStorage, { skip: !REDIS_URL })
 
 describe.skipIf(!REDIS_URL)('Redis: fetching ahead', () => {
   let area: ReturnType<typeof tempPrefix>
@@ -47,11 +51,11 @@ describe.skipIf(!REDIS_URL)('Redis: fetching ahead', () => {
 
   it('keeps a queue pause apart from locks and from queues with similar names', async () => {
     const backend = backendOf(q)
-    expect(await backend.acquireLock('paused', 60_000)).toBe(true)
+    expect(await backend.acquireLock('paused', 60_000, 'lease')).toBe(true)
     expect(await q.isPaused('lock')).toBe(false)
     await q.pause('lock')
     await q.resume('lock')
-    expect(await backend.acquireLock('paused', 60_000)).toBe(false)
+    expect(await backend.acquireLock('paused', 60_000, 'lease')).toBe(false)
 
     await q.enqueue('work', {}, { queue: 'paused' })
     await q.pause('ready')

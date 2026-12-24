@@ -252,6 +252,7 @@ export class WorkflowEngine {
         'workflow.definition': definitionName,
       },
       maxRetries: 0,
+      timeout: step.timeout,
     })
 
     // Override the job name to be the workflow name (queue = workflow name)

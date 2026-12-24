@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { Exyron } from '@exyron/core'
-import { sqlite } from '../../backend-sqlite/src/index.js'
+import { SQLiteBackendAdapter, sqlite } from '../../backend-sqlite/src/index.js'
 import { scheduler, computeNextRunAt } from '../src/index.js'
+import { CronManager } from '../src/cron.js'
 import type { BackendAdapter } from '@exyron/core'
 
 // ------------------------------------------------------------------ //
@@ -54,9 +55,10 @@ describe('Cron Jobs', () => {
   // 4. schedules next occurrence after job completes                    //
   // ------------------------------------------------------------------ //
   it('schedules next occurrence after job completes', async () => {
-    // Enqueue a cron job with past runAt so it is immediately due
+    // Enqueue a cron job with past runAt so it is immediately due. The next occurrence is
+    // far off: one within the test would already be promoted when the test looks for it.
     const past = new Date(Date.now() - 500)
-    await q.enqueue('cleanup', {}, { cron: '* * * * *', runAt: past })
+    await q.enqueue('cleanup', {}, { cron: '0 0 1 1 *', runAt: past })
 
     // Wait for poller to move it to pending
     await new Promise(r => setTimeout(r, 120))
@@ -72,7 +74,7 @@ describe('Cron Jobs', () => {
     const backend = getBackend(q)
     const jobs = await backend.listJobs({ name: 'cleanup', status: 'scheduled' })
     expect(jobs.data.length).toBeGreaterThanOrEqual(1)
-    expect(jobs.data[0]!.cron).toBe('* * * * *')
+    expect(jobs.data[0]!.cron).toBe('0 0 1 1 *')
     expect(jobs.data[0]!.runAt).toBeInstanceOf(Date)
   })
 
@@ -151,5 +153,30 @@ describe('Cron Jobs', () => {
     const jobs = await backend.listJobs({ name: 'cleanup', status: 'scheduled' })
     // If leader election failed entirely, no scheduled job would exist
     expect(jobs.data.length).toBeGreaterThanOrEqual(1)
+  })
+})
+
+describe('Cron leader lease', () => {
+  it('stopping a leader whose lease ran out leaves the lease of the next leader alone', async () => {
+    const adapter = new SQLiteBackendAdapter({ path: ':memory:' })
+    await adapter.connect()
+    const first = new CronManager(adapter, { cronLockTtl: 30, lockRenewalInterval: 60_000 })
+    const second = new CronManager(adapter, { cronLockTtl: 60_000 })
+    try {
+      await first.start()
+      await new Promise(r => setTimeout(r, 60))
+      await second.start()
+      expect(second.leader).toBe(true)
+
+      await first.stop()
+      expect(await adapter.acquireLock('exyron:cron-leader', 60_000, 'a third')).toBe(false)
+
+      await second.stop()
+      expect(await adapter.acquireLock('exyron:cron-leader', 60_000, 'a third')).toBe(true)
+    } finally {
+      await first.stop()
+      await second.stop()
+      await adapter.disconnect()
+    }
   })
 })

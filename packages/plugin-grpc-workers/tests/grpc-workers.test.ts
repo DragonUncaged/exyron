@@ -1,7 +1,8 @@
 import { gate } from '../../core/tests/support/lifecycle-suite.js'
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { grpcWorkers } from '../src/index.js'
 import { Exyron } from '@exyron/core'
+import type { BackendAdapter } from '@exyron/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 import * as grpc from '@grpc/grpc-js'
 import * as protoLoader from '@grpc/proto-loader'
@@ -55,6 +56,7 @@ message NackRequest {
   bool requeue = 2;
   int32 delay = 3;
   string reason = 4;
+  string completion_token = 5;
 }
 
 message NackResponse {
@@ -166,7 +168,7 @@ describe('gRPC Workers Plugin', () => {
       expect(await callWithMeta(client.Ack.bind(client), {
         job_id: ack!.id, completion_token: ack!.completion_token,
       })).toEqual({ already_completed: false })
-      expect(await callWithMeta(client.Nack.bind(client), { job_id: nack!.id, requeue: true })).toEqual({ ok: true })
+      expect(await callWithMeta(client.Nack.bind(client), { job_id: nack!.id, requeue: true, completion_token: nack!.completion_token })).toEqual({ ok: true })
     } finally {
       client.close()
       finish.open()
@@ -281,7 +283,7 @@ describe('gRPC Workers Plugin', () => {
     const client = createClient(port)
     try {
       // Fetch job
-      const fetchRes = await callWithMeta<{ jobs: Array<{ id: string }> }>(
+      const fetchRes = await callWithMeta<{ jobs: Array<{ id: string; completion_token: string }> }>(
         client.FetchJobs.bind(client),
         { queue: 'work', count: 1 },
       )
@@ -290,9 +292,47 @@ describe('gRPC Workers Plugin', () => {
       // Nack with requeue
       const nackRes = await callWithMeta<{ ok: boolean }>(
         client.Nack.bind(client),
-        { job_id: job.id, requeue: true, delay: 0, reason: 'retry later' },
+        { job_id: job.id, requeue: true, delay: 0, reason: 'retry later', completion_token: job.completion_token },
       )
       expect(nackRes.ok).toBe(true)
+    } finally {
+      client.close()
+    }
+  })
+
+  it('a repeated nack does not take the job from the worker that has it now', async () => {
+    q = new Exyron()
+    q.use(sqlite({ path: ':memory:' }))
+    q.use(grpcWorkers({ port }))
+    await q.start()
+    const id = await q.enqueue('task', {}, { queue: 'work' })
+    const backend = q.getExposed('backend') as unknown as BackendAdapter
+
+    const client = createClient(port)
+    try {
+      const fetchJob = async () => (await callWithMeta<{ jobs: Array<{ completion_token: string }> }>(
+        client.FetchJobs.bind(client), { queue: 'work', count: 1 },
+      )).jobs[0]!
+      const nack = (request: Record<string, unknown>) =>
+        callWithMeta(client.Nack.bind(client), { job_id: id, requeue: true, ...request })
+
+      const first = await fetchJob()
+      await nack({ reason: 'retry later', completion_token: first.completion_token })
+      expect(await backend.getJob(id)).toMatchObject({ status: 'pending', attempt: 2, error: { message: 'retry later' } })
+      const second = await fetchJob()
+      expect(second.completion_token).not.toBe(first.completion_token)
+      await nack({ completion_token: first.completion_token })
+      expect(await backend.getJob(id)).toMatchObject({ status: 'active', attempt: 2 })
+      await nack({ completion_token: second.completion_token })
+      expect(await backend.getJob(id)).toMatchObject({ status: 'pending', attempt: 3, error: { message: 'retry later' } })
+
+      const storageNack = vi.spyOn(backend, 'nack')
+      await fetchJob()
+      for (const request of [{}, { completion_token: '' }]) {
+        await expect(nack(request)).rejects.toMatchObject({ code: grpc.status.INVALID_ARGUMENT })
+        expect(await backend.getJob(id)).toMatchObject({ status: 'active', attempt: 3 })
+      }
+      expect(storageNack).not.toHaveBeenCalled()
     } finally {
       client.close()
     }

@@ -832,7 +832,7 @@ return lost
 `
 
 // Release a lock only if the caller holds it
-// KEYS[1] = lock key, ARGV[1] = owner
+// KEYS[1] = lock key, ARGV[1] = lease token
 const RELEASE_LOCK_SCRIPT = `
 if redis.call('GET', KEYS[1]) == ARGV[1] then
   return redis.call('DEL', KEYS[1])
@@ -886,8 +886,6 @@ export class RedisBackendAdapter implements BackendAdapter {
   private blockingClient: { client: RedisClient; ready: Promise<void> } | null = null
   /** Lets the command connection find the blocking one and interrupt its wait */
   private readonly blockingName = `exyron-blocking-${randomUUID()}`
-  /** Stored in the locks this adapter takes, so that it releases only its own */
-  private readonly lockOwner = randomUUID()
   /** Jobs handed out through this adapter and not yet acked, nacked or returned */
   private readonly held = new Map<string, { queue: string; token: string }>()
   private confirmTimer: ReturnType<typeof setInterval> | undefined
@@ -1167,18 +1165,18 @@ export class RedisBackendAdapter implements BackendAdapter {
     return { ackResult: { alreadyCompleted: false }, nextJob: nextJob ?? null }
   }
 
-  async nack(jobId: string, opts?: NackOpts & { completionToken?: string }): Promise<void> {
+  async nack(jobId: string, opts?: NackOpts): Promise<boolean | void> {
     const client = this.getClient()
     const token = opts?.completionToken
-    if (token === '') return
+    if (token === '') return false
 
     // Single Lua call handles all nack variants: requeue, dead-letter, or fail
     const mode = opts?.deadLetter ? 'dead' : (opts?.requeue === false ? 'fail' : 'requeue')
-    const error = opts?.reason !== undefined ? JSON.stringify({ message: opts.reason, retryable: false }) : ''
+    const error = opts?.reason !== undefined ? JSON.stringify({ message: opts.reason, retryable: mode === 'requeue' }) : ''
     const delay = opts?.delay ?? 0
     this.letGo(jobId, token)
 
-    await client.nackJob(
+    const applied = await client.nackJob(
       this.jobKey(jobId),
       this.keyPrefix(),
       jobId,
@@ -1188,6 +1186,7 @@ export class RedisBackendAdapter implements BackendAdapter {
       String(Date.now()),
       ...(token === undefined ? [] : [token]),
     )
+    if (token !== undefined) return applied === 1
   }
 
   async returnJobs(jobs: DequeuedJob[], opts?: { countAttempt?: boolean }): Promise<string[]> {
@@ -1355,16 +1354,18 @@ export class RedisBackendAdapter implements BackendAdapter {
     return results
   }
 
-  async acquireLock(key: string, ttlMs: number): Promise<boolean> {
+  async acquireLock(key: string, ttlMs: number, token: string): Promise<boolean> {
+    if (typeof token !== 'string' || !token) throw new Error('Lock token must be a nonempty string')
     const client = this.getClient()
-    const result = await client.set(this.lockKey(key), this.lockOwner, 'NX', 'PX', ttlMs)
+    const result = await client.set(this.lockKey(key), token, 'NX', 'PX', ttlMs)
     return result === 'OK'
   }
 
-  /** Does nothing if the lock ran out or belongs to another adapter. */
-  async releaseLock(key: string): Promise<void> {
+  /** Does nothing if the lock ran out or was taken under another token. */
+  async releaseLock(key: string, token: string): Promise<void> {
+    if (typeof token !== 'string' || !token) throw new Error('Lock token must be a nonempty string')
     const client = this.getClient()
-    await client.releaseOwnedLock(this.lockKey(key), this.lockOwner)
+    await client.releaseOwnedLock(this.lockKey(key), token)
   }
 
   async atomic(ops: AtomicOp[]): Promise<void> {
@@ -1435,8 +1436,9 @@ export class RedisBackendAdapter implements BackendAdapter {
         this.processingKey(queue),
         timeoutSec,
       )
-    } catch {
-      return []
+    } catch (err) {
+      if (signal?.aborted || this.blockingClient !== connection) return [] // cut off by our own shutdown
+      throw err
     } finally {
       waiting = false
       signal?.removeEventListener('abort', interrupt)

@@ -1,7 +1,8 @@
 import { gate } from '../../core/tests/support/lifecycle-suite.js'
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { httpWorkers } from '../src/index.js'
 import { Exyron } from '@exyron/core'
+import type { BackendAdapter } from '@exyron/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 
 describe('HTTP Workers Plugin', () => {
@@ -52,7 +53,7 @@ describe('HTTP Workers Plugin', () => {
         return res.json()
       }
       expect(await post('ack', ack!.id, { completionToken: ack!.completionToken })).toEqual({ alreadyCompleted: false })
-      expect(await post('nack', nack!.id, { requeue: true })).toEqual({ ok: true })
+      expect(await post('nack', nack!.id, { requeue: true, completionToken: nack!.completionToken })).toEqual({ ok: true })
     } finally {
       finish.open()
       await Promise.all([stopped, local])
@@ -126,18 +127,57 @@ describe('HTTP Workers Plugin', () => {
 
     // Fetch job
     const fetchRes = await fetch(`${baseUrl}/jobs/fetch?queue=work&count=1`)
-    const fetchBody = await fetchRes.json() as { jobs: Array<{ id: string }> }
+    const fetchBody = await fetchRes.json() as { jobs: Array<{ id: string; completionToken: string }> }
     const job = fetchBody.jobs[0]!
 
     // Nack with requeue
     const nackRes = await fetch(`${baseUrl}/jobs/${job.id}/nack`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ requeue: true, delay: 0, reason: 'retry later' }),
+      body: JSON.stringify({ requeue: true, delay: 0, reason: 'retry later', completionToken: job.completionToken }),
     })
     expect(nackRes.status).toBe(200)
     const nackBody = await nackRes.json() as { ok: boolean }
     expect(nackBody.ok).toBe(true)
+  })
+
+  it('a repeated nack does not take the job from the worker that has it now', async () => {
+    q = new Exyron()
+    q.use(sqlite({ path: ':memory:' }))
+    q.use(httpWorkers({ port }))
+    await q.start()
+    const id = await q.enqueue('task', {}, { queue: 'work' })
+    const fetchJob = async () => {
+      const res = await fetch(`${baseUrl}/jobs/fetch?queue=work&count=1`)
+      return (await res.json() as { jobs: Array<{ id: string; attempt: number; completionToken: string }> }).jobs[0]!
+    }
+    const nack = async (completionToken: string) => {
+      const res = await fetch(`${baseUrl}/jobs/${id}/nack`, {
+        method: 'POST', body: JSON.stringify({ requeue: true, reason: 'retry later', completionToken }),
+      })
+      expect(await res.json()).toEqual({ ok: true })
+    }
+    const backend = q.getExposed('backend') as unknown as BackendAdapter
+
+    const first = await fetchJob()
+    await nack(first.completionToken)
+    expect(await backend.getJob(id)).toMatchObject({ status: 'pending', attempt: 2, error: { message: 'retry later' } })
+    const second = await fetchJob()
+    expect(second.completionToken).not.toBe(first.completionToken)
+    const storageNack = vi.spyOn(backend, 'nack')
+    for (const body of [{}, { completionToken: '' }, { completionToken: 1 }, null]) {
+      const res = await fetch(`${baseUrl}/jobs/${id}/nack`, {
+        method: 'POST', body: JSON.stringify(body),
+      })
+      expect(res.status).toBe(400)
+      expect(await res.json()).toMatchObject({ error: expect.stringContaining('completionToken') })
+      expect(await backend.getJob(id)).toMatchObject({ status: 'active', attempt: 2 })
+    }
+    expect(storageNack).not.toHaveBeenCalled()
+    await nack(first.completionToken)
+    expect(await backend.getJob(id)).toMatchObject({ status: 'active', attempt: 2 })
+    await nack(second.completionToken)
+    expect(await backend.getJob(id)).toMatchObject({ status: 'pending', attempt: 3 })
   })
 
   it('registers a worker via POST /workers/register', async () => {

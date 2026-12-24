@@ -161,6 +161,9 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   readonly type = 'sqlite'
 
   private db: Database.Database | null = null
+  /** Compiled once per connection, because every job runs them */
+  private select!: Database.Statement
+  private ackWithToken!: Database.Statement
   private readonly opts: SQLiteAdapterOpts
 
   constructor(opts: SQLiteAdapterOpts) {
@@ -173,6 +176,8 @@ export class SQLiteBackendAdapter implements BackendAdapter {
     this.db.pragma('journal_mode = WAL')
     this.db.pragma('foreign_keys = ON')
     this.db.exec(SCHEMA_SQL)
+    this.select = this.db.prepare(SELECT_FOR_DEQUEUE)
+    this.ackWithToken = this.db.prepare(ACK_WITH_TOKEN)
   }
 
   async disconnect(): Promise<void> {
@@ -222,7 +227,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
       if (db.prepare(SELECT_PAUSED).get(q)) return []
 
       // Select candidate job ids
-      const rows = db.prepare(SELECT_FOR_DEQUEUE).all(q, c) as Array<{ id: string }>
+      const rows = this.select.all(q, now, c) as Array<{ id: string }>
       if (rows.length === 0) return []
 
       const results: DequeuedJob[] = []
@@ -242,43 +247,36 @@ export class SQLiteBackendAdapter implements BackendAdapter {
     return dequeueTransaction(queue, count)
   }
 
-  async ack(jobId: string, completionToken?: string): Promise<AckResult> {
+  async ack(jobId: string, completionToken?: string, resultJson?: string): Promise<AckResult> {
     const db = this.getDb()
     const now = new Date().toISOString()
 
     if (completionToken) {
-      const result = db.prepare(ACK_WITH_TOKEN).run(now, jobId, completionToken)
+      const result = this.ackWithToken.run(now, resultJson ?? null, jobId, completionToken)
       if (result.changes === 0) {
         return { alreadyCompleted: true }
       }
       return { alreadyCompleted: false }
     }
 
-    db.prepare(ACK_WITHOUT_TOKEN).run(now, jobId)
+    db.prepare(ACK_WITHOUT_TOKEN).run(now, resultJson ?? null, jobId)
     return { alreadyCompleted: false }
   }
 
-  async nack(jobId: string, opts?: NackOpts): Promise<void> {
-    const db = this.getDb()
+  async nack(jobId: string, opts?: NackOpts): Promise<boolean | void> {
+    const changed = this.applyNack(jobId, opts)
+    if (opts?.completionToken !== undefined) return changed
+  }
 
-    if (opts?.deadLetter) {
-      const errorJson = opts.reason ? JSON.stringify({ message: opts.reason, retryable: false }) : null
-      db.prepare(NACK_DEAD).run(errorJson, jobId)
-      return
-    }
-
-    if (opts?.requeue === false) {
-      const errorJson = opts.reason ? JSON.stringify({ message: opts.reason, retryable: false }) : null
-      db.prepare(NACK_FAILED).run(errorJson, jobId)
-      return
-    }
-
-    // Default: requeue
-    let runAt: string | null = null
-    if (opts?.delay) {
-      runAt = new Date(Date.now() + opts.delay).toISOString()
-    }
-    db.prepare(NACK_REQUEUE).run(runAt, jobId)
+  private applyNack(jobId: string, opts: NackOpts = {}): boolean {
+    const requeue = !opts.deadLetter && opts.requeue !== false
+    const result = this.getDb().prepare(requeue ? NACK_REQUEUE : opts.deadLetter ? NACK_DEAD : NACK_FAILED).run({
+      id: jobId,
+      token: opts.completionToken ?? null,
+      error: opts.reason === undefined ? null : JSON.stringify({ message: opts.reason, retryable: requeue }),
+      run_at: requeue && opts.delay ? new Date(Date.now() + opts.delay).toISOString() : null,
+    })
+    return result.changes > 0
   }
 
   async returnJobs(jobs: DequeuedJob[], opts?: { countAttempt?: boolean }): Promise<string[]> {
@@ -365,7 +363,8 @@ export class SQLiteBackendAdapter implements BackendAdapter {
     return pollTransaction(nowStr, limit)
   }
 
-  async acquireLock(key: string, ttlMs: number): Promise<boolean> {
+  async acquireLock(key: string, ttlMs: number, token: string): Promise<boolean> {
+    if (typeof token !== 'string' || !token) throw new Error('Lock token must be a nonempty string')
     const db = this.getDb()
     const now = new Date().toISOString()
     const expiresAt = new Date(Date.now() + ttlMs).toISOString()
@@ -374,13 +373,14 @@ export class SQLiteBackendAdapter implements BackendAdapter {
     db.prepare(DELETE_EXPIRED_LOCK).run(key, now)
 
     // Try to insert new lock
-    const result = db.prepare(ACQUIRE_LOCK).run(key, expiresAt)
+    const result = db.prepare(ACQUIRE_LOCK).run(key, expiresAt, token)
     return result.changes > 0
   }
 
-  async releaseLock(key: string): Promise<void> {
+  async releaseLock(key: string, token: string): Promise<void> {
+    if (typeof token !== 'string' || !token) throw new Error('Lock token must be a nonempty string')
     const db = this.getDb()
-    db.prepare(RELEASE_LOCK).run(key)
+    db.prepare(RELEASE_LOCK).run(key, token)
   }
 
   async atomic(ops: AtomicOp[]): Promise<void> {
@@ -396,25 +396,12 @@ export class SQLiteBackendAdapter implements BackendAdapter {
           }
           case 'ack': {
             const now = new Date().toISOString()
-            db.prepare(ACK_WITHOUT_TOKEN).run(now, op.jobId)
+            db.prepare(ACK_WITHOUT_TOKEN).run(now, null, op.jobId)
             break
           }
-          case 'nack': {
-            if (op.opts?.deadLetter) {
-              const errorJson = op.opts.reason ? JSON.stringify({ message: op.opts.reason, retryable: false }) : null
-              db.prepare(NACK_DEAD).run(errorJson, op.jobId)
-            } else if (op.opts?.requeue === false) {
-              const errorJson = op.opts.reason ? JSON.stringify({ message: op.opts.reason, retryable: false }) : null
-              db.prepare(NACK_FAILED).run(errorJson, op.jobId)
-            } else {
-              let runAt: string | null = null
-              if (op.opts?.delay) {
-                runAt = new Date(Date.now() + op.opts.delay).toISOString()
-              }
-              db.prepare(NACK_REQUEUE).run(runAt, op.jobId)
-            }
+          case 'nack':
+            this.applyNack(op.jobId, op.opts)
             break
-          }
           case 'update': {
             const sets: string[] = []
             const values: unknown[] = []
