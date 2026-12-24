@@ -234,6 +234,9 @@ await q.deadLetter.replay(jobId)
 // Replay all dead-lettered jobs
 const count = await q.deadLetter.replayAll({ queue: 'payment.charge' })
 
+// Put one failed or dead job back in its queue
+await q.retry(jobId)
+
 // Purge old dead letters
 await q.deadLetter.purge({ before: new Date('2025-01-01') })
 ```

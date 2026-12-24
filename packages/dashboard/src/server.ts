@@ -134,7 +134,11 @@ export function createDashboardServer(opts: DashboardServerOpts): {
         res.status(400).json({ error: `Job is not in dead/failed state (status: ${job.status})` })
         return
       }
-      await backend.nack(job.id, { requeue: true })
+      const applied = await backend.nack(job.id, { requeue: true, fromStatuses: ['dead', 'failed'] })
+      if (applied === false) {
+        res.status(409).json({ error: 'Job changed state before it could be retried' })
+        return
+      }
       res.json({ success: true, jobId: job.id })
     } catch (err) {
       res.status(500).json({ error: String(err) })

@@ -72,7 +72,7 @@ Dead letter queue management API.
 q.deadLetter: {
   list(filter?: JobFilter): Promise<PaginatedResult<Job>>
   replay(jobId: string): Promise<void>
-  replayAll(filter?: JobFilter): Promise<number>
+  replayAll(filter?: JobFilter, opts?: { dryRun?: boolean; onJob?: (job: Job) => void }): Promise<number>
   purge(opts?: { queue?: string; before?: Date }): Promise<number>
 }
 ```
@@ -83,8 +83,8 @@ q.deadLetter: {
 |--------|-------------|
 | `list(filter?)` | List dead-lettered jobs. Supports filtering by queue, name, date range, pagination. |
 | `replay(jobId)` | Requeue a specific dead-lettered job. Throws if job not found or not in `dead` status. |
-| `replayAll(filter?)` | Requeue all matching dead-lettered jobs. Returns count of replayed jobs. |
-| `purge(opts?)` | Permanently remove dead-lettered jobs. Returns count of purged jobs. |
+| `replayAll(filter?, opts?)` | Requeue all matching dead-lettered jobs, however many there are, newest first. `filter.limit` bounds the number of job records retained. Redis still reads every job record under the prefix and remembers one key per matching job during the scan, even with a limit. Returns the count of replayed jobs. With `opts.dryRun` no job is changed and the count is what a real call would replay. `opts.onJob` is called with each job. |
+| `purge(opts?)` | Take jobs out of the dead letters and retain their records as `failed`. They can still be put back by ID with `retry` or `exyron jobs retry`. Returns the number of jobs the store changed. |
 
 ### Instance Methods
 
@@ -143,6 +143,14 @@ q.stopOnSignals({ timeout: 10_000, onStopped: (result, signal) => process.exit(0
 #### `q.pause(queue)`, `q.resume(queue)`: `Promise<void>`, `q.isPaused(queue): Promise<boolean>`
 
 Pause and resume one queue for every process that shares the storage. See [Pausing a queue](deployment.md#pausing-a-queue). Throws `PAUSE_UNSUPPORTED` if the storage adapter cannot pause. If this process cannot return its unstarted jobs within five seconds, `pause()` rejects with `PAUSE_RETURN_FAILED` while the queue stays paused. Returns are retried if the adapter checks ownership and the failure was an error other than a timeout.
+
+#### `q.retry(jobId, opts?): Promise<Job>`
+
+Put a `failed` or `dead` job back in its queue as `pending`, on its next attempt. Returns the job as it was before. Throws `JOB_NOT_FOUND` if there is no such job and `INVALID_STATE` if it is in any other state. With `opts.dryRun` the checks run and the job is left as it is. The [`exyron jobs retry`](cli.md#jobs-retry) command calls this.
+
+```typescript
+const before = await q.retry(jobId)   // before.status is 'failed' or 'dead'
+```
 
 #### `q.enqueue(name, payload, opts?): Promise<string>`
 
@@ -539,14 +547,22 @@ interface BackendAdapter {
   pauseQueue?(queue: string): Promise<boolean>
   resumeQueue?(queue: string): Promise<boolean>
   isQueuePaused?(queue: string): Promise<boolean>
+
+  // Optional: what the storage holds, found without reading the jobs. Implement both or neither
+  listQueues?(): Promise<string[]>
+  countJobs?(queue: string): Promise<JobCounts>
 }
 ```
+
+`listQueues` returns the names of the queues that hold jobs, in no particular order; a storage may go on listing a queue after its last job is gone. `countJobs` returns how many jobs of a queue are in each state, as `Partial<Record<JobStatus, number>>`: a state the storage can count is always present, as 0 when the queue has no such job, and a state it cannot count without reading the jobs is left out. SQLite and Postgres count all six states. Redis counts `pending`, `active` and `dead`. The kernel does not need either method; the [command-line tool](cli.md#queues) does.
+
+`listJobs` settles ties in the sort order by job ID, so a listing read a page at a time neither repeats nor skips a job.
 
 The optional methods `blockingDequeue`, `batchDequeue`, `ackBatch` and `ackAndFetch` are used by `startWorker()` when available. The Redis backend implements all of them. SQLite and Postgres backends use standard `dequeue()` with polling.
 
 `ack` stores `resultJson`, the handler's return value as JSON, and `getJob` and `listJobs` return it as `result`.
 
-A `nack` that carries the job's `completionToken` returns whether it applied to the active claim under that token. Repeating it, for example after a lost reply, changes nothing once the job is back in its queue or with another worker. A `nack` without a token applies to the job in any state. That is meant for jobs nobody holds, such as a dead-letter replay.
+A `nack` that carries the job's `completionToken` returns whether it applied to the active claim under that token. Repeating it, for example after a lost reply, changes nothing once the job is back in its queue or with another worker. A `nack` with `fromStatuses` checks the current status in the same storage operation as the update. It returns `false` for a missing job or a status outside that list. An empty list matches no statuses. When both guards are supplied, both must match. Omitting both keeps `nack` unconditional and returns no result. Manual retries, dashboard retries, dead-letter replays and purges pass a status guard and take only `false` to mean that the write did not apply. A storage that does not implement `fromStatuses` ignores it and returns nothing, so a retry there keeps the earlier behaviour: it reports success, and it is not protected against the job changing state between the check and the write.
 
 `acquireLock` takes a lease that nobody else can take until it is released or `ttlMs` has passed. Both `acquireLock` and `releaseLock` require a token. Use a new token for each acquisition. A release ends only the lease taken under that token.
 

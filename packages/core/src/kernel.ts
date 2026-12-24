@@ -5,6 +5,7 @@ import type {
   Job,
   JobFilter,
   JobHandler,
+  JobStatus,
   HandlerOpts,
   Kernel,
   LifecycleEvent,
@@ -12,6 +13,8 @@ import type {
   MiddlewarePhase,
   PaginatedResult,
   ExyronPlugin,
+  ReplayAllOpts,
+  ReplayOpts,
   StopOnSignalsOpts,
   StopOpts,
   StopResult,
@@ -86,7 +89,13 @@ export class Exyron {
   readonly deadLetter: {
     list(filter?: JobFilter): Promise<PaginatedResult<Job>>
     replay(jobId: string): Promise<void>
-    replayAll(filter?: JobFilter): Promise<number>
+    /**
+     * Put back the dead jobs that match, all of them unless `filter.limit` says how many.
+     * Returns how many were put back, or would be in a dry run.
+     * `filter.limit` bounds the number of job records retained. Redis also remembers
+     * one key per matching job during the scan, even with a limit.
+     */
+    replayAll(filter?: JobFilter, opts?: ReplayAllOpts): Promise<number>
     purge(opts?: { queue?: string; before?: Date }): Promise<number>
   }
 
@@ -162,26 +171,16 @@ export class Exyron {
         })
       },
       replay: async (jobId: string) => {
-        const backend = this.getBackend()
-        const job = await backend.getJob(jobId)
-        if (!job) {
-          throw new ExyronError('JOB_NOT_FOUND', `Job "${jobId}" not found`)
-        }
-        if (job.status !== 'dead') {
-          throw new ExyronError('INVALID_STATE', `Job "${jobId}" is not in dead letter (status: ${job.status})`)
-        }
-        await backend.nack(jobId, { requeue: true })
-        this.eventBus.emit('job:replayed', { jobId, queue: job.queue, name: job.name })
+        const found = await this.putBack(jobId, ['dead'])
+        if ('refused' in found) throw found.refused
       },
-      replayAll: async (filter?: JobFilter) => {
-        const backend = this.getBackend()
-        const result = await backend.listJobs({
-          ...filter,
-          status: 'dead',
-        })
+      replayAll: async (filter: JobFilter = {}, opts: ReplayAllOpts = {}) => {
         let count = 0
-        for (const job of result.data) {
-          await backend.nack(job.id, { requeue: true })
+        for (const jobId of await this.deadJobIds(filter)) {
+          // A job that was replayed or removed since it was listed is left alone
+          const found = await this.putBack(jobId, ['dead'], opts)
+          if ('refused' in found) continue
+          opts.onJob?.(found.job)
           count++
         }
         return count
@@ -192,12 +191,54 @@ export class Exyron {
         if (opts?.queue) filter.queue = opts.queue
         if (opts?.before) filter.to = opts.before
         const result = await backend.listJobs(filter)
+        let count = 0
         for (const job of result.data) {
-          await backend.nack(job.id, { requeue: false, deadLetter: false })
+          const applied = await backend.nack(job.id, { requeue: false, deadLetter: false, fromStatuses: ['dead'] })
+          if (applied !== false) count++
         }
-        return result.data.length
+        return count
       },
     }
+  }
+
+  /**
+   * Put a failed or dead-lettered job back in its queue, to run again. Returns the
+   * job as it was before. Throws if there is no such job or it is in another state.
+   */
+  async retry(jobId: string, opts?: ReplayOpts): Promise<Job> {
+    const found = await this.putBack(jobId, ['failed', 'dead'], opts)
+    if ('refused' in found) throw found.refused
+    return found.job
+  }
+
+  /**
+   * The one place a job goes back to its queue by hand: `retry`, `deadLetter.replay`
+   * and `deadLetter.replayAll` all end here, and so does a dry run of each.
+   */
+  private async putBack(jobId: string, from: JobStatus[], opts: ReplayOpts = {}): Promise<{ job: Job } | { refused: ExyronError }> {
+    const backend = this.getBackend()
+    const job = await backend.getJob(jobId)
+    if (!job) return { refused: new ExyronError('JOB_NOT_FOUND', `Job "${jobId}" not found`) }
+    if (!from.includes(job.status)) {
+      const wanted = from.length === 1 ? 'not in dead letter' : 'neither failed nor in dead letter'
+      return { refused: new ExyronError('INVALID_STATE', `Job "${jobId}" is ${wanted} (status: ${job.status})`) }
+    }
+    if (!opts.dryRun) {
+      // A storage without the guard returns nothing, and its nack applies whatever the state
+      const applied = await backend.nack(jobId, { requeue: true, fromStatuses: from })
+      if (applied === false) {
+        return { refused: new ExyronError('INVALID_STATE', `Job "${jobId}" disappeared or changed state before it could be requeued`) }
+      }
+      this.eventBus.emit('job:replayed', { jobId, queue: job.queue, name: job.name })
+    }
+    return { job }
+  }
+
+  private async deadJobIds(filter: JobFilter): Promise<Set<string>> {
+    if (filter.queue === '') throw new ExyronError('INVALID_QUEUE', 'Queue name must not be empty')
+    if (filter.limit !== undefined && filter.limit <= 0) return new Set()
+    const { data } = await this.getBackend().listJobs({ ...filter, status: 'dead', limit: filter.limit ?? Infinity })
+    return new Set(data.map(job => job.id))
   }
 
   /**

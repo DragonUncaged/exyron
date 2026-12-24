@@ -27,6 +27,7 @@ await q.start()
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `path` | `string` | *required* | SQLite database file path. Use `':memory:'` for in-memory databases. |
+| `skipSchemaSetup` | `boolean` | `false` | Require an existing Exyron schema and skip schema setup on connect. |
 
 ## Pausing
 

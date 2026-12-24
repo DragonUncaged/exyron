@@ -7,6 +7,7 @@ import type {
   DequeuedJob,
   AckResult,
   NackOpts,
+  JobCounts,
   JobFilter,
   PaginatedResult,
   AtomicOp,
@@ -23,6 +24,7 @@ export interface PostgresAdapterOpts {
   password?: string
   ssl?: boolean
   max?: number // pool size
+  skipSchemaSetup?: boolean
 }
 
 const DISCONNECT_TIMEOUT = 3000
@@ -157,20 +159,33 @@ INSERT INTO exyron_jobs (
 )
 `
 
-/** With a token, only the claim held under it; without one, the job in any state. */
-const NACKED = `id = $1 AND ($2::text IS NULL OR (status = 'active' AND completion_token = $2))`
+// One index seek for each queue, instead of a pass over every row
+const LIST_QUEUES_SQL = `
+WITH RECURSIVE known (queue) AS (
+  SELECT MIN(queue) FROM exyron_jobs
+  UNION ALL
+  SELECT (SELECT MIN(queue) FROM exyron_jobs WHERE queue > known.queue) FROM known WHERE known.queue IS NOT NULL
+)
+SELECT queue FROM known WHERE queue IS NOT NULL
+`
+
+// Answered from idx_exyron_jobs_dequeue, which starts with (queue, status)
+const COUNT_BY_STATUS_SQL = `SELECT status, COUNT(*) AS total FROM exyron_jobs WHERE queue = $1 GROUP BY status`
+
+const NACKED = `id = $1 AND ($2::text IS NULL OR (status = 'active' AND completion_token = $2))
+  AND ($4::text[] IS NULL OR status = ANY($4::text[]))`
 
 function nackQuery(jobId: string, opts: NackOpts = {}): [sql: string, params: unknown[]] {
   const requeue = !opts.deadLetter && opts.requeue !== false
   const error = opts.reason === undefined ? null : JSON.stringify({ message: opts.reason, retryable: requeue })
-  const params = [jobId, opts.completionToken ?? null, error]
+  const params = [jobId, opts.completionToken ?? null, error, opts.fromStatuses ?? null]
   if (!requeue) {
     const status = opts.deadLetter ? 'dead' : 'failed'
     return [`UPDATE exyron_jobs SET status = '${status}', error = $3::json WHERE ${NACKED}`, params]
   }
   return [
     `UPDATE exyron_jobs
-     SET status = 'pending', run_at = $4, attempt = attempt + 1, error = COALESCE($3::json, error)
+     SET status = 'pending', run_at = $5, attempt = attempt + 1, error = COALESCE($3::json, error)
      WHERE ${NACKED}`,
     [...params, opts.delay ? new Date(Date.now() + opts.delay) : null],
   ]
@@ -190,7 +205,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
   async connect(): Promise<void> {
     if (this.pool) return
 
-    this.pool = new Pool({
+    const pool = this.pool = new Pool({
       connectionString: this.opts.connectionString,
       host: this.opts.host,
       port: this.opts.port,
@@ -204,8 +219,25 @@ export class PostgresBackendAdapter implements BackendAdapter {
     // The pool drops that connection itself, and the next query reports the problem.
     this.pool.on('error', () => {})
 
-    // Run schema migrations
-    await this.pool.query(SCHEMA_SQL)
+    if (this.opts.skipSchemaSetup) {
+      try {
+        const { rows } = await pool.query<{ ready: boolean }>(`
+          SELECT to_regclass('exyron_jobs') IS NOT NULL
+             AND to_regclass('exyron_locks') IS NOT NULL
+             AND to_regclass('exyron_paused_queues') IS NOT NULL AS ready
+        `)
+        if (!rows[0]?.ready) {
+          throw new Error('The store holds no Exyron tables. The library creates them on its first connection.')
+        }
+      } catch (error) {
+        // Unconnected again, so that the next connect() looks for the tables once more
+        if (this.pool === pool) this.pool = null
+        await pool.end().catch(() => {})
+        throw error
+      }
+    } else {
+      await this.pool.query(SCHEMA_SQL)
+    }
   }
 
   async disconnect(): Promise<void> {
@@ -343,7 +375,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
 
   async nack(jobId: string, opts?: NackOpts): Promise<boolean | void> {
     const result = await this.getPool().query(...nackQuery(jobId, opts))
-    if (opts?.completionToken !== undefined) return (result.rowCount ?? 0) > 0
+    if (opts?.completionToken !== undefined || opts?.fromStatuses !== undefined) return (result.rowCount ?? 0) > 0
   }
 
   async returnJobs(jobs: DequeuedJob[], opts?: { countAttempt?: boolean }): Promise<string[]> {
@@ -375,6 +407,20 @@ export class PostgresBackendAdapter implements BackendAdapter {
   async isQueuePaused(queue: string): Promise<boolean> {
     const result = await this.getPool().query(`SELECT 1 FROM exyron_paused_queues WHERE queue = $1`, [queue])
     return result.rowCount === 1
+  }
+
+  async listQueues(): Promise<string[]> {
+    const result = await this.getPool().query<{ queue: string }>(LIST_QUEUES_SQL)
+    return result.rows.map(row => row.queue)
+  }
+
+  async countJobs(queue: string): Promise<JobCounts> {
+    const counts: JobCounts = { pending: 0, scheduled: 0, active: 0, completed: 0, failed: 0, dead: 0 }
+    const result = await this.getPool().query<{ status: string; total: string }>(COUNT_BY_STATUS_SQL, [queue])
+    for (const row of result.rows) {
+      if (row.status in counts) counts[row.status as keyof JobCounts] = Number(row.total)
+    }
+    return counts
   }
 
   async getJob(jobId: string): Promise<Job | null> {
@@ -441,21 +487,21 @@ export class PostgresBackendAdapter implements BackendAdapter {
     const limit = filter.limit ?? 50
     const offset = filter.offset ?? 0
 
-    const countResult = await pool.query<{ total: string }>(
-      `SELECT COUNT(*) as total FROM exyron_jobs ${whereClause}`,
-      params,
+    const result = await pool.query<JobRow & { total: string }>(
+      `WITH page AS (
+         SELECT * FROM exyron_jobs ${whereClause}
+         ORDER BY ${sortColumn} ${sortOrder}, id ${sortOrder}
+         LIMIT $${paramIndex} OFFSET $${paramIndex + 1}
+       ),
+       totals AS (SELECT COUNT(*) AS total FROM exyron_jobs ${whereClause})
+       SELECT page.*, totals.total FROM totals LEFT JOIN page ON TRUE
+       ORDER BY page.${sortColumn} ${sortOrder}, page.id ${sortOrder}`,
+      [...params, limit === Infinity ? null : limit, offset],
     )
-    const total = parseInt(countResult.rows[0]?.total ?? '0', 10)
-
-    const dataResult = await pool.query<JobRow>(
-      `SELECT * FROM exyron_jobs ${whereClause}
-       ORDER BY ${sortColumn} ${sortOrder}
-       LIMIT $${paramIndex++} OFFSET $${paramIndex++}`,
-      [...params, limit, offset],
-    )
+    const total = Number(result.rows[0]?.total ?? 0)
 
     return {
-      data: dataResult.rows.map(deserializeJobRow),
+      data: result.rows.filter(row => row.id !== null).map(deserializeJobRow),
       total,
       limit,
       offset,

@@ -32,12 +32,14 @@ function makeMockBackend(): BackendAdapter {
       return { alreadyCompleted: false }
     }),
     nack: vi.fn(async (id: string, opts?: NackOpts) => {
-      const j = jobs.get(id)
-      if (j) {
-        if (opts?.deadLetter) j.status = 'dead'
-        else if (opts?.requeue !== false) j.status = 'pending'
-        else j.status = 'failed'
+      const job = jobs.get(id)
+      if (opts?.fromStatuses && (!job || !opts.fromStatuses.includes(job.status))) return false
+      if (job) {
+        if (opts?.deadLetter) job.status = 'dead'
+        else if (opts?.requeue !== false) job.status = 'pending'
+        else job.status = 'failed'
       }
+      if (opts?.fromStatuses) return true
     }),
     getJob: vi.fn(async (id: string) => jobs.get(id) ?? null),
     listJobs: vi.fn(async (filter: JobFilter) => {
@@ -475,6 +477,46 @@ describe('Exyron', () => {
       expect(lastNackCall![1]).toEqual(expect.objectContaining({ requeue: true }))
     })
 
+    it('puts a job back through a storage that ignores the status guard and returns nothing', async () => {
+      queue.handle('dl-job', async () => { throw new Error('fatal') })
+      const replayed: string[] = []
+      queue.events.on('job:replayed', event => { replayed.push((event.data as { jobId: string }).jobId) })
+      const dead: string[] = []
+      for (let i = 0; i < 2; i++) {
+        await queue.enqueue('dl-job', { i }, { maxRetries: 1 })
+        await queue.processNext('dl-job')
+        dead.push((backend.nack as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as string)
+      }
+      expect(await backend.getJob(dead[0]!)).toMatchObject({ status: 'dead' })
+
+      // A storage written before the guard existed: it requeues the job in any state
+      ;(backend.nack as ReturnType<typeof vi.fn>).mockImplementation(async (id: string) => {
+        const job = await backend.getJob(id)
+        if (job) job.status = 'pending'
+      })
+
+      await expect(queue.retry(dead[0]!)).resolves.toMatchObject({ id: dead[0] })
+      expect(replayed).toEqual([dead[0]])
+      expect(await backend.getJob(dead[0]!)).toMatchObject({ status: 'pending' })
+
+      expect(await queue.deadLetter.replayAll()).toBe(1)
+      expect(replayed).toEqual(dead)
+      expect(await backend.getJob(dead[1]!)).toMatchObject({ status: 'pending' })
+    })
+
+    it('reports a job as refused when the storage says its guarded nack did not apply', async () => {
+      queue.handle('dl-job', async () => { throw new Error('fatal') })
+      await queue.enqueue('dl-job', {}, { maxRetries: 1 })
+      await queue.processNext('dl-job')
+      const jobId = (backend.nack as ReturnType<typeof vi.fn>).mock.calls.at(-1)![0] as string
+      const replayed: unknown[] = []
+      queue.events.on('job:replayed', event => { replayed.push(event) })
+      ;(backend.nack as ReturnType<typeof vi.fn>).mockImplementation(async () => false)
+
+      await expect(queue.retry(jobId)).rejects.toThrow(/changed state before it could be requeued/)
+      expect(replayed).toEqual([])
+    })
+
     it('deadLetter.replay() throws for non-existent job', async () => {
       await expect(queue.deadLetter.replay('nonexistent-id')).rejects.toThrow(/not found/i)
     })
@@ -496,13 +538,35 @@ describe('Exyron', () => {
       expect(count).toBeGreaterThanOrEqual(0) // depends on mock state
     })
 
-    it('deadLetter.purge() removes dead jobs', async () => {
+    it.each([true, undefined])('deadLetter.purge() counts a store response of %s as applied', async response => {
       queue.handle('dl-job', async () => { throw new Error('fatal') })
-      await queue.enqueue('dl-job', {}, { maxRetries: 1 })
+      const jobId = await queue.enqueue('dl-job', {}, { maxRetries: 1 })
       await queue.processNext('dl-job')
+      const nack = vi.mocked(backend.nack).getMockImplementation()!
+      vi.mocked(backend.nack).mockImplementationOnce(async (id, opts) => {
+        await nack(id, opts)
+        return response
+      })
 
-      const count = await queue.deadLetter.purge()
-      expect(typeof count).toBe('number')
+      expect(await queue.deadLetter.purge()).toBe(1)
+      expect(await backend.getJob(jobId)).toMatchObject({ status: 'failed' })
+    })
+
+    it.each(['pending', 'active'])('deadLetter.purge() leaves a replayed %s job alone', async status => {
+      queue.handle('dl-job', async () => { throw new Error('fatal') })
+      const jobId = await queue.enqueue('dl-job', {}, { maxRetries: 1 })
+      await queue.processNext('dl-job')
+      const list = vi.mocked(backend.listJobs).getMockImplementation()!
+      vi.mocked(backend.listJobs).mockImplementationOnce(async filter => {
+        const result = await list(filter)
+        const data = result.data.map(job => ({ ...job }))
+        await queue.deadLetter.replay(jobId)
+        if (status === 'active') await backend.dequeue('dl-job', 1)
+        return { ...result, data }
+      })
+
+      expect(await queue.deadLetter.purge()).toBe(0)
+      expect(await backend.getJob(jobId)).toMatchObject({ status })
     })
   })
 

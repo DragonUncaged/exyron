@@ -247,6 +247,15 @@ importers:
         specifier: ^12.1.0
         version: 12.1.0
     devDependencies:
+      '@exyron/backend-postgres':
+        specifier: workspace:*
+        version: link:../backend-postgres
+      '@exyron/backend-redis':
+        specifier: workspace:*
+        version: link:../backend-redis
+      '@exyron/backend-sqlite':
+        specifier: workspace:*
+        version: link:../backend-sqlite
       vitest:
         specifier: ^3.0.0
         version: 3.2.4(@types/node@25.5.0)(lightningcss@1.32.0)(tsx@4.21.0)

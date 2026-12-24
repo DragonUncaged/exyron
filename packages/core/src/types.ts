@@ -103,9 +103,16 @@ export interface NackOpts {
   /**
    * The token the job was handed out with. The nack then applies only while the job is
    * still held under it, so repeating a nack cannot take the job from its next holder.
-   * Without a token it applies to the job in any state, whoever holds it.
+   * Without a token or state guard it applies to the job in any state.
    */
   completionToken?: string
+  /**
+   * Apply only when the current status matches one of these states. A storage that
+   * does not know this guard ignores it and returns nothing. Retries, including
+   * dashboard retries, dead-letter replays and purges use this guard to check
+   * the state at the time of the write.
+   */
+  fromStatuses?: readonly JobStatus[]
 }
 
 export interface JobFilter {
@@ -115,6 +122,7 @@ export interface JobFilter {
   name?: string
   from?: Date
   to?: Date
+  /** Defaults to 50 for storage listings. Infinity returns all matches. */
   limit?: number
   offset?: number
   sortBy?: 'createdAt' | 'priority' | 'runAt'
@@ -128,6 +136,12 @@ export interface PaginatedResult<T> {
   offset: number
   hasMore: boolean
 }
+
+/**
+ * How many of a queue's jobs are in each state. A state the storage cannot count
+ * without reading the jobs is left out.
+ */
+export type JobCounts = Partial<Record<JobStatus, number>>
 
 export type AtomicOp =
   | { type: 'enqueue'; job: Job }
@@ -147,7 +161,10 @@ export interface BackendAdapter {
   enqueueBulk(jobs: Job[]): Promise<string[]>
   dequeue(queue: string, count: number): Promise<DequeuedJob[]>
   ack(jobId: string, completionToken?: string, resultJson?: string): Promise<AckResult>
-  /** A token-guarded nack returns whether it applied. A tokenless nack returns no result. */
+  /**
+   * A guarded nack returns whether it applied, including false for a missing job. Only
+   * `false` means that it did not apply: no result counts as applied.
+   */
   nack(jobId: string, opts?: NackOpts): Promise<boolean | void>
 
   getJob(jobId: string): Promise<Job | null>
@@ -228,6 +245,31 @@ export interface BackendAdapter {
   resumeQueue?(queue: string): Promise<boolean>
 
   isQueuePaused?(queue: string): Promise<boolean>
+
+  /**
+   * Names of the queues that hold jobs, in no particular order. A storage may go on
+   * listing a queue after its last job is gone. Implement this and `countJobs`, or neither.
+   */
+  listQueues?(): Promise<string[]>
+
+  /**
+   * How many jobs of a queue are in each state, found without reading the jobs.
+   * A state this storage can count is always present, as 0 when the queue has no such
+   * job. A state it cannot count that way is left out.
+   */
+  countJobs?(queue: string): Promise<JobCounts>
+}
+
+// === Replay Types ===
+
+export interface ReplayOpts {
+  /** Check and report as usual, but leave every job as it is */
+  dryRun?: boolean
+}
+
+export interface ReplayAllOpts extends ReplayOpts {
+  /** Called with each job as it was before it is put back, or would be in a dry run */
+  onJob?: (job: Job) => void
 }
 
 // === Event Types ===

@@ -200,7 +200,7 @@ The event bus provides decoupled communication between the kernel, plugins, and 
 | `job:retry` | `{ jobId, queue, name, attempt, delay, error }` | Job requeued for retry |
 | `job:dead` | `{ jobId, queue, name, error, attempt }` | Job moved to dead letter |
 | `job:requeued` | `{ jobId, queue, name, reason? }` | Job requeued by middleware, or by shutdown (`reason: 'shutdown-timeout'`) |
-| `job:replayed` | `{ jobId, queue, name }` | Dead letter replayed |
+| `job:replayed` | `{ jobId, queue, name }` | Dead letter replayed, or failed job retried |
 
 ### Wildcard Subscriptions
 

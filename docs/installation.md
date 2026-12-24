@@ -119,9 +119,11 @@ pnpm add --workspace @exyron/plugin-offline-sync        # Offline-first with syn
 ### CLI Tools
 
 ```bash
-# From the repo root: migrate, audit and replay commands
+# From the repo root: inspect queues and jobs, retry failed jobs, replay dead letters
 node packages/cli/dist/index.js --help
 ```
+
+See [Command-Line Tool](cli.md) for the commands.
 
 ---
 
