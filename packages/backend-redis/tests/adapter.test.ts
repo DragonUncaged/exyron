@@ -251,17 +251,21 @@ describe.skipIf(!REDIS_URL)('RedisBackendAdapter – real Redis', () => {
   afterEach(async () => {
     // Clean up all test keys
     const client = (adapter as unknown as Record<string, unknown>)['client'] as Redis
-    if (client) {
-      let cursor = '0'
-      do {
-        const [next, keys] = await client.scan(cursor, 'MATCH', `${testPrefix}:*`, 'COUNT', 100)
-        cursor = next
-        if (keys.length > 0) {
-          await client.del(...keys)
-        }
-      } while (cursor !== '0')
+    try {
+      if (client) {
+        let cursor = '0'
+        do {
+          const [next, keys] = await client.scan(cursor, 'MATCH', `${testPrefix}:*`, 'COUNT', 100)
+          cursor = next
+          if (keys.length > 0) {
+            await client.del(...keys)
+          }
+        } while (cursor !== '0')
+      }
+    } finally {
+      // Also when the clean-up failed, or the connection would stay open
+      await adapter.disconnect().catch(() => client?.disconnect())
     }
-    await adapter.disconnect()
   })
 
   // 1. healthCheck

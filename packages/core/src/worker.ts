@@ -242,7 +242,8 @@ export class WorkerPool {
           lastScheduledPoll = Date.now()
         }
 
-        // Periodically check for stale active jobs (every 30 seconds)
+        // Every 30 seconds, take back the jobs of workers that are gone: the storage
+        // decides by who still confirms holding a job, not by how long the job has run
         if (Date.now() - lastStaleCheck > 30_000) {
           if (this.backend.recoverStaleJobs) {
             try {
