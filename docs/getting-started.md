@@ -149,9 +149,11 @@ q.startWorker('email.send', {
 // Enqueue jobs -- the worker picks them up automatically
 await q.enqueue('email.send', { to: 'alice@example.com', subject: 'Hello' })
 
-// Graceful shutdown (stops all workers, then the queue)
+// Graceful shutdown: running jobs get up to 25 seconds, unstarted ones go back to the queue
 await q.stop()
 ```
+
+To stop on SIGTERM, change the time limit or pause a single queue, see [Shutdown and Pausing](deployment.md#shutdown-and-pausing).
 
 **When to use which:**
 

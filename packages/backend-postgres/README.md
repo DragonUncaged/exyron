@@ -37,6 +37,10 @@ await q.start()
 | `ssl` | `boolean` | `false` | Enable SSL |
 | `max` | `number` | `10` | Connection pool size |
 
+## Pausing
+
+Paused queues are kept in the `exyron_paused_queues` table. `q.start()` adds it to existing databases, so the first start after upgrading needs permission to create tables. See [Shutdown and Pausing](../../docs/deployment.md#shutdown-and-pausing).
+
 ## When to Use
 
 - Enterprise applications with ACID requirements

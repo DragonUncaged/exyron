@@ -336,4 +336,4 @@ q.use(crashRecovery({
 
 ### Graceful Shutdown
 
-On `q.stop()`, the plugin closes the WAL file. The `shutdownTimeout` option controls how long to wait for in-flight jobs to complete before force-stopping.
+On `q.stop()`, the plugin closes the WAL file. How long running jobs get to finish is set by [`q.stop({ timeout })`](../deployment.md#shutting-down); the plugin's own `shutdownTimeout` option has no effect.

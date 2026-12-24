@@ -148,6 +148,15 @@ importers:
         specifier: ^3.24.0
         version: 3.25.76
 
+  examples/18-graceful-shutdown:
+    dependencies:
+      '@exyron/backend-sqlite':
+        specifier: workspace:*
+        version: link:../../packages/backend-sqlite
+      '@exyron/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+
   examples/basic:
     dependencies:
       '@exyron/backend-sqlite':
