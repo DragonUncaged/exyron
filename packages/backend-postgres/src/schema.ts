@@ -1,5 +1,4 @@
-// IF NOT EXISTS does not make concurrent CREATEs safe, so processes starting at the
-// same moment take turns. The lock ends with the implicit transaction of this script.
+// Made by spec/build.mjs from spec/sql/postgres.sql. Do not edit it here: edit the source and run `pnpm spec`.
 export const SCHEMA_SQL = `
 SELECT pg_advisory_xact_lock(hashtext('exyron_schema'));
 

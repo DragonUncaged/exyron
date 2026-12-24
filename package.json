@@ -10,6 +10,8 @@
     "build": "turbo run build",
     "test": "turbo run test",
     "lint": "turbo run lint",
+    "spec": "node spec/build.mjs",
+    "spec:vectors": "node spec/vectors.mjs",
     "clean": "turbo run clean",
     "release": "bumpcraft release",
     "release:dry": "bumpcraft release --dry-run",

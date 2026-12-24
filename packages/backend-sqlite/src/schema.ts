@@ -1,3 +1,4 @@
+// Made by spec/build.mjs from spec/sql/sqlite.sql. Do not edit it here: edit the source and run `pnpm spec`.
 export const SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS jobs (
   id TEXT PRIMARY KEY,
