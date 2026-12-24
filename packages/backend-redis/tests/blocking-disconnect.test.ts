@@ -27,6 +27,10 @@ vi.mock('ioredis', async () => {
         return new Promise((_, reject) => { this.rejectConnect = reject })
       }
 
+      defineCommand(): void {}
+
+      async claimJobs(): Promise<[]> { return [] }
+
       async quit(): Promise<void> {}
 
       disconnect(): void {
@@ -43,6 +47,8 @@ it('closes a blocking connection that never became ready', async () => {
   try {
     await backend.connect()
     const claim = backend.blockingDequeue('work', 60_000).catch(() => [])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(connections.blocking).toBeDefined()
     let disconnected = false
     const stopping = backend.disconnect().then(() => { disconnected = true })
     await vi.advanceTimersByTimeAsync(6000)

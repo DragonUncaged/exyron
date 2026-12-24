@@ -182,15 +182,17 @@ export interface BackendAdapter {
   ackAndFetch?(jobId: string, completionToken: string | undefined, queue: string, resultJson?: string): Promise<{ ackResult: AckResult; nextJob: DequeuedJob | null }>
 
   /**
-   * Recover stale active jobs that have been running longer than maxAgeMs.
-   * Moves them back to the ready queue for re-processing.
+   * Recover the active jobs of workers that are gone: jobs that no live process has
+   * confirmed holding for maxAgeMs. How long a job has been running must not count,
+   * or a slow job would run twice. Moves them back to the queue for re-processing.
    * Returns the IDs of recovered jobs.
    */
   recoverStaleJobs?(queue: string, maxAgeMs: number): Promise<string[]>
 
   /**
-   * Put active jobs back in their queue, ahead of newer jobs. A job whose completion
-   * token no longer matches is held by someone else and must be left alone.
+   * Put active jobs back in their queue, ahead of newer jobs. They are given in the
+   * order they were fetched and should come out again in that order. A job whose
+   * completion token no longer matches is held by someone else and must be left alone.
    * `countAttempt` uses up one attempt; without it the job keeps the count it had.
    * Returns the IDs of the jobs that were put back.
    */
