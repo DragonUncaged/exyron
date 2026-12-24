@@ -33,7 +33,11 @@ async function openStorage() {
 }
 
 describeLifecycle('Postgres', openStorage, { skip: !POSTGRES_URL })
-describeStorage('Postgres', openStorage, { skip: !POSTGRES_URL })
+describeStorage('Postgres', openStorage, {
+  skip: !POSTGRES_URL,
+  counts: ['pending', 'scheduled', 'active', 'completed', 'failed', 'dead'],
+  countsWaitingRetries: true,
+})
 
 describe.skipIf(!POSTGRES_URL)('Postgres: database from an earlier version', () => {
   it('gains pausing without losing its jobs, even when many processes start at once', async () => {
@@ -75,6 +79,33 @@ describe.skipIf(!POSTGRES_URL)('Postgres: database from an earlier version', () 
       expect(await adapter.healthCheck()).toBe(true)
     } finally {
       await adapter.disconnect()
+      await db.remove()
+    }
+  })
+})
+
+describe.skipIf(!POSTGRES_URL)('Postgres: a database without the tables, opened with skipSchemaSetup', () => {
+  it('looks for the tables on every connect, and connects once they are there', async () => {
+    const db = await tempSchema()
+    const adapter = new PostgresBackendAdapter({ connectionString: db.connectionString, max: 1, skipSchemaSetup: true })
+    const library = new PostgresBackendAdapter({ connectionString: db.connectionString, max: 1 })
+    try {
+      await expect(adapter.connect()).rejects.toThrow('The store holds no Exyron tables.')
+      await expect(adapter.connect()).rejects.toThrow('The store holds no Exyron tables.')
+      expect(await adapter.healthCheck()).toBe(false)
+      await expect(adapter.listQueues()).rejects.toThrow(/not connected/i)
+      // The pools of the two refused attempts are closed
+      await until(async () => {
+        const { rows } = await db.admin.query('SELECT 1 FROM pg_stat_activity WHERE application_name = $1', [db.schema])
+        return rows.length === 0
+      }, 'the refused connections are closed')
+
+      await library.connect()
+      await adapter.connect()
+      expect(await adapter.healthCheck()).toBe(true)
+      expect(await adapter.listQueues()).toEqual([])
+    } finally {
+      await Promise.all([adapter.disconnect(), library.disconnect()])
       await db.remove()
     }
   })

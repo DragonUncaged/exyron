@@ -18,6 +18,11 @@
       "env": ["REDIS_URL"],
       "cache": false
     },
+    "@exyron/cli#test": {
+      "dependsOn": ["build"],
+      "env": ["REDIS_URL", "POSTGRES_URL"],
+      "cache": false
+    },
     "@exyron/core#test": {
       "dependsOn": ["build"],
       "env": ["REDIS_URL"],

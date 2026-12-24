@@ -22,9 +22,26 @@
     "commander": "^12.1.0"
   },
   "devDependencies": {
+    "@exyron/backend-postgres": "workspace:*",
+    "@exyron/backend-redis": "workspace:*",
+    "@exyron/backend-sqlite": "workspace:*",
     "vitest": "^3.0.0"
   },
   "peerDependencies": {
+    "@exyron/backend-postgres": "workspace:*",
+    "@exyron/backend-redis": "workspace:*",
+    "@exyron/backend-sqlite": "workspace:*",
     "@exyron/core": "workspace:*"
+  },
+  "peerDependenciesMeta": {
+    "@exyron/backend-postgres": {
+      "optional": true
+    },
+    "@exyron/backend-redis": {
+      "optional": true
+    },
+    "@exyron/backend-sqlite": {
+      "optional": true
+    }
   }
 }

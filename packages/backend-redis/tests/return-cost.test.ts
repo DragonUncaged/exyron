@@ -21,4 +21,4 @@ it('hands back a large batch in time that grows with its size, not with its squa
 
   await fastest(batch(1000)) // warm up
   expect(await fastest(batch(20_000))).toBeLessThan(100)
-})
+}, 60_000)

@@ -9,6 +9,7 @@ import type {
   DequeuedJob,
   AckResult,
   NackOpts,
+  JobCounts,
   JobFilter,
   PaginatedResult,
   AtomicOp,
@@ -155,6 +156,11 @@ export function deserializeJobFromHash(hash: JobHash): Job {
   }
 }
 
+/** Text as a literal in a MATCH pattern: `*`, `?`, `[`, `]` and the backslash stand for themselves. */
+function literalPattern(text: string): string {
+  return text.replace(/[\\*?[\]]/g, '\\$&')
+}
+
 export function computePendingScore(priority: number, arrival: number | Date): number {
   return (-priority * 1e13) + Number(arrival)
 }
@@ -169,7 +175,7 @@ local now_ms = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
 
 const LUA_ARRIVAL = `
 local function next_arrival(seq_key)
-  local next = redis.call('INCR', seq_key)
+  local next = redis.call('INCRBY', seq_key, 1)
   if next < 9007199254740992 then return string.format('%019d', next) end
   local seq = redis.call('GET', seq_key)
   return string.rep('0', 19 - #seq) .. seq
@@ -178,6 +184,11 @@ end
 local function ordered_member(arrival, id)
   return arrival .. ':' .. id
 end
+`
+
+/** The arrival number of the first job a queue takes in. */
+const LUA_FIRST_ARRIVAL = `
+local FIRST_ARRIVAL = '0000000000000000001'
 `
 
 const LUA_MEMBER_ID = `
@@ -542,9 +553,24 @@ if member then redis.call('ZREM', priority_key, member) end
 return {1, id, token, activation_data(data, ARGV[2], token)}
 `
 
+/**
+ * The dead set that lists a record about to be replaced, if that record is dead.
+ * `previous` is its `_arrival`, `status`, `_scheduled_member` and `queue`.
+ */
+const LUA_REPLACED = `
+local function replaced_dead_key(prefix, previous)
+  if previous[2] == 'dead' and previous[4] then return prefix .. previous[4] .. ':dead' end
+end
+`
+
+// With `replacing`, returns the dead set the caller takes the job out of once it has
+// stored the new record.
 const LUA_SCHEDULE = `
-local function schedule(hash_key, scheduled_key, seq_key, prefix, run_at, id)
+${LUA_REPLACED}
+local function schedule(hash_key, scheduled_key, seq_key, prefix, run_at, id, replacing)
   local previous = redis.call('HMGET', hash_key, '_arrival', 'status', '_scheduled_member', 'queue')
+  local dead_key = replacing and replaced_dead_key(prefix, previous)
+  if dead_key then require_type(dead_key, 'zset') end
   local member = ordered_member(next_arrival(seq_key), id)
   redis.call('ZADD', scheduled_key, run_at, member)
   if previous[3] then
@@ -554,6 +580,7 @@ local function schedule(hash_key, scheduled_key, seq_key, prefix, run_at, id)
     remove_previous_ready(queue_prefix .. ':ready', queue_prefix .. ':priority', id, previous)
   end
   redis.call('HSET', hash_key, '_scheduled_member', member)
+  return dead_key
 end
 `
 
@@ -562,7 +589,8 @@ end
 // sorted set if delayed
 // KEYS[1] = hash key, KEYS[2] = key prefix
 // ARGV[1] = jobId, ARGV[2] = mode (requeue|dead|fail), ARGV[3] = error json
-// ARGV[4] = delay ms, ARGV[5] = now ms, ARGV[6] = completion token
+// ARGV[4] = delay ms, ARGV[5] = now ms, ARGV[6] = allowed statuses JSON or empty
+// ARGV[7] = optional completion token
 export const NACK_SCRIPT = `
 local hash_key = KEYS[1]
 local prefix = KEYS[2]
@@ -574,17 +602,28 @@ local now_ms = tonumber(ARGV[5])
 ${LUA_READY}
 ${LUA_SCHEDULE}
 
-local job = redis.call('HMGET', hash_key, 'queue', 'status', 'completion_token')
+local job = redis.call('HMGET', hash_key, 'queue', 'status', 'completion_token', '_arrival', '_scheduled_member')
 if not job[1] then return 0 end
-if ARGV[6] and (job[2] ~= 'active' or job[3] ~= ARGV[6]) then return 0 end
+local token = ARGV[7]
+if token and (token == '' or job[2] ~= 'active' or job[3] ~= token) then return 0 end
+if ARGV[6] and ARGV[6] ~= '' then
+  local matches = false
+  for _, status in ipairs(cjson.decode(ARGV[6])) do
+    if status == job[2] then matches = true break end
+  end
+  if not matches then return 0 end
+end
 
 local queue_prefix = prefix .. job[1]
 local active_key = queue_prefix .. ':active'
 require_type(active_key, 'zset')
 
+local dead_key = queue_prefix .. ':dead'
+local leaving_dead = job[2] == 'dead' and mode ~= 'dead'
+if leaving_dead or mode == 'dead' then require_type(dead_key, 'zset') end
+
 if mode == 'dead' then
-  local dead_key = queue_prefix .. ':dead'
-  require_type(dead_key, 'zset')
+  require_type(queue_prefix .. ':events:stream', 'stream')
   local ts = redis.call('TIME')[1]
   local event = cjson.encode({event='failed', jobId=job_id, error=error_json, ts=ts})
   redis.call('XADD', queue_prefix .. ':events:stream', 'MAXLEN', '~', 500, '*', 'event', 'failed', 'jobId', job_id, 'error', error_json)
@@ -597,39 +636,72 @@ end
 
 if mode == 'fail' then
   redis.call('HSET', hash_key, 'status', 'failed', 'error', error_json)
+  if leaving_dead then redis.call('ZREM', dead_key, job_id) end
   redis.call('ZREM', active_key, job_id)
   return 1
 end
 
 local attempt = tonumber(redis.call('HGET', hash_key, 'attempt') or '1') + 1
 local priority = job_priority(redis.call('HGET', hash_key, 'priority'))
+local ready_key = queue_prefix .. ':ready'
+local priority_key = queue_prefix .. ':priority'
+local scheduled_key = prefix .. 'scheduled'
 local run_at = ''
 if delay_ms > 0 then
+  require_type(scheduled_key, 'zset')
+  require_type(prefix .. 'scheduled-seq', 'string')
+  if job[4] and job[2] == 'pending' and not job[5] then
+    require_type(ready_key, 'list')
+    require_type(priority_key, 'zset')
+  end
   run_at = string.format('%.0f', now_ms + delay_ms)
-  schedule(hash_key, prefix .. 'scheduled', prefix .. 'scheduled-seq', prefix, run_at, job_id)
+  schedule(hash_key, scheduled_key, prefix .. 'scheduled-seq', prefix, run_at, job_id)
 else
-  arrive(hash_key, queue_prefix .. ':seq', queue_prefix .. ':ready', queue_prefix .. ':priority', priority, job_id, prefix .. 'scheduled')
+  require_type(queue_prefix .. ':seq', 'string')
+  require_type(ready_key, 'list')
+  require_type(priority_key, 'zset')
+  if job[5] then require_type(scheduled_key, 'zset') end
+  arrive(hash_key, queue_prefix .. ':seq', ready_key, priority_key, priority, job_id, scheduled_key)
 end
 redis.call('HSET', hash_key, 'status', 'pending', 'attempt', tostring(attempt), 'run_at', run_at)
 if error_json ~= '' then redis.call('HSET', hash_key, 'error', error_json) end
+if leaving_dead then redis.call('ZREM', dead_key, job_id) end
 redis.call('ZREM', active_key, job_id)
 return 1
 `
 
-// Store one job and append it to the ready queue.
-// KEYS: job hash, arrival counter, ready list, priority sorted set, scheduled sorted set
+// Store one job and append it to the ready queue. The first job of a queue also puts the
+// queue's name, which is one of the job's fields, in the set of queue names. A dead record
+// stored under the same ID leaves the dead set of its queue.
+// KEYS: job hash, arrival counter, ready list, priority sorted set, scheduled sorted set,
+// set of queue names, key prefix
 // ARGV: job ID, priority, then hash field/value pairs
 const ENQUEUE_ONE_SCRIPT = `
 ${LUA_READY}
-local key, seq_key, ready_key, priority_key, scheduled_key = unpack(KEYS)
+${LUA_FIRST_ARRIVAL}
+${LUA_REPLACED}
+local key, seq_key, ready_key, priority_key, scheduled_key, queues_key, prefix = unpack(KEYS)
 local id = ARGV[1]
 local priority = job_priority(ARGV[2])
 local arrival = next_arrival(seq_key)
-local previous
+if arrival == FIRST_ARRIVAL then
+  for i = 3, #ARGV, 2 do
+    if ARGV[i] == 'queue' then
+      local registration = redis.pcall('SADD', queues_key, ARGV[i + 1])
+      if type(registration) == 'table' and registration.err then
+        redis.call('INCRBY', seq_key, -1)
+        return registration
+      end
+    end
+  end
+end
+local previous, dead_key
 if redis.call('EXISTS', key) == 1 then
-  previous = redis.call('HMGET', key, '_arrival', 'status', '_scheduled_member')
+  previous = redis.call('HMGET', key, '_arrival', 'status', '_scheduled_member', 'queue')
   require_type(ready_key, 'list')
   require_type(priority_key, 'zset')
+  dead_key = replaced_dead_key(prefix, previous)
+  if dead_key then require_type(dead_key, 'zset') end
 elseif priority == 0 then
   require_type(ready_key, 'list')
 else
@@ -645,15 +717,20 @@ if priority == 0 then
 else
   add_ordered(priority_key, priority, arrival, id)
 end
+if dead_key then redis.call('ZREM', dead_key, id) end
 return 1
 `
 
-// Store a chunk of jobs and append them to the ready indexes.
-// KEYS: job hash prefix, arrival counter, ready list, priority sorted set, scheduled sorted set
+// Store a chunk of jobs and append them to the ready indexes. The first jobs of a queue also
+// put the queue's name, which is one of the fields of each job, in the set of queue names. A
+// dead record stored under the ID of one of the jobs leaves the dead set of its queue.
+// KEYS: job hash prefix, arrival counter, ready list, priority sorted set, scheduled sorted set,
+// set of queue names, key prefix
 // ARGV: hash field count and names, then repeated job ID, priority and hash values
 export const ENQUEUE_SCRIPT = `
 ${LUA_READY}
-local hash_prefix, seq_key, ready_key, priority_key, scheduled_key = unpack(KEYS)
+${LUA_REPLACED}
+local hash_prefix, seq_key, ready_key, priority_key, scheduled_key, queues_key, prefix = unpack(KEYS)
 local field_count = tonumber(ARGV[1])
 local stride = field_count + 2
 local count = (#ARGV - field_count - 1) / stride
@@ -661,7 +738,17 @@ local fields = {'_arrival', ''}
 for j = 1, field_count do fields[2 * j + 1] = ARGV[j + 1] end
 require_type(ready_key, 'list')
 require_type(priority_key, 'zset')
-redis.call('INCRBY', seq_key, count)
+if redis.call('INCRBY', seq_key, count) == count then
+  for j = 1, field_count do
+    if ARGV[j + 1] == 'queue' then
+      local registration = redis.pcall('SADD', queues_key, ARGV[field_count + j + 3])
+      if type(registration) == 'table' and registration.err then
+        redis.call('INCRBY', seq_key, -count)
+        return registration
+      end
+    end
+  end
+end
 local last = redis.call('GET', seq_key)
 local high = tonumber(string.sub(last, 1, -10)) or 0
 local low = tonumber(string.sub(last, -9)) - count
@@ -688,21 +775,28 @@ for i = field_count + 2, #ARGV, stride do
     arrival = string.format('%010d%09d', high, low)
   end
 
-  if kind ~= 'none' and kind ~= 'hash' then
+  local previous, dead_key, wrong
+  if kind == 'hash' then
+    flush()
+    previous = redis.call('HMGET', key, '_arrival', 'status', '_scheduled_member', 'queue')
+    dead_key = replaced_dead_key(prefix, previous)
+    local dead_kind = dead_key and redis.call('TYPE', dead_key).ok
+    if dead_kind and dead_kind ~= 'zset' and dead_kind ~= 'none' then wrong = dead_key .. ' must be a zset' end
+  elseif kind ~= 'none' then
+    wrong = key .. ' must be a hash'
+  end
+
+  if wrong then
     table.insert(failures, id)
-    table.insert(failures, 'WRONGTYPE ' .. key .. ' must be a hash')
+    table.insert(failures, 'WRONGTYPE ' .. wrong)
   else
-    local previous
-    if kind == 'hash' then
-      flush()
-      previous = redis.call('HMGET', key, '_arrival', 'status', '_scheduled_member')
-    end
     fields[2] = arrival
     for j = 1, field_count do fields[2 * j + 2] = ARGV[i + j + 1] end
     redis.call('HSET', key, unpack(fields))
     if previous then
       leave_scheduled(key, scheduled_key, previous[3])
       remove_previous_ready(ready_key, priority_key, id, previous)
+      if dead_key then redis.call('ZREM', dead_key, id) end
     end
     if priority == 0 then
       table.insert(ready, id)
@@ -716,14 +810,19 @@ flush()
 return failures
 `
 
-// Store a delayed job and register it for promotion.
-// KEYS: job hash, scheduled sorted set, scheduled arrival counter, key prefix
-// ARGV: due time (ms), job ID, then job hash field/value pairs
+// Store a delayed job and register it for promotion. A queue has no counter that tells its
+// first delayed job apart, so the caller says when the queue's name is to go in the set of
+// queue names. A dead record stored under the same ID leaves the dead set of its queue.
+// KEYS: job hash, scheduled sorted set, scheduled arrival counter, key prefix, set of queue names
+// ARGV: due time (ms), job ID, the queue's name or an empty string once the caller has had
+// it stored, then job hash field/value pairs
 const SCHEDULE_SCRIPT = `
 ${LUA_READY}
 ${LUA_SCHEDULE}
-schedule(KEYS[1], KEYS[2], KEYS[3], KEYS[4], ARGV[1], ARGV[2])
-redis.call('HSET', KEYS[1], 'run_at', ARGV[1], unpack(ARGV, 3))
+if ARGV[3] ~= '' then redis.call('SADD', KEYS[5], ARGV[3]) end
+local dead_key = schedule(KEYS[1], KEYS[2], KEYS[3], KEYS[4], ARGV[1], ARGV[2], true)
+redis.call('HSET', KEYS[1], 'run_at', ARGV[1], unpack(ARGV, 4))
+if dead_key then redis.call('ZREM', dead_key, ARGV[2]) end
 return 1
 `
 
@@ -851,15 +950,15 @@ end
 `
 
 const REDIS_SCRIPTS = {
-  enqueueJob: { lua: ENQUEUE_ONE_SCRIPT, numberOfKeys: 5 },
-  enqueueJobs: { lua: ENQUEUE_SCRIPT, numberOfKeys: 5 },
+  enqueueJob: { lua: ENQUEUE_ONE_SCRIPT, numberOfKeys: 7 },
+  enqueueJobs: { lua: ENQUEUE_SCRIPT, numberOfKeys: 7 },
   claimJobs: { lua: DEQUEUE_SCRIPT, numberOfKeys: 5 },
   activateJob: { lua: ACTIVATE_SCRIPT, numberOfKeys: 6 },
   ackJob: { lua: ACK_SCRIPT, numberOfKeys: 2 },
   ackAndClaim: { lua: ACK_AND_FETCH_SCRIPT, numberOfKeys: 7 },
   nackJob: { lua: NACK_SCRIPT, numberOfKeys: 2 },
   returnHeldJobs: { lua: RETURN_JOBS_SCRIPT, numberOfKeys: 4 },
-  scheduleJob: { lua: SCHEDULE_SCRIPT, numberOfKeys: 4 },
+  scheduleJob: { lua: SCHEDULE_SCRIPT, numberOfKeys: 5 },
   promoteJobs: { lua: POLL_SCHEDULED_SCRIPT, numberOfKeys: 3 },
   releaseOwnedLock: { lua: RELEASE_LOCK_SCRIPT, numberOfKeys: 1 },
   updateHeldJob: { lua: UPDATE_HELD_JOB_SCRIPT, numberOfKeys: 1 },
@@ -890,6 +989,8 @@ export class RedisBackendAdapter implements BackendAdapter {
   private readonly held = new Map<string, { queue: string; token: string }>()
   private confirmTimer: ReturnType<typeof setInterval> | undefined
   private confirming = false
+  /** Queues whose name this connection has had stored while scheduling a job */
+  private readonly listed = new Set<string>()
   private readonly opts: RedisAdapterOpts
   private readonly prefix: string
 
@@ -935,8 +1036,21 @@ export class RedisBackendAdapter implements BackendAdapter {
     return `${this.prefix}:${queue}:processing`
   }
 
+  /** Dead sorted set: ids of dead-lettered jobs, scored with the time they died */
+  private deadKey(queue: string): string {
+    return `${this.prefix}:${queue}:dead`
+  }
+
   private scheduledKey(): string {
     return `${this.prefix}:scheduled`
+  }
+
+  /**
+   * Set of the names of the queues that hold jobs. Like the set of paused queues, no
+   * queue, job or lock name can produce this key.
+   */
+  private queuesKey(): string {
+    return `${this.prefix}:queues`
   }
 
   /**
@@ -993,6 +1107,7 @@ export class RedisBackendAdapter implements BackendAdapter {
     clearInterval(this.confirmTimer)
     this.confirmTimer = undefined
     this.held.clear()
+    this.listed.clear()
 
     // Close the single blocking client first
     if (blockingClient) {
@@ -1018,7 +1133,7 @@ export class RedisBackendAdapter implements BackendAdapter {
     const fields = Object.keys(firstHash)
     const args = [
       this.jobHashPrefix(), this.seqKey(first.queue), this.readyKey(first.queue), this.priorityKey(first.queue),
-      this.scheduledKey(), String(fields.length), ...fields,
+      this.scheduledKey(), this.queuesKey(), this.keyPrefix(), String(fields.length), ...fields,
     ]
     for (let i = 0; i < jobs.length; i++) {
       const job = jobs[i]!
@@ -1037,7 +1152,7 @@ export class RedisBackendAdapter implements BackendAdapter {
     try {
       await client.enqueueJob(
         this.jobKey(job.id), this.seqKey(job.queue), this.readyKey(job.queue), this.priorityKey(job.queue),
-        this.scheduledKey(), ...args,
+        this.scheduledKey(), this.queuesKey(), this.keyPrefix(), ...args,
       )
     } catch (error) {
       throw new Error(`Failed to enqueue job "${job.id}": ${(error as Error).message}`, { cause: error })
@@ -1174,7 +1289,9 @@ export class RedisBackendAdapter implements BackendAdapter {
     const mode = opts?.deadLetter ? 'dead' : (opts?.requeue === false ? 'fail' : 'requeue')
     const error = opts?.reason !== undefined ? JSON.stringify({ message: opts.reason, retryable: mode === 'requeue' }) : ''
     const delay = opts?.delay ?? 0
-    this.letGo(jobId, token)
+    const fromStatuses = opts?.fromStatuses
+    const heldToken = fromStatuses === undefined ? undefined : this.held.get(jobId)?.token
+    if (fromStatuses === undefined) this.letGo(jobId, token)
 
     const applied = await client.nackJob(
       this.jobKey(jobId),
@@ -1184,9 +1301,11 @@ export class RedisBackendAdapter implements BackendAdapter {
       error,
       String(delay),
       String(Date.now()),
+      fromStatuses === undefined ? '' : JSON.stringify(fromStatuses),
       ...(token === undefined ? [] : [token]),
     )
-    if (token !== undefined) return applied === 1
+    if (fromStatuses !== undefined && applied === 1 && heldToken) this.letGo(jobId, token ?? heldToken)
+    if (token !== undefined || fromStatuses !== undefined) return applied === 1
   }
 
   async returnJobs(jobs: DequeuedJob[], opts?: { countAttempt?: boolean }): Promise<string[]> {
@@ -1227,6 +1346,30 @@ export class RedisBackendAdapter implements BackendAdapter {
     return await this.getClient().sismember(this.pausedKey(), queue) === 1
   }
 
+  async listQueues(): Promise<string[]> {
+    return await this.getClient().smembers(this.queuesKey()) as string[]
+  }
+
+  /**
+   * The sizes of the queue's own structures. Completed and failed jobs are in none,
+   * and delayed jobs of all queues share one set, so those states are left out. A
+   * retry that waits for its delay is among the delayed jobs and counts nowhere.
+   */
+  async countJobs(queue: string): Promise<JobCounts> {
+    const replies = await this.getClient().multi()
+      .llen(this.readyKey(queue))
+      .zcard(this.priorityKey(queue))
+      .llen(this.processingKey(queue))
+      .zcard(this.activeKey(queue))
+      .zcard(this.deadKey(queue))
+      .exec() as Array<[Error | null, number]>
+    const [ready, ordered, parked, active, dead] = replies.map(([error, size]) => {
+      if (error) throw error
+      return size
+    }) as [number, number, number, number, number]
+    return { pending: ready + ordered + parked, active, dead }
+  }
+
   async getJob(jobId: string): Promise<Job | null> {
     const client = this.getClient()
     const hashData = await client.hgetall(this.jobKey(jobId))
@@ -1239,17 +1382,50 @@ export class RedisBackendAdapter implements BackendAdapter {
     const limit = filter.limit ?? 50
     const offset = filter.offset ?? 0
 
-    // SCAN all job keys and filter in memory
+    const sortBy = filter.sortBy ?? 'createdAt'
+    const sortOrder = filter.sortOrder ?? 'desc'
+
+    const compare = (a: Job, b: Job): number => {
+      let aVal: number
+      let bVal: number
+
+      if (sortBy === 'priority') {
+        aVal = a.priority
+        bVal = b.priority
+      } else if (sortBy === 'runAt') {
+        aVal = a.runAt?.getTime() ?? 0
+        bVal = b.runAt?.getTime() ?? 0
+      } else {
+        aVal = a.createdAt.getTime()
+        bVal = b.createdAt.getTime()
+      }
+
+      // The id settles ties, so that one page starts exactly where the page before it ended
+      const order = aVal - bVal || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+      return sortOrder === 'asc' ? order : -order
+    }
+    const capacity = offset + limit
+    const bounded = Number.isSafeInteger(capacity) && capacity >= 0 && offset >= 0 && limit >= 0
+    let total = 0
+
+    // SCAN all job keys and filter in memory. The pattern also matches the keys of a queue
+    // named `job`, which are no hashes, and the jobs of a key space nested under this one.
     const allJobs: Job[] = []
+    const hashPrefix = this.jobHashPrefix()
+    const pattern = `${literalPattern(hashPrefix)}*`
+    /** The keys counted so far: a scan may return a key more than once */
+    const counted = new Set<string>()
     let cursor = '0'
 
     do {
-      const [nextCursor, keys] = await client.scan(cursor, 'MATCH', `${this.prefix}:job:*`, 'COUNT', 100)
+      const [nextCursor, keys] = await client.scan(cursor, 'MATCH', pattern, 'COUNT', 100, 'TYPE', 'hash')
       cursor = nextCursor
 
       for (const key of keys) {
+        if (counted.has(key)) continue
         const hashData = await client.hgetall(key)
-        if (!hashData || Object.keys(hashData).length === 0) continue
+        // A job record names the ID its key ends in
+        if (!hashData || hashData['id'] !== key.slice(hashPrefix.length)) continue
 
         const job = deserializeJobFromHash(hashData)
 
@@ -1267,33 +1443,18 @@ export class RedisBackendAdapter implements BackendAdapter {
         if (filter.from && job.createdAt < filter.from) continue
         if (filter.to && job.createdAt > filter.to) continue
 
+        counted.add(key)
+        total++
+        if (bounded && capacity === 0) continue
         allJobs.push(job)
+        if (bounded && allJobs.length >= capacity * 2) {
+          allJobs.sort(compare)
+          allJobs.length = capacity
+        }
       }
     } while (cursor !== '0')
 
-    // Sort
-    const sortBy = filter.sortBy ?? 'createdAt'
-    const sortOrder = filter.sortOrder ?? 'desc'
-
-    allJobs.sort((a, b) => {
-      let aVal: number
-      let bVal: number
-
-      if (sortBy === 'priority') {
-        aVal = a.priority
-        bVal = b.priority
-      } else if (sortBy === 'runAt') {
-        aVal = a.runAt?.getTime() ?? 0
-        bVal = b.runAt?.getTime() ?? 0
-      } else {
-        aVal = a.createdAt.getTime()
-        bVal = b.createdAt.getTime()
-      }
-
-      return sortOrder === 'asc' ? aVal - bVal : bVal - aVal
-    })
-
-    const total = allJobs.length
+    allJobs.sort(compare)
     const data = allJobs.slice(offset, offset + limit)
 
     return {
@@ -1313,15 +1474,19 @@ export class RedisBackendAdapter implements BackendAdapter {
       runAt,
     }
 
+    const unlisted = !this.listed.has(job.queue)
     await client.scheduleJob(
       this.jobKey(job.id),
       this.scheduledKey(),
       `${this.prefix}:scheduled-seq`,
       this.keyPrefix(),
+      this.queuesKey(),
       String(runAt.getTime()),
       job.id,
+      unlisted ? job.queue : '',
       ...Object.entries(serializeJobToHash(scheduled)).flat(),
     )
+    if (unlisted && this.client === client) this.listed.add(job.queue)
 
     return job.id
   }

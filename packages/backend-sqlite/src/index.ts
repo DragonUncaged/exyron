@@ -3,6 +3,7 @@ import { SQLiteBackendAdapter } from './adapter.js'
 
 export interface SQLiteOpts {
   path: string // ':memory:' for in-memory, or file path
+  skipSchemaSetup?: boolean
 }
 
 export function sqlite(opts: SQLiteOpts): ExyronPlugin {

@@ -6,6 +6,7 @@ import type {
   DequeuedJob,
   AckResult,
   NackOpts,
+  JobCounts,
   JobFilter,
   PaginatedResult,
   AtomicOp,
@@ -32,11 +33,14 @@ import {
   PAUSE_QUEUE,
   RESUME_QUEUE,
   SELECT_PAUSED,
+  LIST_QUEUES,
+  COUNT_BY_STATUS,
   buildListJobsQuery,
 } from './queries.js'
 
 export interface SQLiteAdapterOpts {
   path: string
+  skipSchemaSetup?: boolean
 }
 
 interface JobRow {
@@ -172,12 +176,27 @@ export class SQLiteBackendAdapter implements BackendAdapter {
 
   async connect(): Promise<void> {
     if (this.db) return // already connected — idempotent
-    this.db = new Database(this.opts.path)
-    this.db.pragma('journal_mode = WAL')
-    this.db.pragma('foreign_keys = ON')
-    this.db.exec(SCHEMA_SQL)
-    this.select = this.db.prepare(SELECT_FOR_DEQUEUE)
-    this.ackWithToken = this.db.prepare(ACK_WITH_TOKEN)
+    const db = new Database(this.opts.path, { fileMustExist: this.opts.skipSchemaSetup ?? false })
+    try {
+      if (this.opts.skipSchemaSetup) {
+        const { total } = db.prepare(
+          "SELECT COUNT(*) AS total FROM sqlite_schema WHERE type = 'table' AND name IN ('jobs', 'locks', 'paused_queues')",
+        ).get() as { total: number }
+        if (total !== 3) {
+          throw new Error('The store holds no Exyron tables. The library creates them on its first connection.')
+        }
+      } else {
+        db.pragma('journal_mode = WAL')
+      }
+      db.pragma('foreign_keys = ON')
+      if (!this.opts.skipSchemaSetup) db.exec(SCHEMA_SQL)
+      this.select = db.prepare(SELECT_FOR_DEQUEUE)
+      this.ackWithToken = db.prepare(ACK_WITH_TOKEN)
+      this.db = db
+    } catch (error) {
+      db.close()
+      throw error
+    }
   }
 
   async disconnect(): Promise<void> {
@@ -265,7 +284,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
 
   async nack(jobId: string, opts?: NackOpts): Promise<boolean | void> {
     const changed = this.applyNack(jobId, opts)
-    if (opts?.completionToken !== undefined) return changed
+    if (opts?.completionToken !== undefined || opts?.fromStatuses !== undefined) return changed
   }
 
   private applyNack(jobId: string, opts: NackOpts = {}): boolean {
@@ -273,6 +292,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
     const result = this.getDb().prepare(requeue ? NACK_REQUEUE : opts.deadLetter ? NACK_DEAD : NACK_FAILED).run({
       id: jobId,
       token: opts.completionToken ?? null,
+      from_statuses: opts.fromStatuses === undefined ? null : JSON.stringify(opts.fromStatuses),
       error: opts.reason === undefined ? null : JSON.stringify({ message: opts.reason, retryable: requeue }),
       run_at: requeue && opts.delay ? new Date(Date.now() + opts.delay).toISOString() : null,
     })
@@ -300,6 +320,20 @@ export class SQLiteBackendAdapter implements BackendAdapter {
     return this.getDb().prepare(SELECT_PAUSED).get(queue) !== undefined
   }
 
+  async listQueues(): Promise<string[]> {
+    const rows = this.getDb().prepare(LIST_QUEUES).all() as Array<{ queue: string }>
+    return rows.map(row => row.queue)
+  }
+
+  async countJobs(queue: string): Promise<JobCounts> {
+    const counts: JobCounts = { pending: 0, scheduled: 0, active: 0, completed: 0, failed: 0, dead: 0 }
+    const rows = this.getDb().prepare(COUNT_BY_STATUS).all(queue) as Array<{ status: string; total: number }>
+    for (const row of rows) {
+      if (row.status in counts) counts[row.status as keyof JobCounts] = row.total
+    }
+    return counts
+  }
+
   async getJob(jobId: string): Promise<Job | null> {
     const db = this.getDb()
     const row = db.prepare(SELECT_JOB_BY_ID).get(jobId) as JobRow | undefined
@@ -311,15 +345,14 @@ export class SQLiteBackendAdapter implements BackendAdapter {
     const db = this.getDb()
     const query = buildListJobsQuery(filter)
 
-    const rows = db.prepare(query.sql).all(...query.params) as JobRow[]
-    const countRow = db.prepare(query.countSql).get(...query.countParams) as { total: number }
+    const rows = db.prepare(query.sql).all(...query.params) as Array<JobRow & { total: number }>
 
     const limit = filter.limit ?? 50
     const offset = filter.offset ?? 0
-    const total = countRow.total
+    const total = rows[0]?.total ?? 0
 
     return {
-      data: rows.map(deserializeJob),
+      data: rows.filter(row => row.id !== null).map(deserializeJob),
       total,
       limit,
       offset,

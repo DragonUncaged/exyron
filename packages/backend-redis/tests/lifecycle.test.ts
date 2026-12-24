@@ -28,7 +28,13 @@ async function openStorage() {
 }
 
 describeLifecycle('Redis', openStorage, { skip: !REDIS_URL })
-describeStorage('Redis', openStorage, { skip: !REDIS_URL })
+// Completed and failed jobs are in no structure of their queue, and delayed jobs of all
+// queues share one set, where a retry that waits for its delay is too
+describeStorage('Redis', openStorage, {
+  skip: !REDIS_URL,
+  counts: ['pending', 'active', 'dead'],
+  countsWaitingRetries: false,
+})
 
 describe.skipIf(!REDIS_URL)('Redis: fetching ahead', () => {
   let area: ReturnType<typeof tempPrefix>

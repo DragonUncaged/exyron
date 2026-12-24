@@ -36,6 +36,7 @@ await q.start()
 | `password` | `string` | - | Database password |
 | `ssl` | `boolean` | `false` | Enable SSL |
 | `max` | `number` | `10` | Connection pool size |
+| `skipSchemaSetup` | `boolean` | `false` | Require an existing Exyron schema and skip schema setup on connect. |
 
 ## Results
 

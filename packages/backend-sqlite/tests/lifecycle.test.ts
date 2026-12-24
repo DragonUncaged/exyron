@@ -2,8 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import Database from 'better-sqlite3'
-import { describe, expect, it } from 'vitest'
-import { describeLifecycle } from '../../core/tests/support/lifecycle-suite.js'
+import { describe, expect, it, vi } from 'vitest'
+import { Exyron } from '../../core/src/index.js'
+import { backendOf, describeLifecycle } from '../../core/tests/support/lifecycle-suite.js'
 import { describeStorage } from '../../core/tests/support/storage-suite.js'
 import { SQLiteBackendAdapter, sqlite } from '../src/index.js'
 
@@ -18,7 +19,10 @@ async function openStorage() {
 }
 
 describeLifecycle('SQLite', openStorage)
-describeStorage('SQLite', openStorage)
+describeStorage('SQLite', openStorage, {
+  counts: ['pending', 'scheduled', 'active', 'completed', 'failed', 'dead'],
+  countsWaitingRetries: true,
+})
 
 describe('SQLite: database from an earlier version', () => {
   it('gains pausing without losing its jobs', async () => {
@@ -45,4 +49,32 @@ describe('SQLite: database from an earlier version', () => {
       db.remove()
     }
   })
+})
+
+it('does not report replaying a job deleted after the retry reads it', async () => {
+  const db = tempDb()
+  const q = new Exyron()
+  q.use(sqlite({ path: db.path }))
+  await q.start()
+  const raw = new Database(db.path)
+  try {
+    const backend = backendOf(q)
+    const id = await q.enqueue('work', {})
+    await backend.nack(id, { deadLetter: true })
+    const replayed = vi.fn()
+    q.events.on('job:replayed', replayed)
+    const nack = backend.nack.bind(backend)
+    vi.spyOn(backend, 'nack').mockImplementationOnce((jobId, opts) => {
+      raw.prepare('DELETE FROM jobs WHERE id = ?').run(jobId)
+      return nack(jobId, opts)
+    })
+
+    await expect(q.retry(id)).rejects.toThrow(/disappeared/)
+    expect(await backend.getJob(id)).toBeNull()
+    expect(replayed).not.toHaveBeenCalled()
+  } finally {
+    raw.close()
+    await q.stop({ timeout: 0 })
+    db.remove()
+  }
 })
