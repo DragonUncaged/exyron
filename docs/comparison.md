@@ -41,10 +41,9 @@ Measured with 5,000 jobs, concurrency:10, timing from enqueue to `job:completed`
 ### Why Exyron is faster
 
 1. **ackAndFetch fusion** -- Exyron acks the current job and dequeues the next in a single Lua script call (2 Redis round-trips per job vs 3 for separate ack + dequeue).
-2. **Hybrid list + sorted set** -- Default-priority jobs use RPUSH/RPOP lists (O(1)), priority jobs use sorted sets. BullMQ uses sorted sets for everything.
+2. **Hybrid list + sorted set** -- Default-priority jobs use LPUSH/RPOP lists (O(1)), priority jobs use sorted sets. BullMQ uses sorted sets for everything.
 3. **Hash field packing** -- Hot fields (id, status, priority, attempt) stay as individual hash fields for fast Lua access. Cold fields (backoff settings, workflow IDs, metadata) are packed into a single `_ext` JSON blob, reducing per-job hash fields from ~30 to 13.
 4. **Single dequeue loop** -- One loop with semaphore-controlled concurrency and a local job buffer, avoiding overhead of multiple independent polling loops.
-5. **Active set uses SADD/SREM** -- Plain set operations instead of sorted set ZADD/ZREM for tracking active jobs.
 
 ### Benchmark methodology
 
