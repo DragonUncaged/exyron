@@ -22,13 +22,21 @@ describe('CLI', () => {
     expect(verifyCmd.opts()['store']).toBe('/var/log/audit.db')
   })
 
-  it('parses replay command with --queue', () => {
+  it('parses dead replay command with --queue and --limit', () => {
     const program = createProgram()
-    program.exitOverride()
+    const dead = program.commands.find(c => c.name() === 'dead')!
+    const replay = dead.commands.find(c => c.name() === 'replay')!
+    replay.action(() => {})
 
-    const cmd = program.parse(['node', 'exyron', 'replay', '--queue', 'emails'])
-    const replayCmd = cmd.commands.find(c => c.name() === 'replay')!
-    expect(replayCmd.opts()['queue']).toBe('emails')
+    program.parse(['node', 'exyron', 'dead', 'replay', '--queue', 'emails', '--limit', '10'])
+    expect(replay.opts()).toMatchObject({ queue: 'emails', limit: 10 })
+  })
+
+  it('has no replay command of its own any more', () => {
+    const program = createProgram()
+    program.configureOutput({ writeOut: () => {}, writeErr: () => {} })
+    expect(program.commands.map(c => c.name())).toEqual(['migrate', 'audit', 'queues', 'jobs', 'dead'])
+    expect(() => program.parse(['node', 'exyron', 'replay', '--queue', 'emails'])).toThrow(/unknown command 'replay'/)
   })
 
   it('shows help output', () => {
@@ -37,7 +45,9 @@ describe('CLI', () => {
     expect(helpText).toContain('exyron')
     expect(helpText).toContain('migrate')
     expect(helpText).toContain('audit')
-    expect(helpText).toContain('replay')
+    expect(helpText).toContain('queues')
+    expect(helpText).toContain('jobs')
+    expect(helpText).toContain('dead')
   })
 
   it('shows version', () => {

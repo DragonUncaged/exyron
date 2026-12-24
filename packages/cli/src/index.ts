@@ -1,13 +1,41 @@
 #!/usr/bin/env node
-import { Command } from 'commander'
+import { realpathSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { Command, CommanderError } from 'commander'
+import { Exit, registerStoreCommands } from './commands.js'
+import { USAGE_HINT, reasonOf } from './errors.js'
+import { processIo } from './output.js'
+import type { Io } from './output.js'
 
-export function createProgram(): Command {
+export type { Io } from './output.js'
+
+function parserError(text: string): string {
+  const plain = (value: string) => value && !/[^a-z\d_-]/i.test(value) ? value : '***'
+  return text
+    .replace(/^(error: unknown (option|command) ')([\s\S]*)('(?:\n\(Did you mean [a-z\d_, -]+\?\))?\n)$/i,
+      (_match, prefix: string, kind: string, value: string, suffix: string) => {
+        const name = kind === 'option' && value.startsWith('-') ? value.split('=', 1)[0]! : value
+        return `${prefix}${plain(name)}${suffix}`
+      })
+    .replace(/^(error: option '[^']+' argument ')([\s\S]*)(' is invalid\.[^\n]*\n)$/,
+      (_match, prefix: string, value: string, suffix: string) => `${prefix}${plain(value)}${suffix}`)
+}
+
+export function createProgram(io: Io = processIo()): Command {
   const program = new Command()
 
   program
     .name('exyron')
     .description('Exyron CLI tools')
     .version('0.1.0')
+    // Set before any command is added: a command takes these over from its parent
+    .exitOverride()
+    .configureOutput({
+      writeOut: io.stdout,
+      writeErr: io.stderr,
+      outputError: (text, write) => write(parserError(text)),
+    })
+    .showHelpAfterError(USAGE_HINT)
 
   // ── migrate ─────────────────────────────────────────────────────────────
   program
@@ -53,37 +81,47 @@ export function createProgram(): Command {
       console.log('[stub] Audit verification not yet implemented — this is a preview.')
     })
 
-  // ── replay ──────────────────────────────────────────────────────────────
-  program
-    .command('replay')
-    .description('Replay dead-lettered jobs')
-    .requiredOption('--queue <name>', 'Queue name to replay dead-lettered jobs from')
-    .option('--limit <n>', 'Maximum number of jobs to replay')
-    .action((opts: { queue: string; limit?: string }) => {
-      const limit = opts.limit ? parseInt(opts.limit, 10) : undefined
-      console.log(`Replaying dead-lettered jobs from queue: ${opts.queue}`)
-      if (limit) console.log(`  Limit: ${limit}`)
-      console.log('')
-      console.log('Steps:')
-      console.log('  1. Connect to backend')
-      console.log(`  2. List dead-lettered jobs in queue "${opts.queue}"`)
-      console.log('  3. Re-enqueue each job with status reset to pending')
-      console.log('  4. Report replayed count')
-      console.log('')
-      console.log('[stub] Replay not yet implemented — this is a preview.')
-    })
+  // ── queues, jobs, dead ──────────────────────────────────────────────────
+  registerStoreCommands(program, io)
 
   return program
 }
 
-// Run if invoked directly
-const isDirectExecution = process.argv[1] && (
-  process.argv[1].endsWith('/exyron') ||
-  process.argv[1].endsWith('\\exyron') ||
-  process.argv[1].endsWith('/index.js') ||
-  process.argv[1].endsWith('\\index.js')
-)
+/**
+ * Run one command line, without the name of the program, and return the exit code:
+ * 0 when it worked, 1 when the operation failed, 2 when the command line was wrong.
+ */
+export async function run(argv: string[], io: Io = processIo()): Promise<number> {
+  try {
+    await createProgram(io).parseAsync(argv, { from: 'user' })
+    return 0
+  } catch (error) {
+    if (error instanceof Exit) return error.exitCode
+    // Commander has printed its message: help and the version are answers, the rest is wrong usage
+    if (error instanceof CommanderError) return error.exitCode === 0 ? 0 : 2
+    io.stderr(`error: ${reasonOf(error)}\n`)
+    return 1
+  }
+}
 
-if (isDirectExecution) {
-  createProgram().parse(process.argv)
+function invokedDirectly(): boolean {
+  const script = process.argv[1]
+  if (!script) return false
+  try {
+    return realpathSync(script) === fileURLToPath(import.meta.url)
+  } catch {
+    return false
+  }
+}
+
+if (invokedDirectly()) {
+  for (const stream of [process.stdout, process.stderr]) {
+    // A reader that has gone away, as `head` does, is no reason for a stack
+    stream.on('error', (error: NodeJS.ErrnoException) => { process.exit(error.code === 'EPIPE' ? 0 : 1) })
+  }
+  const exitCode = await run(process.argv.slice(2))
+  // Leave once both streams have taken everything, and then at once: a timer or an idle
+  // connection of a storage driver must not keep the tool alive
+  await Promise.all([process.stdout, process.stderr].map(stream => new Promise(resolve => stream.write('', resolve))))
+  process.exit(exitCode)
 }
