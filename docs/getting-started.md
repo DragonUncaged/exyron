@@ -183,6 +183,23 @@ const jobId = await q.enqueue('payment.charge', {
 })
 ```
 
+### Job Timeouts
+
+A handler may run for `timeout` milliseconds, 30 seconds unless you set it. When the time is up, the attempt fails with a timeout error and the job is retried or dead-lettered like after any other failure. The time spent in middleware does not count.
+
+```typescript
+q.handle('report.build', async (ctx) => {
+  const res = await fetch(url, { signal: ctx.signal }) // gives up when the time is up
+})
+
+await q.enqueue('report.build', payload, { timeout: 5 * 60_000 })
+await q.enqueue('archive.import', payload, { timeout: 0 }) // no limit
+```
+
+JavaScript cannot stop a running handler. Exyron aborts `ctx.signal`, frees the worker's slot and ignores what the handler does afterwards: its return value, its errors and its `ctx.updateJob()` calls. So watch `ctx.signal`, and pass it on to whatever you wait for. A handler that ignores it keeps running in the background. More handlers than `concurrency` can then be running for a while, and the retry can overlap the old attempt. A handler that blocks the event loop cannot be interrupted and fails if it settles after its deadline. The handler's time ends at the first reaction to its promise. Microtasks the handler queues before returning count toward its time limit.
+
+`timeout` is not applied to jobs handed to [HTTP or gRPC workers](plugins/transport.md).
+
 ### Error Classification
 
 Exyron automatically classifies errors to decide retry behavior:

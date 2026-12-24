@@ -124,8 +124,8 @@ The Redis backend uses a **hybrid list + sorted-set model** optimized for throug
 
 **Active jobs and dead workers:**
 - Active jobs are tracked in a sorted set, scored with the time their holder last confirmed them. Each process confirms the jobs it holds every 20 seconds.
-- A worker puts back the jobs nobody has confirmed for 60 seconds, and jobs that stayed in the processing list after an interrupted or failed activation. It keeps unreadable entries for a later attempt and continues recovering other jobs. A job that is only slow is never queued again. The [package README](../../packages/backend-redis/README.md#recovering-the-jobs-of-a-dead-worker) says what this cannot detect.
-- `releaseLock()` deletes a lock only if the same adapter took it.
+- A worker puts back the jobs nobody has confirmed for 60 seconds, and jobs that stayed in the processing list after an interrupted or failed activation. It keeps unreadable entries for a later attempt and continues recovering other jobs. Recovery never queues a job again only because it is slow; how long a handler may run is set by the job's [`timeout`](../getting-started.md#job-timeouts). The [package README](../../packages/backend-redis/README.md#recovering-the-jobs-of-a-dead-worker) says what this cannot detect.
+- `releaseLock()` deletes a lock only if it still holds the token it was taken with.
 
 ### Performance
 

@@ -179,10 +179,15 @@ pnpm test
 ```bash
 REDIS_PORT=16379 POSTGRES_PORT=15432 POSTGRES_USER=exyron POSTGRES_PASSWORD=exyron POSTGRES_DB=exyron \
   docker compose -p exyron-integration up --wait redis postgres &&
+  until docker compose -p exyron-integration exec postgres pg_isready -h 127.0.0.1 -U exyron; do sleep 1; done &&
   REDIS_URL=redis://127.0.0.1:16379 \
   POSTGRES_URL=postgres://exyron:exyron@127.0.0.1:15432/exyron \
   pnpm test
 ```
+
+On its first start, the Postgres image sets up the database with a server that listens only on
+a Unix socket. The health check behind `--wait` accepts that one, so the recipe also waits for
+the TCP port the tests use.
 
 Point these variables at disposable test servers. The Postgres suite creates a unique
 throwaway schema, truncates only its fixture tables between tests, and drops the schema

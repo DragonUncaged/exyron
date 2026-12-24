@@ -107,7 +107,7 @@ All critical operations are implemented as atomic Lua scripts:
 | `<prefix>:scheduled` | sorted set | Delayed jobs of all queues, scored by due time with a 19-digit scheduling sequence before each job ID |
 | `<prefix>:scheduled-seq` | string | Counter shared by initial scheduling and delayed retries |
 | `<prefix>:paused` | set | Names of the paused queues |
-| `<prefix>:lock:<name>` | string | A lock; the value identifies the adapter that took it |
+| `<prefix>:lock:<name>` | string | The token for the current lease |
 
 Changes from earlier layouts, which this version does not read: `ready` was pushed and popped at the same end; `active` was a plain set and each job hash had a `_started_ms` field; the pause flag was a key per queue outside the prefix (`<encoded prefix>/paused/<encoded queue>`); `seq` did not exist; a lock held `1`; the priority and scheduled sets used bare job IDs and there was no scheduled counter. Empty the queues, or start from an empty key space, before switching.
 
@@ -118,18 +118,18 @@ Every 20 seconds each connected adapter confirms the jobs it has handed out and 
 - every active job that nobody has confirmed for 60 seconds, and
 - every ID left in the processing list, which is a job a blocking fetch popped and could neither activate nor return to the queue. The processing entry survives an activation error.
 
-So a job whose process died, lost Redis, or never received the answer that handed it the job is queued again within 90 seconds, with the attempt count it had, and an acknowledgement that still arrives from the old holder is refused. At the next check, each parked ID is removed from the processing list as soon as it is queued again. An unreadable parked job stays in the processing list and moves behind the other entries so recovery can continue and try it again after repair. A failed retry keeps its active lease so recovery can find it. A job that is merely slow is confirmed for as long as its process lives and is never queued again for that reason.
+So a job whose process died, lost Redis, or never received the answer that handed it the job is queued again within 90 seconds, with the attempt count it had, and an acknowledgement that still arrives from the old holder is refused. At the next check, each parked ID is removed from the processing list as soon as it is queued again. An unreadable parked job stays in the processing list and moves behind the other entries so recovery can continue and try it again after repair. A failed retry keeps its active lease so recovery can find it. A job that is merely slow is confirmed for as long as its handler may run, and recovery never queues it again for that reason.
 
 What this cannot tell apart:
 
 - A process whose event loop is blocked for more than about 40 seconds at a stretch cannot confirm anything and looks dead, so its jobs may run a second time.
-- A process that is alive but whose handler never settles keeps confirming the job, which then stays active until the process ends. `job.timeout` is not enforced.
+- A process that is alive but whose handler never settles keeps confirming the job until the handler's [`timeout`](../../docs/getting-started.md#job-timeouts) fails the attempt. With `timeout: 0` the job stays active until the process ends.
 - A job fetched for an HTTP or gRPC worker is confirmed by the server process that fetched it. If the remote worker dies the job stays active while that process lives, and if the server process stops the job is queued again after 60 seconds even when the remote worker is still running it.
 - The check runs in workers, per queue. A queue with no running worker (only `processNext()`, or only remote workers) has nothing recovered until a worker for it starts.
 
 ### Locks
 
-`releaseLock()` deletes a lock only if this adapter took it and it has not run out since. Releasing a lock that another process holds does nothing.
+Both lock calls require a token. `releaseLock(key, token)` deletes a lock only if it was taken with the same token and has not run out since. With a new token for each acquisition, a late release never deletes a newer lock.
 
 ### Pausing and Shutdown
 
