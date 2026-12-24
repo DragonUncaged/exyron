@@ -1,7 +1,9 @@
-import type { WriteAheadLog } from './wal.js'
+import type { BackendAdapter } from '@exyron/core'
+import type { WalEntry, WriteAheadLog } from './wal.js'
 
 export interface RecoveryBackend {
-  nack(jobId: string, opts?: { requeue?: boolean; deadLetter?: boolean; reason?: string }): Promise<void>
+  nack: BackendAdapter['nack']
+  getJob?(jobId: string): Promise<{ status: string } | null>
 }
 
 export interface RecoveryOpts {
@@ -14,14 +16,8 @@ export interface RecoveryOpts {
 /**
  * Scan the WAL and recover any orphaned active jobs.
  *
- * Algorithm:
- *   1. Read all WAL entries.
- *   2. Group entries by jobId.
- *   3. For each jobId find the latest entry (by timestamp).
- *   4. If the latest entry status is 'active', the job was orphaned (process
- *      crashed before writing 'completed' or 'failed').
- *   5. Apply the configured recovery action.
- *   6. Clear the WAL so we start fresh.
+ * Find unfinished claims in the WAL and apply the configured recovery action
+ * only while the backend still holds the job under the recorded token.
  *
  * Returns the list of recovered job IDs.
  */
@@ -30,50 +26,28 @@ export async function recoverFromWal(
   backend: RecoveryBackend,
   opts: RecoveryOpts,
 ): Promise<string[]> {
-  const entries = wal.readEntries()
-
-  // Group entries by jobId, preserving insertion order
-  const grouped = new Map<string, typeof entries>()
-  for (const entry of entries) {
-    if (!grouped.has(entry.jobId)) {
-      grouped.set(entry.jobId, [])
-    }
-    grouped.get(entry.jobId)!.push(entry)
+  const claims = new Map<string, WalEntry & { completionToken: string }>()
+  for (const entry of wal.readEntries()) {
+    const { completionToken } = entry
+    if (typeof completionToken !== 'string' || !completionToken) continue
+    const key = JSON.stringify([entry.jobId, completionToken])
+    claims.set(key, { ...entry, completionToken })
   }
 
   const recovered: string[] = []
 
-  for (const [jobId, jobEntries] of grouped) {
-    // Find the latest entry by timestamp
-    const latest = jobEntries.reduce((prev, curr) =>
-      curr.timestamp >= prev.timestamp ? curr : prev,
-    )
+  for (const { jobId, completionToken, status } of claims.values()) {
+    if (status !== 'active') continue
+    if (backend.getJob && (await backend.getJob(jobId))?.status !== 'active') continue
 
-    if (latest.status !== 'active') {
-      // Job completed or failed normally — nothing to recover
-      continue
-    }
-
-    // Job was orphaned — apply recovery action
     const action = opts.onRecoverActiveJob ?? 'requeue'
-
-    let decision: 'requeue' | 'fail' | 'dead-letter'
-    if (typeof action === 'function') {
-      decision = await action({ jobId, attempt: 0 })
-    } else {
-      decision = action
-    }
-
-    if (decision === 'requeue') {
-      await backend.nack(jobId, { requeue: true })
-    } else if (decision === 'dead-letter') {
-      await backend.nack(jobId, { requeue: false, deadLetter: true })
-    } else {
-      // 'fail'
-      await backend.nack(jobId, { requeue: false })
-    }
-
-    recovered.push(jobId)
+    const decision = typeof action === 'function' ? await action({ jobId, attempt: 0 }) : action
+    const applied = await backend.nack(jobId, {
+      requeue: decision === 'requeue',
+      ...(decision === 'dead-letter' ? { deadLetter: true } : {}),
+      completionToken,
+    })
+    if (applied === true) recovered.push(jobId)
   }
 
   // Clear the WAL after a successful recovery pass

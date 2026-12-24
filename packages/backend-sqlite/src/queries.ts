@@ -24,7 +24,7 @@ export const SELECT_JOB_BY_ID = `SELECT * FROM jobs WHERE id = ?`
 
 export const SELECT_FOR_DEQUEUE = `
 SELECT id FROM jobs
-WHERE queue = ? AND status = 'pending'
+WHERE queue = ? AND status = 'pending' AND (run_at IS NULL OR run_at <= ?)
 ORDER BY priority DESC, created_at ASC
 LIMIT ?
 `
@@ -36,28 +36,31 @@ WHERE id = ?
 `
 
 export const ACK_WITH_TOKEN = `
-UPDATE jobs SET status = 'completed', completed_at = ?
+UPDATE jobs SET status = 'completed', completed_at = ?, result = COALESCE(?, result)
 WHERE id = ? AND completion_token = ?
 `
 
 export const ACK_WITHOUT_TOKEN = `
-UPDATE jobs SET status = 'completed', completed_at = ?
+UPDATE jobs SET status = 'completed', completed_at = ?, result = COALESCE(?, result)
 WHERE id = ?
 `
 
+// With a token, only the claim held under it; without one, the job in any state
+const NACKED = `id = @id AND (@token IS NULL OR (status = 'active' AND completion_token = @token))`
+
 export const NACK_DEAD = `
-UPDATE jobs SET status = 'dead', error = ?
-WHERE id = ?
+UPDATE jobs SET status = 'dead', error = @error
+WHERE ${NACKED}
 `
 
 export const NACK_FAILED = `
-UPDATE jobs SET status = 'failed', error = ?
-WHERE id = ?
+UPDATE jobs SET status = 'failed', error = @error
+WHERE ${NACKED}
 `
 
 export const NACK_REQUEUE = `
-UPDATE jobs SET status = 'pending', run_at = ?, attempt = attempt + 1
-WHERE id = ?
+UPDATE jobs SET status = 'pending', run_at = @run_at, attempt = attempt + 1, error = COALESCE(@error, error)
+WHERE ${NACKED}
 `
 
 export const POLL_SCHEDULED = `
@@ -72,11 +75,11 @@ UPDATE jobs SET status = 'pending'
 WHERE id = ?
 `
 
-export const ACQUIRE_LOCK = `INSERT OR IGNORE INTO locks (key, expires_at) VALUES (?, ?)`
+export const ACQUIRE_LOCK = `INSERT OR IGNORE INTO locks (key, expires_at, token) VALUES (?, ?, ?)`
 
 export const DELETE_EXPIRED_LOCK = `DELETE FROM locks WHERE key = ? AND expires_at <= ?`
 
-export const RELEASE_LOCK = `DELETE FROM locks WHERE key = ?`
+export const RELEASE_LOCK = `DELETE FROM locks WHERE key = ? AND token = ?`
 
 // Only while this worker still holds the job, i.e. the completion token matches
 export const RETURN_JOB = `

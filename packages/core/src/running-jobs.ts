@@ -7,7 +7,7 @@ export const DEFAULT_STOP_TIMEOUT = 25_000
 /** How long shutdown waits on any one storage call before giving up on it. */
 export const STORAGE_GRACE = 5_000
 
-/** Longest delay setTimeout accepts; anything above it is treated as no limit. */
+/** Longest delay setTimeout accepts; it takes anything above it for no delay at all. */
 const MAX_TIMER = 2 ** 31 - 1
 
 export function stopLimit(opts?: StopOpts): number {
@@ -163,15 +163,16 @@ export async function returnJobs(
   // Adapters without returnJobs only have nack, which always uses up an attempt,
   // so take one off first when the job never started.
   await Promise.all(jobs.map(async job => {
+    const { completionToken } = job
     try {
       const work = countAttempt
-        ? backend.nack(job.id, { requeue: true })
+        ? backend.nack(job.id, { requeue: true, completionToken })
         : backend.atomic([
-            { type: 'update', jobId: job.id, updates: { attempt: job.attempt - 1 } },
-            { type: 'nack', jobId: job.id, opts: { requeue: true } },
+            { type: 'update', jobId: job.id, updates: { attempt: job.attempt - 1 }, completionToken },
+            { type: 'nack', jobId: job.id, opts: { requeue: true, completionToken } },
           ])
-      await within(work, STORAGE_GRACE, 'Returning a job to the queue')
-      returned.push(job.id)
+      const applied = await within(work, STORAGE_GRACE, 'Returning a job to the queue')
+      if (!countAttempt || applied !== false) returned.push(job.id)
     } catch (err) {
       failed.set(job, toError(err))
     }
@@ -288,8 +289,11 @@ export class FailedReturns {
 
 /** A job held by this process. */
 export class JobRun {
-  private state: 'fetched' | 'started' | 'ended' | 'returned' = 'fetched'
+  private state: 'fetched' | 'started' | 'timed out' | 'ended' | 'returned' = 'fetched'
   private readonly controller = new AbortController()
+  private limit: ReturnType<typeof setTimeout> | undefined
+  /** Why the handler was left behind, if it was */
+  private lost: ExyronError | undefined
 
   constructor(readonly job: DequeuedJob, private readonly onEnd: () => void) {}
 
@@ -311,6 +315,60 @@ export class JobRun {
     return true
   }
 
+  /**
+   * Run the handler with its deadline. Past the limit, abort its signal and fail the
+   * attempt. A handler that blocks the event loop fails when it settles late.
+   * The handler's time ends at the first reaction to its promise.
+   * Microtasks the handler queues before returning count toward its time limit.
+   */
+  async handle<T>(handler: () => Promise<T>): Promise<T> {
+    const { timeout } = this.job
+    if (timeout === 0) return handler()
+    const expire = (reject?: (error: ExyronError) => void): ExyronError => {
+      const error = new ExyronError('JOB_TIMEOUT', `Handler timeout: still running after ${timeout}ms`)
+      // Before the signal: a listener may stop the queue, or make the handler reject first
+      this.state = 'timed out'
+      reject?.(error)
+      this.leave(error)
+      this.onEnd()
+      return error
+    }
+    const started = performance.now()
+    const expired = new Promise<never>((_, reject) => {
+      const check = () => {
+        const remaining = timeout - (performance.now() - started)
+        if (remaining > 0) {
+          this.limit = setTimeout(check, Math.min(Math.ceil(remaining), MAX_TIMER))
+        } else {
+          expire(reject)
+        }
+      }
+      this.limit = setTimeout(check, Math.min(timeout, MAX_TIMER))
+    })
+    const checkDeadline = () => {
+      if (this.isRunning && performance.now() - started >= timeout) throw expire()
+    }
+    try {
+      let handled: Promise<T>
+      try {
+        handled = Promise.resolve(handler())
+      } catch (error) {
+        checkDeadline()
+        throw error
+      }
+      const outcome = handled.then(value => {
+        checkDeadline()
+        return value
+      }, error => {
+        checkDeadline()
+        throw error
+      })
+      return await Promise.race([outcome, expired])
+    } finally {
+      clearTimeout(this.limit)
+    }
+  }
+
   get hasEnded(): boolean {
     return this.state === 'ended'
   }
@@ -320,28 +378,31 @@ export class JobRun {
   }
 
   /**
-   * Record that the handler settled. Returns false if the job was already handed
+   * Record that the handler settled or ran out of time. Returns false if the job was already handed
    * back, in which case another worker may hold it and it must not be touched.
    */
   end(): boolean {
     if (this.state === 'returned') return false
+    const timedOut = this.state === 'timed out'
     this.state = 'ended'
-    this.onEnd()
+    if (!timedOut) this.onEnd()
     return true
   }
 
   /** Give up on the handler. From here on its outcome is ignored. */
   abandon(): void {
     this.state = 'returned'
-    this.controller.abort(this.returnedError())
+    clearTimeout(this.limit)
+    this.leave(new ExyronError('JOB_RETURNED', `Job "${this.job.id}" was returned to its queue during pause or shutdown`))
   }
 
   assertHeld(): void {
-    if (this.state === 'returned') throw this.returnedError()
+    if (this.lost) throw this.lost
   }
 
-  private returnedError(): ExyronError {
-    return new ExyronError('JOB_RETURNED', `Job "${this.job.id}" was returned to its queue during pause or shutdown`)
+  private leave(reason: ExyronError): void {
+    this.lost = reason
+    this.controller.abort(reason)
   }
 }
 
@@ -484,7 +545,7 @@ export class RunningJobs {
       this.failedReturns.add(outcome, true, result)
       for (const job of late) {
         if (!outcome.returned.includes(job.id)) continue
-        this.eventBus.emit('job:requeued', { jobId: job.id, queue: job.queue, name: job.name, reason: 'shutdown-timeout' })
+        this.eventBus.emit('job:requeued', { jobId: job.id, completionToken: job.completionToken, queue: job.queue, name: job.name, reason: 'shutdown-timeout' })
       }
     })
 

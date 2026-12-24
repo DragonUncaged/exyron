@@ -562,11 +562,13 @@ export class Exyron {
     if (!registered) {
       // No handler registered for this job name — nack with dead letter
       run.end()
-      await backend.nack(job.id, {
+      const applied = await backend.nack(job.id, {
         requeue: false,
         deadLetter: true,
         reason: `No handler registered for job "${job.name}"`,
+        completionToken,
       })
+      if (applied === false) return true
       this.eventBus.emit('job:failed', {
         jobId: job.id,
         queue: job.queue,
@@ -590,7 +592,7 @@ export class Exyron {
 
     // Register the job handler as a finalize middleware so user/plugin middleware runs first
     const handlerMiddleware: Middleware = async (c, next) => {
-      const result = await registered.handler(c)
+      const result = await run.handle(() => registered.handler(c))
       c.job.result = result
       await next()
     }
@@ -609,13 +611,16 @@ export class Exyron {
 
       // Check if middleware requested dead letter
       if (ctx.state['_deadLetter']) {
-        await backend.nack(job.id, {
+        const applied = await backend.nack(job.id, {
           requeue: false,
           deadLetter: true,
           reason: String(ctx.state['_deadLetter']),
+          completionToken,
         })
+        if (applied === false) return true
         this.eventBus.emit('job:dead', {
           jobId: job.id,
+          completionToken,
           queue: job.queue,
           name: job.name,
           reason: ctx.state['_deadLetter'],
@@ -626,17 +631,20 @@ export class Exyron {
       // Check if middleware requested requeue
       if (ctx.state['_requeue']) {
         const requeueOpts = ctx.state['_requeue'] as { delay?: number; priority?: number }
-        await backend.nack(job.id, {
+        const applied = await backend.nack(job.id, {
           requeue: true,
           delay: requeueOpts.delay,
+          completionToken,
         })
-        this.eventBus.emit('job:requeued', { jobId: job.id, queue: job.queue, name: job.name })
+        if (applied === false) return true
+        this.eventBus.emit('job:requeued', { jobId: job.id, completionToken, queue: job.queue, name: job.name })
         return true
       }
 
       await backend.ack(job.id, completionToken, resultJson)
       this.eventBus.emit('job:completed', {
         jobId: job.id,
+        completionToken,
         queue: job.queue,
         name: job.name,
         result: job.result,
@@ -663,19 +671,20 @@ export class Exyron {
       // Check retries
       if (retryable && job.attempt < job.maxRetries) {
         const delay = this.calculateBackoff(job)
+        const retry = { requeue: true, reason: error.message, completionToken }
 
         if (delay > 0 && delay <= 1000) {
           // Short delay: wait in-process then requeue immediately.
           // This avoids needing the scheduler plugin for quick retries.
           const remaining = await sleepUntilAborted(delay, this.inlineJobs.stopSignal)
-          await backend.nack(job.id, { requeue: true, delay: remaining })
+          if ((await backend.nack(job.id, { ...retry, delay: remaining })) === false) return true
         } else if (delay > 1000) {
           // Long delay: use scheduled set. Warn if no scheduler.
-          await backend.nack(job.id, { requeue: true, delay })
+          if ((await backend.nack(job.id, { ...retry, delay })) === false) return true
           // Try to promote immediately from scheduled set (self-heal)
           try { await backend.pollScheduled(new Date(Date.now() + delay + 100), 1) } catch {}
         } else {
-          await backend.nack(job.id, { requeue: true, delay: 0 })
+          if ((await backend.nack(job.id, { ...retry, delay: 0 })) === false) return true
         }
 
         this.eventBus.emit('job:retry', {
@@ -688,14 +697,17 @@ export class Exyron {
         })
       } else {
         // Exhausted retries or non-retryable — dead letter
-        await backend.nack(job.id, {
+        const applied = await backend.nack(job.id, {
           requeue: false,
           deadLetter: true,
           reason: error.message,
+          completionToken,
         })
+        if (applied === false) return true
 
         this.eventBus.emit('job:dead', {
           jobId: job.id,
+          completionToken,
           queue: job.queue,
           name: job.name,
           error: jobError,
@@ -705,6 +717,7 @@ export class Exyron {
 
       this.eventBus.emit('job:failed', {
         jobId: job.id,
+        completionToken,
         queue: job.queue,
         name: job.name,
         error: error.message,

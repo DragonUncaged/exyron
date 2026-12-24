@@ -53,7 +53,7 @@ interface JobRow {
   run_at: Date | null
   cron: string | null
   deadline: Date | null
-  result: unknown
+  result: string | null
   error: unknown
   meta: unknown
   completion_token: string | null
@@ -93,7 +93,7 @@ export function deserializeJobRow(row: JobRow): Job {
     runAt: row.run_at ?? undefined,
     cron: row.cron ?? undefined,
     deadline: row.deadline ?? undefined,
-    result: row.result ?? undefined,
+    result: row.result === null ? undefined : JSON.parse(row.result),
     error: row.error != null ? row.error as JobError : undefined,
     meta: (row.meta ?? {}) as Record<string, unknown>,
     createdAt: row.created_at,
@@ -152,10 +152,29 @@ INSERT INTO exyron_jobs (
   $10, $11, $12, $13, $14, $15,
   $16, $17, $18, $19,
   $20, $21, $22, $23, $24,
-  $25::jsonb, $26::jsonb, $27::jsonb,
+  $25, $26::json, $27::jsonb,
   $28, $29, $30
 )
 `
+
+/** With a token, only the claim held under it; without one, the job in any state. */
+const NACKED = `id = $1 AND ($2::text IS NULL OR (status = 'active' AND completion_token = $2))`
+
+function nackQuery(jobId: string, opts: NackOpts = {}): [sql: string, params: unknown[]] {
+  const requeue = !opts.deadLetter && opts.requeue !== false
+  const error = opts.reason === undefined ? null : JSON.stringify({ message: opts.reason, retryable: requeue })
+  const params = [jobId, opts.completionToken ?? null, error]
+  if (!requeue) {
+    const status = opts.deadLetter ? 'dead' : 'failed'
+    return [`UPDATE exyron_jobs SET status = '${status}', error = $3::json WHERE ${NACKED}`, params]
+  }
+  return [
+    `UPDATE exyron_jobs
+     SET status = 'pending', run_at = $4, attempt = attempt + 1, error = COALESCE($3::json, error)
+     WHERE ${NACKED}`,
+    [...params, opts.delay ? new Date(Date.now() + opts.delay) : null],
+  ]
+}
 
 export class PostgresBackendAdapter implements BackendAdapter {
   readonly name = 'postgres'
@@ -295,7 +314,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
     }
   }
 
-  async ack(jobId: string, completionToken?: string): Promise<AckResult> {
+  async ack(jobId: string, completionToken?: string, resultJson?: string): Promise<AckResult> {
     const pool = this.getPool()
     const now = new Date()
 
@@ -303,9 +322,9 @@ export class PostgresBackendAdapter implements BackendAdapter {
     if (completionToken) {
       result = await pool.query(
         `UPDATE exyron_jobs
-         SET status = 'completed', completed_at = $1
-         WHERE id = $2 AND completion_token = $3`,
-        [now, jobId, completionToken],
+         SET status = 'completed', completed_at = $1, result = COALESCE($2, result)
+         WHERE id = $3 AND completion_token = $4`,
+        [now, resultJson ?? null, jobId, completionToken],
       )
       if (result.rowCount === 0) {
         return { alreadyCompleted: true }
@@ -313,51 +332,18 @@ export class PostgresBackendAdapter implements BackendAdapter {
     } else {
       result = await pool.query(
         `UPDATE exyron_jobs
-         SET status = 'completed', completed_at = $1
-         WHERE id = $2`,
-        [now, jobId],
+         SET status = 'completed', completed_at = $1, result = COALESCE($2, result)
+         WHERE id = $3`,
+        [now, resultJson ?? null, jobId],
       )
     }
 
     return { alreadyCompleted: false }
   }
 
-  async nack(jobId: string, opts?: NackOpts): Promise<void> {
-    const pool = this.getPool()
-
-    if (opts?.deadLetter) {
-      const errorJson = opts.reason
-        ? JSON.stringify({ message: opts.reason, retryable: false })
-        : null
-      await pool.query(
-        `UPDATE exyron_jobs SET status = 'dead', error = $1::jsonb WHERE id = $2`,
-        [errorJson, jobId],
-      )
-      return
-    }
-
-    if (opts?.requeue === false) {
-      const errorJson = opts.reason
-        ? JSON.stringify({ message: opts.reason, retryable: false })
-        : null
-      await pool.query(
-        `UPDATE exyron_jobs SET status = 'failed', error = $1::jsonb WHERE id = $2`,
-        [errorJson, jobId],
-      )
-      return
-    }
-
-    // Default: requeue
-    let runAt: Date | null = null
-    if (opts?.delay) {
-      runAt = new Date(Date.now() + opts.delay)
-    }
-    await pool.query(
-      `UPDATE exyron_jobs
-       SET status = 'pending', run_at = $1, attempt = attempt + 1
-       WHERE id = $2`,
-      [runAt, jobId],
-    )
+  async nack(jobId: string, opts?: NackOpts): Promise<boolean | void> {
+    const result = await this.getPool().query(...nackQuery(jobId, opts))
+    if (opts?.completionToken !== undefined) return (result.rowCount ?? 0) > 0
   }
 
   async returnJobs(jobs: DequeuedJob[], opts?: { countAttempt?: boolean }): Promise<string[]> {
@@ -529,7 +515,8 @@ export class PostgresBackendAdapter implements BackendAdapter {
     }
   }
 
-  async acquireLock(key: string, ttlMs: number): Promise<boolean> {
+  async acquireLock(key: string, ttlMs: number, token: string): Promise<boolean> {
+    if (typeof token !== 'string' || !token) throw new Error('Lock token must be a nonempty string')
     const pool = this.getPool()
     const now = new Date()
     const expiresAt = new Date(Date.now() + ttlMs)
@@ -543,8 +530,8 @@ export class PostgresBackendAdapter implements BackendAdapter {
     // Try to insert a new lock
     try {
       await pool.query(
-        `INSERT INTO exyron_locks (key, expires_at) VALUES ($1, $2)`,
-        [key, expiresAt],
+        `INSERT INTO exyron_locks (key, expires_at, token) VALUES ($1, $2, $3)`,
+        [key, expiresAt, token],
       )
       return true
     } catch (err: unknown) {
@@ -556,9 +543,10 @@ export class PostgresBackendAdapter implements BackendAdapter {
     }
   }
 
-  async releaseLock(key: string): Promise<void> {
+  async releaseLock(key: string, token: string): Promise<void> {
+    if (typeof token !== 'string' || !token) throw new Error('Lock token must be a nonempty string')
     const pool = this.getPool()
-    await pool.query(`DELETE FROM exyron_locks WHERE key = $1`, [key])
+    await pool.query(`DELETE FROM exyron_locks WHERE key = $1 AND token = $2`, [key, token])
   }
 
   async atomic(ops: AtomicOp[]): Promise<void> {
@@ -592,35 +580,9 @@ export class PostgresBackendAdapter implements BackendAdapter {
           )
           break
         }
-        case 'nack': {
-          if (op.opts?.deadLetter) {
-            const errorJson = op.opts.reason
-              ? JSON.stringify({ message: op.opts.reason, retryable: false })
-              : null
-            await client.query(
-              `UPDATE exyron_jobs SET status = 'dead', error = $1::jsonb WHERE id = $2`,
-              [errorJson, op.jobId],
-            )
-          } else if (op.opts?.requeue === false) {
-            const errorJson = op.opts.reason
-              ? JSON.stringify({ message: op.opts.reason, retryable: false })
-              : null
-            await client.query(
-              `UPDATE exyron_jobs SET status = 'failed', error = $1::jsonb WHERE id = $2`,
-              [errorJson, op.jobId],
-            )
-          } else {
-            let runAt: Date | null = null
-            if (op.opts?.delay) {
-              runAt = new Date(Date.now() + op.opts.delay)
-            }
-            await client.query(
-              `UPDATE exyron_jobs SET status = 'pending', run_at = $1, attempt = attempt + 1 WHERE id = $2`,
-              [runAt, op.jobId],
-            )
-          }
+        case 'nack':
+          await client.query(...nackQuery(op.jobId, op.opts))
           break
-        }
         case 'update': {
           const sets: string[] = []
           const values: unknown[] = []
@@ -630,8 +592,8 @@ export class PostgresBackendAdapter implements BackendAdapter {
           if (upd.status !== undefined) { sets.push(`status = $${idx++}`); values.push(upd.status) }
           if (upd.priority !== undefined) { sets.push(`priority = $${idx++}`); values.push(upd.priority) }
           if (upd.attempt !== undefined) { sets.push(`attempt = $${idx++}`); values.push(upd.attempt) }
-          if (upd.result !== undefined) { sets.push(`result = $${idx++}::jsonb`); values.push(JSON.stringify(upd.result)) }
-          if (upd.error !== undefined) { sets.push(`error = $${idx++}::jsonb`); values.push(JSON.stringify(upd.error)) }
+          if (upd.result !== undefined) { sets.push(`result = $${idx++}`); values.push(JSON.stringify(upd.result)) }
+          if (upd.error !== undefined) { sets.push(`error = $${idx++}::json`); values.push(JSON.stringify(upd.error)) }
           if (upd.meta !== undefined) { sets.push(`meta = $${idx++}::jsonb`); values.push(JSON.stringify(upd.meta)) }
 
           if (sets.length > 0) {

@@ -191,11 +191,12 @@ The event bus provides decoupled communication between the kernel, plugins, and 
 | `kernel:stopped` | `{ finished, returned, timedOut, stranded, errors }` | Queue has stopped |
 | `queue:paused` | `{ queue }` | Queue paused, here or noticed by a worker here |
 | `queue:resumed` | `{ queue }` | Queue resumed, here or noticed by a worker here |
+| `queue:fetch-error` | `{ queue, error }` | A worker could not fetch jobs. It tries again after a second |
 | `job:enqueued` | `{ jobId, queue, name }` | Job persisted |
 | `job:started` | `{ jobId, queue, name }` | Job dequeued, about to process |
 | `job:storage-error` | `{ jobId, queue, error }` | Job storage operation failed outside shutdown |
 | `job:completed` | `{ jobId, queue, name, result }` | Handler succeeded |
-| `job:failed` | `{ jobId, queue, name, error }` | Handler threw |
+| `job:failed` | `{ jobId, queue, name, error }` | Handler threw, or ran past `timeout` |
 | `job:retry` | `{ jobId, queue, name, attempt, delay, error }` | Job requeued for retry |
 | `job:dead` | `{ jobId, queue, name, error, attempt }` | Job moved to dead letter |
 | `job:requeued` | `{ jobId, queue, name, reason? }` | Job requeued by middleware, or by shutdown (`reason: 'shutdown-timeout'`) |
@@ -273,8 +274,8 @@ interface BackendAdapter {
   enqueue(job: Job): Promise<string>
   enqueueBulk(jobs: Job[]): Promise<string[]>
   dequeue(queue: string, count: number): Promise<DequeuedJob[]>
-  ack(jobId: string, completionToken?: string): Promise<AckResult>
-  nack(jobId: string, opts?: NackOpts): Promise<void>
+  ack(jobId: string, completionToken?: string, resultJson?: string): Promise<AckResult>
+  nack(jobId: string, opts?: NackOpts): Promise<boolean | void>
 
   getJob(jobId: string): Promise<Job | null>
   listJobs(filter: JobFilter): Promise<PaginatedResult<Job>>
@@ -282,8 +283,8 @@ interface BackendAdapter {
   scheduleAt(job: Job, runAt: Date): Promise<string>
   pollScheduled(now: Date, limit: number): Promise<Job[]>
 
-  acquireLock(key: string, ttlMs: number): Promise<boolean>
-  releaseLock(key: string): Promise<void>
+  acquireLock(key: string, ttlMs: number, token: string): Promise<boolean>
+  releaseLock(key: string, token: string): Promise<void>
 
   atomic(ops: AtomicOp[]): Promise<void>
 }

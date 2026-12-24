@@ -90,6 +90,7 @@ interface StepOpts {
   after?: string | string[]    // Step dependencies
   when?: (ctx: { results: Record<string, unknown> }) => boolean  // Conditional execution
   compensate?: JobHandler      // Saga compensation handler
+  timeout?: number             // Handler timeout in ms. Default: 30000. 0: no limit
 }
 ```
 
@@ -117,6 +118,15 @@ workflow('parallel-example')
     after: ['fetch-users', 'fetch-products'],  // Waits for both
   })
   .build()
+```
+
+#### Step Timeouts
+
+A step that runs longer than its `timeout` fails, and the workflow with it: steps are not retried. The limit works like the [timeout of any job](../getting-started.md#job-timeouts), so a step should watch `ctx.signal`.
+
+```typescript
+.step('build-report', buildReport, { timeout: 5 * 60_000 })            // up to five minutes
+.step('import-archive', importArchive, { after: 'build-report', timeout: 0 })  // no limit
 ```
 
 #### Conditional Steps

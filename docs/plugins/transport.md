@@ -53,7 +53,7 @@ api.getWorkers()   // List connected workers
 ### How It Works
 
 1. The gRPC server starts during `q.start()`.
-2. Remote workers connect and call `Dequeue` to fetch jobs.
+2. Remote workers connect and call `FetchJobs` to fetch jobs.
 3. Workers process the job locally.
 4. Workers call `Ack` (success) or `Nack` (failure) to report the result.
 5. Events are emitted on the Exyron event bus as if the job were processed locally.
@@ -62,9 +62,9 @@ api.getWorkers()   // List connected workers
 
 Workers connect using a standard gRPC client and call these methods:
 
-- `Dequeue(queue, count)` -- Fetch pending jobs
+- `FetchJobs(queue, count)` -- Fetch pending jobs
 - `Ack(jobId, completionToken)` -- Mark job as completed
-- `Nack(jobId, opts)` -- Report failure (with optional requeue)
+- `Nack(jobId, requeue, delay, reason, completionToken)` -- Report failure (with optional requeue). Requires the nonempty `completionToken` from `FetchJobs`. A missing or empty token returns `INVALID_ARGUMENT`. A repeated request with an earlier token leaves the current claim alone.
 
 ---
 
@@ -118,22 +118,20 @@ api.getWorkers()   // List connected workers
 
 The HTTP worker server exposes these REST-like endpoints:
 
-| Method | Path | Description |
+| Route | Parameters | Description |
 |--------|------|-------------|
-| `POST /dequeue` | `{ queue, count }` | Fetch pending jobs |
-| `POST /ack` | `{ jobId, completionToken }` | Acknowledge successful completion |
-| `POST /nack` | `{ jobId, opts }` | Report failure |
-| `GET /health` | - | Health check |
+| `GET /jobs/fetch?queue=…&count=…` | Query parameters `queue` and `count` | Fetch pending jobs and their completion tokens |
+| `POST /jobs/:id/ack` | `{ completionToken }` | Acknowledge successful completion |
+| `POST /jobs/:id/nack` | `{ requeue, delay, reason, completionToken }` | Report failure. Requires the nonempty `completionToken` from the fetched job. A missing, empty, or non-string token returns HTTP 400. A repeated request with an earlier token leaves the current claim alone. |
+| `POST /workers/register` | `{ workerId, queues }` | Register a worker |
 
 ### Authentication
 
 Workers include the bearer token in the `Authorization` header:
 
 ```bash
-curl -X POST http://localhost:8080/dequeue \
-  -H "Authorization: Bearer worker-secret" \
-  -H "Content-Type: application/json" \
-  -d '{"queue": "email.send", "count": 1}'
+curl -H "Authorization: Bearer worker-secret" \
+  'http://localhost:8080/jobs/fetch?queue=email.send&count=1'
 ```
 
 ---

@@ -312,12 +312,13 @@ q.use(crashRecovery({
 
 ### How It Works
 
-1. **Before processing** (guard phase): Writes `{ jobId, status: 'active' }` to the WAL.
-2. **After processing** (finalize phase): Writes `{ jobId, status: 'completed' }` to the WAL.
-3. **On failure** (finalize phase): Writes `{ jobId, status: 'failed' }` to the WAL.
-4. **On start**: Reads the WAL and finds jobs marked `active` without a subsequent `completed` or `failed` entry. These are orphaned jobs from a crash.
+1. **Before processing** (guard phase): Writes the job ID, completion token, and `active` status to the WAL.
+2. **When the attempt is over**: Writes the outcome with the same completion token after the backend stores it: `completed`, `failed` for an attempt that failed (retried or not), or `requeued` when the handler asked for that or shutdown gave the job back.
+3. **On start**: Finds claims whose last entry is `active` and includes a completion token. The backend applies recovery only if that token still holds the job.
 
 ### Recovery Strategies
+
+A custom callback chooses a recovery action without performing side effects. Recovery calls it for each unfinished claim in the log whose job storage still marks active. If a newer claim holds the job, storage skips the action and recovery excludes that job from its count.
 
 | Strategy | Behavior |
 |----------|----------|

@@ -327,7 +327,7 @@ interface Job {
   backoffBase?: number    // Base delay in ms. Default: 1000
   backoffCap?: number     // Max delay in ms. Default: 300000
   backoffJitter?: boolean // +/- 25% randomization. Default: true
-  timeout: number         // Handler timeout in ms. Default: 30000
+  timeout: number         // How long the handler may run, in ms. Default: 30000. 0: no limit
 
   workflowId?: string     // Set by workflows plugin
   stepId?: string         // Set by workflows plugin
@@ -338,7 +338,7 @@ interface Job {
 
   status: JobStatus       // Current status
   result?: unknown        // Handler return value (on completion)
-  error?: JobError        // Error details (on failure)
+  error?: JobError        // Why the last failed attempt failed. Set while a retry waits, and kept if it succeeds
 
   createdAt: Date
   startedAt?: Date
@@ -369,7 +369,7 @@ interface EnqueueOpts {
   idempotencyKey?: string   // Deduplication key
   schemaVersion?: number    // Payload version, read by the schema-versioning plugin
   maxRetries?: number       // Default: 3
-  timeout?: number          // Default: 30000 (30s)
+  timeout?: number          // Default: 30000 (30s). 0: no limit. See Job Timeouts in Getting Started
   backoff?: BackoffStrategy | BackoffFunction  // Default: 'exponential'
   backoffBase?: number      // Default: 1000 (1s)
   backoffCap?: number       // Default: 300000 (5min)
@@ -409,7 +409,7 @@ interface WorkerOpts {
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `concurrency` | `1` | Number of handlers that can run in parallel. The worker uses a semaphore to enforce this limit. |
+| `concurrency` | `1` | Number of handlers that can run in parallel. The worker uses a semaphore to enforce this limit. A handler that runs past its [timeout](getting-started.md#job-timeouts) no longer counts, even if it ignores `ctx.signal` and keeps running. |
 | `blockTimeout` | `5000` | For blocking backends (Redis): how long to wait in BRPOPLPUSH before retrying, in ms. |
 | `batchSize` | `2 * concurrency` | How many jobs to pre-fetch per Redis call. Higher values reduce round-trips but use more memory. |
 | `pollInterval` | `50` | For non-blocking backends (SQLite, Postgres): sleep duration in ms when the queue is empty. |
@@ -444,7 +444,7 @@ interface JobContext {
   results?: Record<string, unknown>
   state: Record<string, unknown>
   log: Logger
-  signal: AbortSignal  // Aborts when shutdown gives up on this job and returns it to the queue
+  signal: AbortSignal  // Aborts when the handler runs past job.timeout, or when shutdown returns the job to the queue
 
   requeue(opts?: { delay?: number; priority?: number }): void
   deadLetter(reason: string): void
@@ -497,8 +497,8 @@ interface BackendAdapter {
   enqueue(job: Job): Promise<string>
   enqueueBulk(jobs: Job[]): Promise<string[]>
   dequeue(queue: string, count: number): Promise<DequeuedJob[]>
-  ack(jobId: string, completionToken?: string): Promise<AckResult>
-  nack(jobId: string, opts?: NackOpts): Promise<void>
+  ack(jobId: string, completionToken?: string, resultJson?: string): Promise<AckResult>
+  nack(jobId: string, opts?: NackOpts): Promise<boolean | void>
 
   getJob(jobId: string): Promise<Job | null>
   listJobs(filter: JobFilter): Promise<PaginatedResult<Job>>
@@ -506,8 +506,8 @@ interface BackendAdapter {
   scheduleAt(job: Job, runAt: Date): Promise<string>
   pollScheduled(now: Date, limit: number): Promise<Job[]>
 
-  acquireLock(key: string, ttlMs: number): Promise<boolean>
-  releaseLock(key: string): Promise<void>
+  acquireLock(key: string, ttlMs: number, token: string): Promise<boolean>
+  releaseLock(key: string, token: string): Promise<void>
 
   atomic(ops: AtomicOp[]): Promise<void>
 
@@ -544,9 +544,15 @@ interface BackendAdapter {
 
 The optional methods `blockingDequeue`, `batchDequeue`, `ackBatch` and `ackAndFetch` are used by `startWorker()` when available. The Redis backend implements all of them. SQLite and Postgres backends use standard `dequeue()` with polling.
 
+`ack` stores `resultJson`, the handler's return value as JSON, and `getJob` and `listJobs` return it as `result`.
+
+A `nack` that carries the job's `completionToken` returns whether it applied to the active claim under that token. Repeating it, for example after a lost reply, changes nothing once the job is back in its queue or with another worker. A `nack` without a token applies to the job in any state. That is meant for jobs nobody holds, such as a dead-letter replay.
+
+`acquireLock` takes a lease that nobody else can take until it is released or `ttlMs` has passed. Both `acquireLock` and `releaseLock` require a token. Use a new token for each acquisition. A release ends only the lease taken under that token.
+
 An atomic `update` may include a `completionToken`. SQLite, Redis, and Postgres apply a tokened update only while the job is active and the stored token matches. Omitting the token leaves the update unconditional.
 
-All three backends implement `returnJobs` and the pause methods. While a queue is paused, an adapter's `dequeue`, `batchDequeue`, `blockingDequeue` and `ackAndFetch` must not hand out jobs from it. Without `returnJobs`, shutdown returns jobs through `nack` and `atomic`, which do not check the completion token.
+All three backends implement `returnJobs` and the pause methods. While a queue is paused, an adapter's `dequeue`, `batchDequeue`, `blockingDequeue` and `ackAndFetch` must not hand out jobs from it. Without `returnJobs`, shutdown returns jobs through `nack` and `atomic`, and passes the completion token to both.
 
 ### EventBusInterface
 
@@ -608,7 +614,8 @@ interface NackOpts {
   requeue?: boolean      // Requeue the job for retry
   delay?: number         // Delay before requeue (ms)
   deadLetter?: boolean   // Move to dead letter queue
-  reason?: string        // Reason for nack
+  reason?: string        // Why the attempt failed. Stored as the job's error
+  completionToken?: string // Apply only while the job is held under this token
 }
 ```
 

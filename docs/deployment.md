@@ -320,11 +320,11 @@ The default of 25 seconds fits inside the 30 seconds Kubernetes allows. Docker a
 
 Each stop call measures its handler deadline from the time of that call. Outstanding fetches get a separate storage grace period of up to five seconds. If a fetch exceeds those five seconds, `stop()` reports `STORAGE_TIMEOUT` in `errors`. If the fetch answers after storage disconnects, its jobs stay active until the same process starts again and returns them or until stale-job recovery returns them on a backend that supports it, such as Redis, where a worker puts back the jobs that no process has confirmed holding for 60 seconds. If startup is still underway, shutdown gives it up to five seconds before proceeding.
 
-When the handler deadline passes, jobs still running go back to the queue and use up one attempt. Jobs that were fetched or are waiting in process middleware keep their attempts, and their handlers cannot start after the jobs are returned. Exyron ignores a late handler's outcome. SQLite, Redis, and Postgres also check the original completion token when applying a handler's `ctx.updateJob()` call. Use `ctx.signal` to interrupt work when Exyron returns the job.
+When the handler deadline passes, jobs still running go back to the queue and use up one attempt. Jobs that were fetched or are waiting in process middleware keep their attempts, and their handlers cannot start after the jobs are returned. Exyron ignores a late handler's outcome. SQLite, Redis, and Postgres also check the original completion token when applying a handler's `ctx.updateJob()` call. Use `ctx.signal` to interrupt work when Exyron returns the job. A handler that runs past its job's own [`timeout`](getting-started.md#job-timeouts) is left behind in the same way, whether or not the queue is stopping.
 
 ```ts
 q.handle('report.build', async (ctx) => {
-  const res = await fetch(url, { signal: ctx.signal }) // aborted when the limit passes
+  const res = await fetch(url, { signal: ctx.signal }) // aborted when either limit passes
 })
 ```
 
@@ -332,7 +332,7 @@ q.handle('report.build', async (ctx) => {
 
 Each plugin's `stop` and `destroy` hook gets five seconds. If a hook takes longer, `stop()` records a `PLUGIN_STOP_TIMEOUT` error and moves on, and the storage may disconnect before that plugin is done. A plugin that has to flush for longer should flush as it goes, or start on the `kernel:stopping` event.
 
-During the drain, HTTP and gRPC fetches return an empty job list. `stop()` does not wait for jobs held by HTTP or gRPC workers. The server may refuse their acknowledgements and negative acknowledgements after the plugins stop. Outside a drain, job storage failures emit `job:storage-error` with `jobId`, `queue`, and `error`.
+During the drain, HTTP and gRPC fetches return an empty job list. `stop()` does not wait for jobs held by HTTP or gRPC workers. The server may refuse their acknowledgements and negative acknowledgements after the plugins stop. Outside a drain, job storage failures emit `job:storage-error` with `jobId`, `queue`, and `error`. A worker that cannot fetch jobs, for example because its database user lacks a permission, emits `queue:fetch-error` with `queue` and `error` for each failed attempt and tries again after a second.
 
 To handle shutdown signals, register a callback.
 

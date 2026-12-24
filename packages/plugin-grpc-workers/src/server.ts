@@ -29,6 +29,7 @@ interface NackRequest {
   requeue: boolean
   delay: number
   reason: string
+  completion_token: string
 }
 
 interface HeartbeatRequest {
@@ -84,6 +85,7 @@ message NackRequest {
   bool requeue = 2;
   int32 delay = 3;
   string reason = 4;
+  string completion_token = 5;
 }
 
 message NackResponse {
@@ -225,8 +227,17 @@ export class GrpcWorkerServer {
     if (!this.checkAuth(call as grpc.ServerUnaryCall<unknown, unknown>, callback)) return
 
     try {
-      const { job_id, requeue, delay, reason } = call.request as NackRequest
-      await this.opts.backend.nack(job_id, { requeue, delay, reason })
+      const { job_id, requeue, delay, reason, completion_token } = call.request as NackRequest
+      if (!completion_token) {
+        callback({ code: grpc.status.INVALID_ARGUMENT, details: 'completion_token must be a nonempty string' })
+        return
+      }
+      await this.opts.backend.nack(job_id, {
+        requeue,
+        delay,
+        reason: reason || undefined,
+        completionToken: completion_token,
+      })
       this.opts.onEvent?.('grpc:nack', { jobId: job_id })
       callback(null, { ok: true })
     } catch (err) {

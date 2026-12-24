@@ -8,6 +8,7 @@ export interface StepDefinition {
   dependencies: string[]
   when?: (ctx: { results: Record<string, unknown> }) => boolean
   compensate?: JobHandler
+  timeout?: number
 }
 
 export interface WorkflowDefinition {
@@ -21,6 +22,8 @@ export interface StepOpts {
   after?: string | string[]
   when?: (ctx: { results: Record<string, unknown> }) => boolean
   compensate?: JobHandler
+  /** Milliseconds the step's handler may run before the step fails (default: 30000). Zero means no limit. */
+  timeout?: number
 }
 
 // ─── Builder ──────────────────────────────────────────────────────────────────
@@ -44,6 +47,7 @@ export class WorkflowBuilder {
       dependencies,
       when: opts?.when,
       compensate: opts?.compensate,
+      timeout: opts?.timeout,
     })
 
     return this

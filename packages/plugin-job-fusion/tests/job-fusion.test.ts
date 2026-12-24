@@ -3,7 +3,7 @@ import { BatchCollector } from '../src/batcher.js'
 import { jobFusion } from '../src/index.js'
 import { Exyron } from '@exyron/core'
 import { sqlite } from '../../backend-sqlite/src/index.js'
-import type { Job } from '@exyron/core'
+import type { BackendAdapter, Job } from '@exyron/core'
 
 // ============================================================================
 // Helper: create a minimal mock job
@@ -233,6 +233,26 @@ describe('Job Fusion Integration', () => {
     expect(fusedEvents.length).toBeGreaterThan(0)
     const event = fusedEvents[0] as { count: number; originalJobIds: string[] }
     expect(event.originalJobIds).toHaveLength(2)
+  })
+
+  it('fused job has the longest timeout from batch, and none if a job has none', async () => {
+    q.use(sqlite({ path: ':memory:' }))
+    q.use(jobFusion({
+      rules: [{ match: 'notify', groupBy: (job: Job) => String(job.payload), window: 60000, maxBatch: 2, fuse: () => null }],
+    }))
+    await q.start()
+    const fuse = async (group: string, timeouts: number[]) => {
+      const fused = new Promise<string>(resolve => {
+        q.events.on('job:fused', e => {
+          const { fusedJobId, groupKey } = e.data as { fusedJobId: string; groupKey: string }
+          if (groupKey === group) resolve(fusedJobId)
+        })
+      })
+      for (const timeout of timeouts) await q.enqueue('notify', group, { timeout })
+      return (await (q.getExposed('backend') as unknown as BackendAdapter).getJob(await fused))!.timeout
+    }
+    expect(await fuse('limited', [1000, 60_000])).toBe(60_000)
+    expect(await fuse('unlimited', [0, 60_000])).toBe(0)
   })
 
   it('fused job has highest priority from batch', async () => {

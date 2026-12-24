@@ -118,11 +118,16 @@ export class HttpWorkerServer {
     const nackMatch = pathname.match(/^\/jobs\/([^/]+)\/nack$/)
     if (method === 'POST' && nackMatch) {
       const jobId = nackMatch[1]!
-      const body = await parseBody(req) as { requeue?: boolean; delay?: number; reason?: string }
+      const body = await parseBody(req) as { requeue?: boolean; delay?: number; reason?: string; completionToken?: unknown } | null
+      if (typeof body?.completionToken !== 'string' || !body.completionToken) {
+        sendJson(res, 400, { error: 'completionToken must be a nonempty string' })
+        return
+      }
       await this.opts.backend.nack(jobId, {
         requeue: body.requeue,
         delay: body.delay,
         reason: body.reason,
+        completionToken: body.completionToken,
       })
       this.opts.onEvent?.('http:nack', { jobId })
       sendJson(res, 200, { ok: true })

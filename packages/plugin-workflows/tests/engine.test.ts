@@ -258,6 +258,63 @@ describe('Workflow Engine', () => {
 
   // ─── Events ────────────────────────────────────────────────────────────────
 
+  describe('step timeout', () => {
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+
+    /** Run a workflow up to its second step, which waits until `finish` is called. */
+    async function runTo(timeout?: number) {
+      const failed: unknown[] = []
+      q.events.on('workflow:failed', e => { failed.push((e.data as { failedStep: string }).failedStep) })
+      let start!: () => void
+      let finish!: () => void
+      const started = new Promise<void>(resolve => { start = resolve })
+      const finished = new Promise<void>(resolve => { finish = resolve })
+      setup(workflow('limits')
+        .step('quick', async () => 'done')
+        .step('slow', async () => { start(); await finished; return 'done' }, { after: 'quick', timeout })
+        .build())
+      const id = await q.enqueue('limits', {})
+      await q.processNext('limits')
+      await tick()
+
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] })
+      const processing = q.processNext('limits')
+      await started
+      return { instance: engine.store.get(id)!, failed, finish, processing }
+    }
+
+    for (const [name, timeout, limit] of [['its own', 50, 50], ['the default', undefined, 30_000]] as const) {
+      it(`fails a step at ${name} timeout, and the workflow with it`, async () => {
+        const { instance, failed, processing } = await runTo(timeout)
+        await vi.advanceTimersByTimeAsync(limit - 1)
+        expect(instance.status).toBe('RUNNING')
+        await vi.advanceTimersByTimeAsync(1)
+        expect(instance.status).toBe('FAILED')
+        await processing
+        expect(instance.stepStates['quick']!.status).toBe('completed')
+        expect(instance.stepStates['slow']).toMatchObject({
+          status: 'failed', error: expect.stringContaining(`still running after ${limit}ms`),
+        })
+        expect(failed).toEqual(['slow'])
+      })
+    }
+
+    for (const [name, timeout] of [['a longer timeout', 120_000], ['timeout: 0', 0]] as const) {
+      it(`lets a step with ${name} run past the default`, async () => {
+        const { instance, failed, finish, processing } = await runTo(timeout)
+        await vi.advanceTimersByTimeAsync(119_000)
+        expect(instance.stepStates['slow']!.status).toBe('active')
+        finish()
+        await processing
+        await vi.advanceTimersByTimeAsync(0)
+        expect(instance.status).toBe('COMPLETED')
+        expect(failed).toEqual([])
+      })
+    }
+  })
+
   it('emits workflow:completed event', async () => {
     const events: unknown[] = []
     q.events.on('workflow:completed', (e) => events.push(e.data))

@@ -14,13 +14,29 @@ function sleep(ms: number): Promise<void> {
   return new Promise(r => setTimeout(r, ms))
 }
 
+/**
+ * Start a fixture. If that fails, close its Redis connections at once: the graceful
+ * stop in the teardown would wait on commands that ioredis queues while it reconnects.
+ */
+async function start(fixture: Exyron | QueueEvents): Promise<void> {
+  try {
+    await fixture.start()
+  } catch (err) {
+    const owner = (fixture instanceof QueueEvents ? fixture : fixture.getExposed('backend')) as
+      Record<string, { disconnect?: () => void } | null> | undefined
+    for (const connection of ['client', 'subClient', 'cmdClient']) owner?.[connection]?.disconnect?.()
+    throw err
+  }
+}
+
 // ─── Tests ──────────────────────────────────────────────────────────────────
 
 describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
   const prefix = `exyron-queue-events-test-${randomUUID()}`
   const redisOptions = { url: REDIS, keyPrefix: prefix }
   const eventOptions = { url: REDIS, prefix }
-  const client = new Redis(REDIS, { lazyConnect: true })
+  // Gives up on a command after one reconnect, so the final clean-up cannot hang on a dead server
+  const client = new Redis(REDIS, { lazyConnect: true, maxRetriesPerRequest: 1 })
   const cleanups: Array<() => Promise<void>> = []
 
   afterEach(async () => {
@@ -48,19 +64,19 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     const enqueuer = new Exyron()
     enqueuer.use(redis(redisOptions))
     cleanups.push(() => enqueuer.stop())
-    await enqueuer.start()
+    await start(enqueuer)
 
     // Instance B: worker
     const worker = new Exyron()
     worker.use(redis(redisOptions))
     worker.handle('cross-complete', async () => ({ result: 42 }))
     cleanups.push(() => worker.stop())
-    await worker.start()
+    await start(worker)
 
     // QueueEvents: subscriber (could be on Server C)
     const events = new QueueEvents({ ...eventOptions, queue: 'cross-complete' })
     cleanups.push(() => events.stop())
-    await events.start()
+    await start(events)
 
     let received: QueueEventData | null = null
     events.on('completed', (data) => { received = data })
@@ -84,11 +100,11 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     q.use(redis(redisOptions))
     q.handle('cross-fail', async () => { throw new Error('boom') })
     cleanups.push(() => q.stop())
-    await q.start()
+    await start(q)
 
     const events = new QueueEvents({ ...eventOptions, queue: 'cross-fail' })
     cleanups.push(() => events.stop())
-    await events.start()
+    await start(events)
 
     let received: QueueEventData | null = null
     events.on('failed', (data) => { received = data })
@@ -109,11 +125,11 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     q.use(redis(redisOptions))
     q.handle('cross-wildcard', async () => ({ ok: true }))
     cleanups.push(() => q.stop())
-    await q.start()
+    await start(q)
 
     const events = new QueueEvents({ ...eventOptions, queue: 'cross-wildcard' })
     cleanups.push(() => events.stop())
-    await events.start()
+    await start(events)
 
     const received: QueueEventData[] = []
     events.on('*', (data) => { received.push(data) })
@@ -132,11 +148,11 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     q.use(redis(redisOptions))
     q.handle('wait-test', async () => ({ answer: 42 }))
     cleanups.push(() => q.stop())
-    await q.start()
+    await start(q)
 
     const events = new QueueEvents({ ...eventOptions, queue: 'wait-test' })
     cleanups.push(() => events.stop())
-    await events.start()
+    await start(events)
 
     const jobId = await q.enqueue('wait-test', {})
 
@@ -156,11 +172,11 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     q.use(redis(redisOptions))
     q.handle('wait-fail', async () => { throw new Error('boom') })
     cleanups.push(() => q.stop())
-    await q.start()
+    await start(q)
 
     const events = new QueueEvents({ ...eventOptions, queue: 'wait-fail' })
     cleanups.push(() => events.stop())
-    await events.start()
+    await start(events)
 
     const jobId = await q.enqueue('wait-fail', {}, { maxRetries: 1 })
 
@@ -173,7 +189,7 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
   it('waitUntilFinished times out', async () => {
     const events = new QueueEvents({ ...eventOptions, queue: 'timeout-test' })
     cleanups.push(() => events.stop())
-    await events.start()
+    await start(events)
 
     await expect(events.waitUntilFinished('nonexistent', 500)).rejects.toThrow('did not finish')
   })
@@ -183,11 +199,11 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     q.use(redis(redisOptions))
     q.handle('off-test', async () => ({ ok: true }))
     cleanups.push(() => q.stop())
-    await q.start()
+    await start(q)
 
     const events = new QueueEvents({ ...eventOptions, queue: 'off-test' })
     cleanups.push(() => events.stop())
-    await events.start()
+    await start(events)
 
     let count = 0
     const handler = () => { count++ }
@@ -207,7 +223,7 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     q.use(redis(redisOptions))
     q.handle('stream-test', async () => ({ streamed: true }))
     cleanups.push(() => q.stop())
-    await q.start()
+    await start(q)
 
     // Process a job to generate a stream entry
     const jobId = await q.enqueue('stream-test', {})

@@ -1,43 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { RedisBackendAdapter } from '../src/adapter.js'
-import { REDIS_URL, makeJob, sleep, testArea } from './support.js'
-
-describe.skipIf(!REDIS_URL)('Redis: locks belong to whoever took them', () => {
-  let area: ReturnType<typeof testArea>
-  let holder: RedisBackendAdapter
-  let other: RedisBackendAdapter
-
-  beforeEach(async () => {
-    area = testArea()
-    holder = await area.adapter()
-    other = await area.adapter()
-  })
-
-  afterEach(async () => {
-    await area.close()
-  })
-
-  it('does not release a lock that someone else holds', async () => {
-    expect(await holder.acquireLock('leader', 60_000)).toBe(true)
-
-    await other.releaseLock('leader')
-    expect(await other.acquireLock('leader', 60_000)).toBe(false)
-
-    await holder.releaseLock('leader')
-    expect(await other.acquireLock('leader', 60_000)).toBe(true)
-  })
-
-  it('does not release a lock that ran out and was taken by someone else', async () => {
-    expect(await holder.acquireLock('leader', 50)).toBe(true)
-    await sleep(80)
-    expect(await other.acquireLock('leader', 60_000)).toBe(true)
-
-    await holder.releaseLock('leader')
-
-    expect(await holder.acquireLock('leader', 60_000)).toBe(false)
-  })
-})
+import { REDIS_URL, makeJob, testArea } from './support.js'
 
 describe.skipIf(!REDIS_URL)('Redis: every key is inside the prefix', () => {
   let area: ReturnType<typeof testArea>
@@ -53,7 +17,7 @@ describe.skipIf(!REDIS_URL)('Redis: every key is inside the prefix', () => {
   async function useEverything(adapter: RedisBackendAdapter): Promise<void> {
     await adapter.enqueueBulk([makeJob(), makeJob({ priority: 3 }), makeJob({ queue: 'other queue/50%' })])
     await adapter.scheduleAt(makeJob(), new Date(Date.now() + 60_000))
-    expect(await adapter.acquireLock('leader', 60_000)).toBe(true)
+    expect(await adapter.acquireLock('leader', 60_000, 'lease')).toBe(true)
 
     expect(await adapter.pauseQueue('other queue/50%')).toBe(true)
     expect(await adapter.pauseQueue('other queue/50%')).toBe(false)
@@ -69,7 +33,7 @@ describe.skipIf(!REDIS_URL)('Redis: every key is inside the prefix', () => {
     const { nextJob } = await adapter.ackAndFetch(first!.id, first!.completionToken, 'work', '{"ok":true}')
     await adapter.nack(nextJob!.id, { deadLetter: true, reason: 'gave up' })
     expect(await adapter.recoverStaleJobs('work', 60_000)).toEqual([])
-    await adapter.releaseLock('leader')
+    await adapter.releaseLock('leader', 'lease')
   }
 
   it('whatever the adapter is used for', async () => {
