@@ -3,6 +3,7 @@ import { Redis } from 'ioredis'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Exyron } from '../../core/src/index.js'
 import { backendOf, describeLifecycle, gate, until } from '../../core/tests/support/lifecycle-suite.js'
+import { describeStorage } from '../../core/tests/support/storage-suite.js'
 import { redis } from '../src/index.js'
 
 // Real Redis tests run only against a server named explicitly in REDIS_URL.
@@ -14,20 +15,20 @@ function tempPrefix() {
     keyPrefix,
     remove: async () => {
       const client = new Redis(REDIS_URL!)
-      const keys = [
-        ...await client.keys(`${keyPrefix}*`),
-        ...await client.keys(`${encodeURIComponent(keyPrefix)}/paused/*`),
-      ]
+      const keys = await client.keys(`${keyPrefix}*`)
       if (keys.length > 0) await client.del(...keys)
       await client.quit()
     },
   }
 }
 
-describeLifecycle('Redis', async () => {
+async function openStorage() {
   const area = tempPrefix()
   return { plugin: () => redis({ url: REDIS_URL!, keyPrefix: area.keyPrefix }), close: area.remove }
-}, { skip: !REDIS_URL })
+}
+
+describeLifecycle('Redis', openStorage, { skip: !REDIS_URL })
+describeStorage('Redis', openStorage, { skip: !REDIS_URL })
 
 describe.skipIf(!REDIS_URL)('Redis: fetching ahead', () => {
   let area: ReturnType<typeof tempPrefix>
@@ -50,11 +51,11 @@ describe.skipIf(!REDIS_URL)('Redis: fetching ahead', () => {
 
   it('keeps a queue pause apart from locks and from queues with similar names', async () => {
     const backend = backendOf(q)
-    expect(await backend.acquireLock('paused', 60_000)).toBe(true)
+    expect(await backend.acquireLock('paused', 60_000, 'lease')).toBe(true)
     expect(await q.isPaused('lock')).toBe(false)
     await q.pause('lock')
     await q.resume('lock')
-    expect(await backend.acquireLock('paused', 60_000)).toBe(false)
+    expect(await backend.acquireLock('paused', 60_000, 'lease')).toBe(false)
 
     await q.enqueue('work', {}, { queue: 'paused' })
     await q.pause('ready')
@@ -91,15 +92,15 @@ describe.skipIf(!REDIS_URL)('Redis: fetching ahead', () => {
       return result
     }
     q.handle('work', async () => {})
-    await q.enqueueBulk(Array.from({ length: 3 }, (_, i) => ({ name: 'work', payload: i })))
+    const queued = await q.enqueueBulk(Array.from({ length: 3 }, (_, i) => ({ name: 'work', payload: i })))
     q.startWorker('work', { batchSize: 1 })
     await fetched.opened
 
     const stopping = q.stopWorkers()
     deliver.open()
     expect(await stopping).toMatchObject({ finished: 1, returned: 1, stranded: 0 })
-    expect(await client.scard(`${area.keyPrefix}:work:active`)).toBe(0)
-    expect(await client.llen(`${area.keyPrefix}:work:ready`)).toBe(2)
+    expect(await client.zcard(`${area.keyPrefix}:work:active`)).toBe(0)
+    expect((await backend.dequeue('work', 3)).map(job => job.id)).toEqual(queued.slice(1))
   })
 
   it('does not hand out the next job with an ack while paused', async () => {
@@ -119,6 +120,34 @@ describe.skipIf(!REDIS_URL)('Redis: fetching ahead', () => {
     expect(first).toHaveLength(8)
     expect(await backend.returnJobs!(first)).toHaveLength(8)
     expect((await backend.dequeue('work', 8)).map(j => j.id)).toEqual(first.map(j => j.id))
+  })
+
+  it('runs jobs in the order they arrived after a pause handed them back', async () => {
+    const held = gate()
+    const release = gate()
+    const ran: number[] = []
+    let first = true
+    q.pipeline('process', async (_ctx, next) => {
+      if (first) {
+        first = false
+        held.open()
+        await release.opened
+      }
+      await next()
+    })
+    q.handle('work', async ctx => { ran.push(ctx.job.payload as number) })
+    await q.enqueueBulk(Array.from({ length: 6 }, (_, i) => ({ name: 'work', payload: i })))
+    q.startWorker('work')
+    await held.opened
+
+    // One job is in middleware and the rest are fetched ahead; all of them go back
+    await q.pause('work')
+    release.open()
+    expect(ran).toEqual([])
+    await q.resume('work')
+
+    await until(() => ran.length === 6, 'every job ran')
+    expect(ran).toEqual([0, 1, 2, 3, 4, 5])
   })
 
   it('stops with several idle workers without leaving a connection open', async () => {
@@ -148,6 +177,10 @@ describe.skipIf(!REDIS_URL)('Redis: fetching ahead', () => {
     const id = await q.enqueue('work', {})
     await noticed.opened
     expect(await client.lrange(`${area.keyPrefix}:work:processing`, 0, -1)).toEqual([])
-    expect(await client.lrange(`${area.keyPrefix}:work:ready`, 0, -1)).toEqual([id])
+    const backend = backendOf(q)
+    expect(await backend.getJob(id)).toMatchObject({ status: 'pending' })
+    await q.stopWorkers()
+    await q.resume('work')
+    expect((await backend.dequeue('work', 2)).map(job => job.id)).toEqual([id])
   })
 })

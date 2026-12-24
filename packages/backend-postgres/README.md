@@ -37,6 +37,10 @@ await q.start()
 | `ssl` | `boolean` | `false` | Enable SSL |
 | `max` | `number` | `10` | Connection pool size |
 
+## Results
+
+The `result` column holds what the handler returned, as JSON text. Cast it to query inside it: `result::jsonb ->> 'id'`. A cast to `jsonb` fails on text that contains `\u0000`.
+
 ## Pausing
 
 Paused queues are kept in the `exyron_paused_queues` table. `q.start()` adds it to existing databases, so the first start after upgrading needs permission to create tables. See [Shutdown and Pausing](../../docs/deployment.md#shutdown-and-pausing).

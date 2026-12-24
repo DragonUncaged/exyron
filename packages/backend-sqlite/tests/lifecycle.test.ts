@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import Database from 'better-sqlite3'
 import { describe, expect, it } from 'vitest'
 import { describeLifecycle } from '../../core/tests/support/lifecycle-suite.js'
+import { describeStorage } from '../../core/tests/support/storage-suite.js'
 import { SQLiteBackendAdapter, sqlite } from '../src/index.js'
 
 function tempDb() {
@@ -11,10 +12,13 @@ function tempDb() {
   return { path: join(dir, 'jobs.db'), remove: () => rmSync(dir, { recursive: true, force: true }) }
 }
 
-describeLifecycle('SQLite', async () => {
+async function openStorage() {
   const db = tempDb()
   return { plugin: () => sqlite({ path: db.path }), close: async () => db.remove() }
-})
+}
+
+describeLifecycle('SQLite', openStorage)
+describeStorage('SQLite', openStorage)
 
 describe('SQLite: database from an earlier version', () => {
   it('gains pausing without losing its jobs', async () => {

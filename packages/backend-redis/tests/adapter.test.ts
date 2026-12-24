@@ -251,17 +251,21 @@ describe.skipIf(!REDIS_URL)('RedisBackendAdapter – real Redis', () => {
   afterEach(async () => {
     // Clean up all test keys
     const client = (adapter as unknown as Record<string, unknown>)['client'] as Redis
-    if (client) {
-      let cursor = '0'
-      do {
-        const [next, keys] = await client.scan(cursor, 'MATCH', `${testPrefix}:*`, 'COUNT', 100)
-        cursor = next
-        if (keys.length > 0) {
-          await client.del(...keys)
-        }
-      } while (cursor !== '0')
+    try {
+      if (client) {
+        let cursor = '0'
+        do {
+          const [next, keys] = await client.scan(cursor, 'MATCH', `${testPrefix}:*`, 'COUNT', 100)
+          cursor = next
+          if (keys.length > 0) {
+            await client.del(...keys)
+          }
+        } while (cursor !== '0')
+      }
+    } finally {
+      // Also when the clean-up failed, or the connection would stay open
+      await adapter.disconnect().catch(() => client?.disconnect())
     }
-    await adapter.disconnect()
   })
 
   // 1. healthCheck
@@ -534,31 +538,31 @@ describe.skipIf(!REDIS_URL)('RedisBackendAdapter – real Redis', () => {
   // 18. acquireLock + releaseLock
   it('acquireLock succeeds first, fails second', async () => {
     const lockKey = `test-lock-${Date.now()}`
-    const a1 = await adapter.acquireLock(lockKey, 5000)
+    const a1 = await adapter.acquireLock(lockKey, 5000, 'lease-1')
     expect(a1).toBe(true)
 
-    const a2 = await adapter.acquireLock(lockKey, 5000)
+    const a2 = await adapter.acquireLock(lockKey, 5000, 'lease-2')
     expect(a2).toBe(false)
   })
 
   it('releaseLock allows re-acquisition', async () => {
     const lockKey = `test-lock-${Date.now()}`
-    await adapter.acquireLock(lockKey, 5000)
-    await adapter.releaseLock(lockKey)
+    await adapter.acquireLock(lockKey, 5000, 'lease-1')
+    await adapter.releaseLock(lockKey, 'lease-1')
 
-    const acquired = await adapter.acquireLock(lockKey, 5000)
+    const acquired = await adapter.acquireLock(lockKey, 5000, 'lease-2')
     expect(acquired).toBe(true)
   })
 
   it('different lock keys are independent', async () => {
     const uid = Date.now()
-    const a = await adapter.acquireLock(`lock-a-${uid}`, 5000)
-    const b = await adapter.acquireLock(`lock-b-${uid}`, 5000)
+    const a = await adapter.acquireLock(`lock-a-${uid}`, 5000, 'lease-1')
+    const b = await adapter.acquireLock(`lock-b-${uid}`, 5000, 'lease-2')
     expect(a).toBe(true)
     expect(b).toBe(true)
 
-    expect(await adapter.acquireLock(`lock-a-${uid}`, 5000)).toBe(false)
-    expect(await adapter.acquireLock(`lock-b-${uid}`, 5000)).toBe(false)
+    expect(await adapter.acquireLock(`lock-a-${uid}`, 5000, 'lease-3')).toBe(false)
+    expect(await adapter.acquireLock(`lock-b-${uid}`, 5000, 'lease-4')).toBe(false)
   })
 
   // 19. Empty queue

@@ -92,7 +92,7 @@ q.use(redis({
 | `url` | `string` | - | Full Redis connection URL. Overrides host/port/password/db. |
 | `keyPrefix` | `string` | `'exyron'` | Redis namespace prefix |
 
-Pause flags use `<prefix>/paused/<queue>`, with both the prefix and queue URL-encoded. A Redis ACL user restricted by key pattern needs access to both `<encoded-prefix>/paused/*` and `<prefix>:*`.
+Every key and Pub/Sub channel starts with `<prefix>:`. A Redis ACL user restricted by pattern needs the keys `<prefix>:*` and the channels `<prefix>:*`, and nothing else. The [package README](../../packages/backend-redis/README.md#key-layout) lists the keys.
 
 ### When to Use
 
@@ -106,23 +106,26 @@ Pause flags use `<prefix>/paused/<queue>`, with both the prefix and queue URL-en
 The Redis backend uses a **hybrid list + sorted-set model** optimized for throughput:
 
 **Hybrid dequeue model:**
-- Default-priority jobs (priority = 0) use a Redis LIST with RPUSH/RPOP -- O(1) enqueue and dequeue.
-- Priority jobs (priority > 0) use a sorted set for ordering, then get promoted to the front of the ready list via LPUSH. This means the hot path (most jobs) avoids sorted-set overhead entirely.
+- Newly ready priority-zero jobs use a Redis list. Other priorities and jobs handed back by a worker use a sorted set.
+- Redis claims jobs of one priority in arrival order across both ready structures. With several workers, a later job can start and finish before an earlier job another worker has claimed but has yet to start. Hand-backs keep their original arrival number, and jobs due at the same time are promoted in scheduling order.
 
 **BRPOPLPUSH for blocking dequeue:**
-- When used with `startWorker()`, the Redis backend uses BRPOPLPUSH for blocking dequeue -- the connection blocks until a job arrives, eliminating polling overhead.
+- With `startWorker()`, the Redis backend checks both ready sources before blocking on BRPOPLPUSH and again after a timeout. Only ready-list arrivals wake a blocked connection.
 - A dedicated blocking client connection is created for this purpose, separate from the command connection.
 
 **Hash field packing (hot/cold split):**
-- Each job is stored as a Redis hash with 13 fields instead of ~30.
-- Hot fields (id, queue, name, payload, status, priority, attempt, max_retries, completion_token, created_at, started_at, completed_at) stay as individual hash fields for fast Lua script access.
+- Each job is stored as a Redis hash with 14 fields instead of about 30 when it is enqueued.
+- Hot fields (id, queue, name, payload, status, priority, attempt, max_retries, completion_token, created_at, started_at, completed_at, _arrival) stay as individual hash fields for fast Lua script access.
 - Cold fields (backoff settings, workflow IDs, tenant IDs, trace IDs, metadata, etc.) are packed into a single `_ext` JSON blob.
+- A result, an error, a retry time or changed metadata recorded later gets a hash field of its own, and reading a job returns it. A NACK with an explicit completion token applies only to the matching active claim. Administrative operations such as dead-letter replay and purge use tokenless NACKs.
 
 **ackAndFetch fusion:**
 - A single Lua script acks the current job AND dequeues the next job atomically. This reduces per-job Redis round-trips from 3 to 2, similar to BullMQ's `moveToFinished` optimization.
 
-**Active set uses SADD/SREM:**
-- Active job tracking uses a plain Redis set (SADD/SREM) instead of a sorted set (ZADD/ZREM), since active jobs don't need ordering.
+**Active jobs and dead workers:**
+- Active jobs are tracked in a sorted set, scored with the time their holder last confirmed them. Each process confirms the jobs it holds every 20 seconds.
+- A worker puts back the jobs nobody has confirmed for 60 seconds, and jobs that stayed in the processing list after an interrupted or failed activation. It keeps unreadable entries for a later attempt and continues recovering other jobs. Recovery never queues a job again only because it is slow; how long a handler may run is set by the job's [`timeout`](../getting-started.md#job-timeouts). The [package README](../../packages/backend-redis/README.md#recovering-the-jobs-of-a-dead-worker) says what this cannot detect.
+- `releaseLock()` deletes a lock only if it still holds the token it was taken with.
 
 ### Performance
 

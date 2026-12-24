@@ -46,7 +46,8 @@ export function jobFusion(opts: JobFusionOpts): ExyronPlugin {
           maxRetries: Math.max(...jobs.map(j => j.maxRetries)),
           attempt: 0,
           backoff: 'exponential',
-          timeout: Math.max(...jobs.map(j => j.timeout)),
+          // Zero means no limit
+          timeout: jobs.some(j => j.timeout === 0) ? 0 : Math.max(...jobs.map(j => j.timeout)),
           status: 'pending',
           createdAt: new Date(),
           meta: {

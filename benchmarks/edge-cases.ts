@@ -288,20 +288,19 @@ async function test_timeout() {
   process.stdout.write('\n=== Job Timeout ===\n')
   await flush()
   const q = await makeQ()
-  let started = false
+  let reason = ''
+  q.events.on('job:failed', (event) => { reason = String((event.data as any).error) })
   q.handle('slow', async () => {
-    started = true
-    await sleep(5000) // 5s — exceeds any reasonable timeout
+    await sleep(5000) // far past the job's timeout
     return {}
   })
   await q.start()
 
-  await q.enqueue('slow', {}, { timeout: 100 }) // 100ms timeout
+  await q.enqueue('slow', {}, { timeout: 100, maxRetries: 0 })
+  const start = Date.now()
   await q.processNext('slow')
 
-  // Job may complete or fail depending on timeout implementation
-  // The key is it shouldn't hang forever
-  assert(started === true, 'Slow handler started (timeout handling TBD)')
+  assert(reason.includes('100ms') && Date.now() - start < 1000, 'Slow handler failed at its 100ms timeout', reason)
 
   await q.stop()
 }

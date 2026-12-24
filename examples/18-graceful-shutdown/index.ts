@@ -51,7 +51,7 @@ async function main() {
   await sleep(300)
 
   console.log('3. SIGTERM while a one-minute report is running, with a 500ms limit')
-  await admin.enqueue('report', { month: 'December' })
+  await admin.enqueue('report', { month: 'December' }, { timeout: 90_000 }) // the default is 30 seconds
   worker.startWorker('report')
   await sleep(200)
 

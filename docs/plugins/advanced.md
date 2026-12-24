@@ -258,7 +258,7 @@ interface FusionRule {
 The fused job inherits properties from the batch:
 - **Priority:** Maximum priority from all jobs in the batch
 - **Deadline:** Earliest deadline from all jobs in the batch
-- **Timeout:** Maximum timeout from all jobs in the batch
+- **Timeout:** Maximum timeout from all jobs in the batch, or no limit if a job in it has none (`timeout: 0`)
 - **Metadata:** Includes `fusion.originalJobIds`, `fusion.groupKey`, `fusion.count`
 
 ### Events

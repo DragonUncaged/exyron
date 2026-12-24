@@ -6,24 +6,9 @@
  *   - Bearer token authentication for the worker endpoint
  *   - Fetching and acknowledging jobs via HTTP (curl-compatible)
  *   - http:listening event when the server starts
- *   - How external workers interact: GET /dequeue → process → POST /ack or /nack
- *
- * The HTTP API (served by the plugin):
- *   GET  /dequeue?queue=<name>          → Returns the next job (JSON)
- *   POST /ack    { jobId, completionToken } → Acknowledge success
- *   POST /nack   { jobId, requeue?, reason? } → Acknowledge failure
- *
- * Equivalent curl commands:
- *   # Fetch next job
- *   curl -H "Authorization: Bearer worker-secret" http://localhost:3100/dequeue?queue=default
- *
- *   # Acknowledge job
- *   curl -X POST -H "Authorization: Bearer worker-secret" \
- *        -H "Content-Type: application/json" \
- *        -d '{"jobId":"<id>","completionToken":"<token>"}' \
- *        http://localhost:3100/ack
  *
  * Run: npx tsx examples/14-http-workers/index.ts
+ * Add --serve to try the printed curl commands against the queued jobs.
  */
 
 import { Exyron } from '@exyron/core'
@@ -80,33 +65,38 @@ async function main() {
   // ── Enqueue some jobs ─────────────────────────────────────────────────────
 
   console.log('\n-- Enqueueing jobs --')
-  const id1 = await q.enqueue('process-order', { orderId: 'ORD-001', items: ['book', 'pen'] })
-  const id2 = await q.enqueue('process-order', { orderId: 'ORD-002', items: ['laptop'] })
-  const id3 = await q.enqueue('process-order', { orderId: 'ORD-003', items: ['headphones'] })
+  await q.enqueue('process-order', { orderId: 'ORD-001', items: ['book', 'pen'] }, { queue: 'default' })
+  await q.enqueue('process-order', { orderId: 'ORD-002', items: ['laptop'] }, { queue: 'default' })
+  await q.enqueue('process-order', { orderId: 'ORD-003', items: ['headphones'] }, { queue: 'default' })
 
   // ── Show curl commands ────────────────────────────────────────────────────
 
-  console.log('\n-- HTTP API is now available. Use these curl commands: --')
+  console.log('\n-- HTTP API commands (run with --serve to try them) --')
   console.log(`
-  # Dequeue the next job from the default queue:
-  curl -s \\
+  # Fetch two jobs and keep the response for the next two commands:
+  jobs=$(curl -fsS \\
     -H "Authorization: Bearer ${BEARER_TOKEN}" \\
-    "http://localhost:${WORKER_PORT}/dequeue?queue=default" | jq .
+    "http://localhost:${WORKER_PORT}/jobs/fetch?queue=default&count=2")
 
-  # Acknowledge a completed job (replace <jobId> and <completionToken>):
-  curl -s -X POST \\
+  # Acknowledge the first job:
+  curl -fsS -X POST \\
     -H "Authorization: Bearer ${BEARER_TOKEN}" \\
     -H "Content-Type: application/json" \\
-    -d '{"jobId":"<jobId>","completionToken":"<completionToken>"}' \\
-    "http://localhost:${WORKER_PORT}/ack"
+    -d "$(printf '%s' "$jobs" | jq -ce '.jobs[0] | {completionToken}')" \\
+    "http://localhost:${WORKER_PORT}/jobs/$(printf '%s' "$jobs" | jq -er '.jobs[0].id')/ack"
 
-  # Nack a failed job (requeue it):
-  curl -s -X POST \\
+  # Requeue the second job:
+  curl -fsS -X POST \\
     -H "Authorization: Bearer ${BEARER_TOKEN}" \\
     -H "Content-Type: application/json" \\
-    -d '{"jobId":"<jobId>","requeue":true,"reason":"Worker error"}' \\
-    "http://localhost:${WORKER_PORT}/nack"
+    -d "$(printf '%s' "$jobs" | jq -ce '.jobs[1] | {completionToken, requeue: true, reason: "Worker error"}')" \\
+    "http://localhost:${WORKER_PORT}/jobs/$(printf '%s' "$jobs" | jq -er '.jobs[1].id')/nack"
   `)
+
+  if (process.argv.includes('--serve')) {
+    console.log('Run the commands in another terminal. Press Ctrl+C to stop.')
+    return
+  }
 
   // ── Simulate an external HTTP worker using the Node built-in fetch ────────
 
@@ -121,36 +111,31 @@ async function main() {
   // Process all 3 jobs via HTTP
   for (let i = 0; i < 3; i++) {
     // Step 1: Fetch the next job
-    const dequeueRes = await fetch(`${baseUrl}/dequeue?queue=default`, { headers })
-
-    if (dequeueRes.status === 204) {
-      console.log('  Queue is empty.')
-      break
-    }
+    const dequeueRes = await fetch(`${baseUrl}/jobs/fetch?queue=default&count=1`, { headers })
 
     if (!dequeueRes.ok) {
       console.log(`  Dequeue failed: ${dequeueRes.status} ${dequeueRes.statusText}`)
       break
     }
 
-    const job = await dequeueRes.json() as {
-      id: string
-      name: string
-      payload: unknown
-      completionToken: string
+    const { jobs: [job] } = await dequeueRes.json() as {
+      jobs: Array<{ id: string; name: string; payload: unknown; completionToken: string }>
+    }
+    if (!job) {
+      console.log('  Queue is empty.')
+      break
     }
 
     console.log(`  Fetched job: id=${job.id.slice(0, 8)}  name=${job.name}  payload=${JSON.stringify(job.payload)}`)
 
     // Step 2: "Process" the job (simulate work)
     await new Promise(r => setTimeout(r, 30))
-    const result = { processed: true, processor: 'http-worker', orderId: (job.payload as any).orderId }
 
     // Step 3: Acknowledge the job as completed
-    const ackRes = await fetch(`${baseUrl}/ack`, {
+    const ackRes = await fetch(`${baseUrl}/jobs/${job.id}/ack`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ jobId: job.id, completionToken: job.completionToken, result }),
+      body: JSON.stringify({ completionToken: job.completionToken }),
     })
 
     if (ackRes.ok) {
@@ -163,7 +148,7 @@ async function main() {
   // ── Show what happens with an unauthorized request ────────────────────────
 
   console.log('\n-- Unauthorized request (missing token) --')
-  const unauthorizedRes = await fetch(`${baseUrl}/dequeue?queue=default`)
+  const unauthorizedRes = await fetch(`${baseUrl}/jobs/fetch?queue=default&count=1`)
   console.log(`  Status: ${unauthorizedRes.status} (expected: 401)`)
 
   await q.stop()

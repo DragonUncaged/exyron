@@ -2,7 +2,8 @@ import { appendFileSync, readFileSync, writeFileSync, openSync, closeSync, exist
 
 export interface WalEntry {
   jobId: string
-  status: 'active' | 'completed' | 'failed'
+  completionToken?: string
+  status: 'active' | 'completed' | 'failed' | 'requeued'
   timestamp: number
   workerId?: string
 }

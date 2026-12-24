@@ -17,6 +17,7 @@ import {
   RunningJobs,
   sleepUntilAborted,
   stopLimit,
+  toError,
   type FailedReturns,
   type JobRun,
   type QueueGate,
@@ -204,7 +205,7 @@ export class WorkerPool {
       .catch(() => {}) // Storage refused the outcome; the job stays active for stale recovery
       .finally(() => {
         run.signal.removeEventListener('abort', release)
-        if (!run.wasReturned) release()
+        if (!run.signal.aborted) release() // otherwise the slot is free already
       })
   }
 
@@ -242,7 +243,8 @@ export class WorkerPool {
           lastScheduledPoll = Date.now()
         }
 
-        // Periodically check for stale active jobs (every 30 seconds)
+        // Every 30 seconds, take back the jobs of workers that are gone: the storage
+        // decides by who still confirms holding a job, not by how long the job has run
         if (Date.now() - lastStaleCheck > 30_000) {
           if (this.backend.recoverStaleJobs) {
             try {
@@ -298,7 +300,11 @@ export class WorkerPool {
             queueWasEmpty = false
             if (this.backend.batchDequeue && this.gate.open && count < this.fetchSize) {
               await this.jobs.fetch(this.queue, this.gate,
-                () => this.backend.batchDequeue!(this.queue, this.fetchSize - count).catch(() => []), buffer)
+                () => this.backend.batchDequeue!(this.queue, this.fetchSize - count).catch(err => {
+                  // The job the blocking fetch brought must not wait for a pause
+                  this.reportFetchError(err)
+                  return []
+                }), buffer)
             }
           }
         } else {
@@ -307,10 +313,16 @@ export class WorkerPool {
             await this.sleep(this.opts.pollInterval ?? 50)
           }
         }
-      } catch {
+      } catch (err) {
+        this.reportFetchError(err)
         await this.sleep(1000)
       }
     }
+  }
+
+  private reportFetchError(err: unknown): void {
+    if (this.stopping) return // closing the storage cuts off a fetch under way
+    this.eventBus.emit('queue:fetch-error', { queue: this.queue, error: toError(err) }, 'worker')
   }
 
   private async processJob(run: JobRun): Promise<void> {
@@ -322,11 +334,13 @@ export class WorkerPool {
     if (!registered) {
       // No handler registered for this job name -- nack with dead letter
       run.end()
-      await backend.nack(job.id, {
+      const applied = await backend.nack(job.id, {
         requeue: false,
         deadLetter: true,
         reason: `No handler registered for job "${job.name}"`,
+        completionToken,
       })
+      if (applied === false) return
       this.eventBus.emit('job:failed', {
         jobId: job.id,
         queue: job.queue,
@@ -350,7 +364,7 @@ export class WorkerPool {
 
     // Register the job handler as a finalize middleware so user/plugin middleware runs first
     const handlerMiddleware: Middleware = async (c, next) => {
-      const result = await registered.handler(c)
+      const result = await run.handle(() => registered.handler(c))
       c.job.result = result
       await next()
     }
@@ -369,13 +383,16 @@ export class WorkerPool {
 
       // Check if middleware requested dead letter
       if (ctx.state['_deadLetter']) {
-        await backend.nack(job.id, {
+        const applied = await backend.nack(job.id, {
           requeue: false,
           deadLetter: true,
           reason: String(ctx.state['_deadLetter']),
+          completionToken,
         })
+        if (applied === false) return
         this.eventBus.emit('job:dead', {
           jobId: job.id,
+          completionToken,
           queue: job.queue,
           name: job.name,
           reason: ctx.state['_deadLetter'],
@@ -386,11 +403,13 @@ export class WorkerPool {
       // Check if middleware requested requeue
       if (ctx.state['_requeue']) {
         const requeueOpts = ctx.state['_requeue'] as { delay?: number; priority?: number }
-        await backend.nack(job.id, {
+        const applied = await backend.nack(job.id, {
           requeue: true,
           delay: requeueOpts.delay,
+          completionToken,
         })
-        this.eventBus.emit('job:requeued', { jobId: job.id, queue: job.queue, name: job.name })
+        if (applied === false) return
+        this.eventBus.emit('job:requeued', { jobId: job.id, completionToken, queue: job.queue, name: job.name })
         return
       }
 
@@ -407,6 +426,7 @@ export class WorkerPool {
       if (!issued) await backend.ack(job.id, completionToken, resultJson)
       this.eventBus.emit('job:completed', {
         jobId: job.id,
+        completionToken,
         queue: job.queue,
         name: job.name,
         result: job.result,
@@ -432,6 +452,7 @@ export class WorkerPool {
       // Check retries
       if (retryable && job.attempt < job.maxRetries) {
         const delay = this.internals.calculateBackoff(job)
+        const retry = { requeue: true, reason: error.message, completionToken }
 
         if (delay > 0 && delay <= 1000) {
           // Short delay: wait in-process then requeue immediately.
@@ -440,9 +461,9 @@ export class WorkerPool {
           // scheduled set so we don't hold memory/block the worker.
           // Shutdown cuts the wait short and leaves the rest of the delay to the storage.
           const remaining = await sleepUntilAborted(delay, this.jobs.stopSignal)
-          await backend.nack(job.id, { requeue: true, delay: remaining })
+          if ((await backend.nack(job.id, { ...retry, delay: remaining })) === false) return
         } else {
-          await backend.nack(job.id, { requeue: true, delay })
+          if ((await backend.nack(job.id, { ...retry, delay })) === false) return
         }
 
         this.eventBus.emit('job:retry', {
@@ -455,14 +476,17 @@ export class WorkerPool {
         })
       } else {
         // Exhausted retries or non-retryable -- dead letter
-        await backend.nack(job.id, {
+        const applied = await backend.nack(job.id, {
           requeue: false,
           deadLetter: true,
           reason: error.message,
+          completionToken,
         })
+        if (applied === false) return
 
         this.eventBus.emit('job:dead', {
           jobId: job.id,
+          completionToken,
           queue: job.queue,
           name: job.name,
           error: jobError,
@@ -472,6 +496,7 @@ export class WorkerPool {
 
       this.eventBus.emit('job:failed', {
         jobId: job.id,
+        completionToken,
         queue: job.queue,
         name: job.name,
         error: error.message,

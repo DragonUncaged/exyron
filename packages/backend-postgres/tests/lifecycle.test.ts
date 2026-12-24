@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import { describe, expect, it } from 'vitest'
 import { describeLifecycle, until } from '../../core/tests/support/lifecycle-suite.js'
+import { describeStorage } from '../../core/tests/support/storage-suite.js'
 import { PostgresBackendAdapter, postgres } from '../src/index.js'
 
 // Real Postgres tests run only against a server named explicitly in POSTGRES_URL.
@@ -26,10 +27,13 @@ async function tempSchema() {
   }
 }
 
-describeLifecycle('Postgres', async () => {
+async function openStorage() {
   const db = await tempSchema()
   return { plugin: () => postgres({ connectionString: db.connectionString, max: 4 }), close: db.remove }
-}, { skip: !POSTGRES_URL })
+}
+
+describeLifecycle('Postgres', openStorage, { skip: !POSTGRES_URL })
+describeStorage('Postgres', openStorage, { skip: !POSTGRES_URL })
 
 describe.skipIf(!POSTGRES_URL)('Postgres: database from an earlier version', () => {
   it('gains pausing without losing its jobs, even when many processes start at once', async () => {

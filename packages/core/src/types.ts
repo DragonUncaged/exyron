@@ -37,6 +37,7 @@ export interface Job {
   backoffBase?: number
   backoffCap?: number
   backoffJitter?: boolean
+  /** Milliseconds the handler may run before the attempt fails. Zero means no limit. */
   timeout: number
 
   workflowId?: string
@@ -74,6 +75,7 @@ export interface EnqueueOpts {
   /** Payload schema version, read by the schema-versioning plugin */
   schemaVersion?: number
   maxRetries?: number
+  /** Milliseconds the handler may run before the attempt fails (default: 30000). Zero means no limit. */
   timeout?: number
   backoff?: BackoffStrategy | BackoffFunction
   backoffBase?: number
@@ -96,7 +98,14 @@ export interface NackOpts {
   requeue?: boolean
   delay?: number
   deadLetter?: boolean
+  /** Why the attempt failed. Read back as the job's `error`, also while it waits for a retry. */
   reason?: string
+  /**
+   * The token the job was handed out with. The nack then applies only while the job is
+   * still held under it, so repeating a nack cannot take the job from its next holder.
+   * Without a token it applies to the job in any state, whoever holds it.
+   */
+  completionToken?: string
 }
 
 export interface JobFilter {
@@ -138,7 +147,8 @@ export interface BackendAdapter {
   enqueueBulk(jobs: Job[]): Promise<string[]>
   dequeue(queue: string, count: number): Promise<DequeuedJob[]>
   ack(jobId: string, completionToken?: string, resultJson?: string): Promise<AckResult>
-  nack(jobId: string, opts?: NackOpts): Promise<void>
+  /** A token-guarded nack returns whether it applied. A tokenless nack returns no result. */
+  nack(jobId: string, opts?: NackOpts): Promise<boolean | void>
 
   getJob(jobId: string): Promise<Job | null>
   listJobs(filter: JobFilter): Promise<PaginatedResult<Job>>
@@ -146,8 +156,16 @@ export interface BackendAdapter {
   scheduleAt(job: Job, runAt: Date): Promise<string>
   pollScheduled(now: Date, limit: number): Promise<Job[]>
 
-  acquireLock(key: string, ttlMs: number): Promise<boolean>
-  releaseLock(key: string): Promise<void>
+  /**
+   * Take a lease on `key` for `ttlMs`. Returns false while anyone holds it, the caller
+   * included. Pass a new `token` for each acquisition, and the same one to `releaseLock`.
+   */
+  acquireLock(key: string, ttlMs: number, token: string): Promise<boolean>
+  /**
+   * Give up the lease taken with `token`. Does nothing if that lease has run out, even
+   * when the key has been taken again since.
+   */
+  releaseLock(key: string, token: string): Promise<void>
 
   atomic(ops: AtomicOp[]): Promise<void>
 
@@ -182,15 +200,17 @@ export interface BackendAdapter {
   ackAndFetch?(jobId: string, completionToken: string | undefined, queue: string, resultJson?: string): Promise<{ ackResult: AckResult; nextJob: DequeuedJob | null }>
 
   /**
-   * Recover stale active jobs that have been running longer than maxAgeMs.
-   * Moves them back to the ready queue for re-processing.
+   * Recover the active jobs of workers that are gone: jobs that no live process has
+   * confirmed holding for maxAgeMs. How long a job has been running must not count,
+   * or a slow job would run twice. Moves them back to the queue for re-processing.
    * Returns the IDs of recovered jobs.
    */
   recoverStaleJobs?(queue: string, maxAgeMs: number): Promise<string[]>
 
   /**
-   * Put active jobs back in their queue, ahead of newer jobs. A job whose completion
-   * token no longer matches is held by someone else and must be left alone.
+   * Put active jobs back in their queue, ahead of newer jobs. They are given in the
+   * order they were fetched and should come out again in that order. A job whose
+   * completion token no longer matches is held by someone else and must be left alone.
    * `countAttempt` uses up one attempt; without it the job keeps the count it had.
    * Returns the IDs of the jobs that were put back.
    */
@@ -242,8 +262,9 @@ export interface JobContext {
   enqueue(name: string, payload: unknown, opts?: EnqueueOpts): Promise<string>
   log: Logger
   /**
-   * Aborts when shutdown reaches its time limit and this job goes back to its queue.
-   * From then on the handler's outcome is ignored, so it should stop working.
+   * Aborts when the handler has run for longer than `job.timeout`, or when shutdown reaches
+   * its time limit and this job goes back to its queue. Nothing can stop the handler from
+   * outside. From then on its outcome is ignored, so it should stop working.
    */
   signal: AbortSignal
 }

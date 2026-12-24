@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import type { BackendAdapter, Job } from '@exyron/core'
 // cron-parser v4 uses CommonJS default export
 import cronParser from 'cron-parser'
@@ -25,7 +26,8 @@ export class CronManager {
   private readonly cronLockTtl: number
   private readonly lockRenewalInterval: number
   private renewalTimer: ReturnType<typeof setInterval> | null = null
-  private isLeader = false
+  /** Token of the lease taken last; each acquisition gets its own */
+  private leaseToken: string | undefined
 
   constructor(backend: BackendAdapter, opts: CronManagerOpts) {
     this.backend = backend
@@ -52,15 +54,15 @@ export class CronManager {
       clearInterval(this.renewalTimer)
       this.renewalTimer = null
     }
-    if (this.isLeader) {
-      await this.backend.releaseLock(CRON_LEADER_KEY)
-      this.isLeader = false
+    if (this.leaseToken !== undefined) {
+      await this.backend.releaseLock(CRON_LEADER_KEY, this.leaseToken)
+      this.leaseToken = undefined
     }
   }
 
   /** Returns whether this instance currently holds the cron leader lock. */
   get leader(): boolean {
-    return this.isLeader
+    return this.leaseToken !== undefined
   }
 
   /**
@@ -69,7 +71,7 @@ export class CronManager {
    */
   async onJobCompleted(job: Job): Promise<void> {
     if (!job.cron) return
-    if (!this.isLeader) {
+    if (!this.leader) {
       // Try to acquire leadership before giving up
       const acquired = await this.tryAcquireLeadership()
       if (!acquired) return
@@ -102,11 +104,10 @@ export class CronManager {
   }
 
   private async tryAcquireLeadership(): Promise<boolean> {
-    const acquired = await this.backend.acquireLock(CRON_LEADER_KEY, this.cronLockTtl)
-    if (acquired) {
-      this.isLeader = true
-    }
-    return acquired || this.isLeader
+    const token = randomUUID()
+    const acquired = await this.backend.acquireLock(CRON_LEADER_KEY, this.cronLockTtl, token)
+    if (acquired) this.leaseToken = token
+    return this.leader
   }
 }
 

@@ -82,6 +82,10 @@ message NackRequest {
 
   // Human-readable reason for the failure.
   string reason = 4;
+
+  // Required completion token from FetchJobs. A repeated Nack cannot take the
+  // job from the worker that has since fetched it.
+  string completion_token = 5;
 }
 
 message NackResponse {
