@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { Exyron } from '@exyron/core'
-import { NACK_SCRIPT } from '../src/adapter.js'
 import { redis } from '../src/index.js'
+import { SCRIPTS } from '../src/scripts.js'
 import { REDIS_URL, arrivals, makeJob, monitorCommands, testArea } from './support.js'
 
 describe.skipIf(!REDIS_URL)('Redis: dead-letter replay', () => {
@@ -19,7 +19,7 @@ describe.skipIf(!REDIS_URL)('Redis: dead-letter replay', () => {
     const before = await backend.getJob(job.id)
 
     await expect(area.raw.eval(
-      NACK_SCRIPT, 2, `${area.prefix}:job:${job.id}`, `${area.prefix}:`,
+      SCRIPTS.nackJob, 2, `${area.prefix}:job:${job.id}`, `${area.prefix}:`,
       job.id, 'requeue', '', '0', String(Date.now()), '', token,
     )).resolves.toBe(0)
     expect(await backend.getJob(job.id)).toEqual(before)
