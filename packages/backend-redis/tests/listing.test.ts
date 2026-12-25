@@ -84,24 +84,24 @@ describe.skipIf(!REDIS_URL)('Redis: a listing keeps to the jobs of its key space
     expect((await listed(other, { status: 'dead' })).total).toBe(2)
   })
 
-  it('lists and replays the jobs of a queue named job and of the queue beside it', async () => {
+  it('lists and replays the jobs of a queue whose name starts with job: and of the queue beside it', async () => {
     const { q, backend } = await started()
-    // job:ready, job:priority, job:seq, job:active and job:dead are keys of this queue, and no job records
-    const jobs = [makeJob({ queue: 'job' }), makeJob({ queue: 'job', priority: 5 }), makeJob({ queue: 'work' }), makeJob({ queue: 'work' })]
+    // job:eu:ready, job:eu:priority, job:eu:seq, job:eu:active and job:eu:dead are keys of this queue, and no job records
+    const jobs = [makeJob({ queue: 'job:eu' }), makeJob({ queue: 'job:eu', priority: 5 }), makeJob({ queue: 'work' }), makeJob({ queue: 'work' })]
     await backend.enqueueBulk(jobs)
-    await deadLetter(backend, 'job', 1)
+    await deadLetter(backend, 'job:eu', 1)
     await deadLetter(backend, 'work', 1)
     for (const key of ['ready', 'priority', 'seq', 'active', 'dead']) {
-      expect(await area.raw.exists(`${area.prefix}:job:${key}`), key).toBe(key === 'priority' || key === 'active' ? 0 : 1)
+      expect(await area.raw.exists(`${area.prefix}:job:eu:${key}`), key).toBe(key === 'priority' || key === 'active' ? 0 : 1)
     }
 
     expect(await listed(backend)).toEqual({ ids: ids(jobs).sort(), total: 4 })
-    expect(await listed(backend, { queue: 'job' })).toEqual({ ids: ids(jobs.slice(0, 2)).sort(), total: 2 })
+    expect(await listed(backend, { queue: 'job:eu' })).toEqual({ ids: ids(jobs.slice(0, 2)).sort(), total: 2 })
     expect(await listed(backend, { queue: 'work' })).toEqual({ ids: ids(jobs.slice(2)).sort(), total: 2 })
 
-    expect(await q.deadLetter.replayAll({ queue: 'job' })).toBe(1)
+    expect(await q.deadLetter.replayAll({ queue: 'job:eu' })).toBe(1)
     expect(await q.deadLetter.replayAll({ queue: 'work' })).toBe(1)
-    expect(await backend.countJobs('job')).toEqual({ pending: 2, active: 0, dead: 0 })
+    expect(await backend.countJobs('job:eu')).toEqual({ pending: 2, active: 0, dead: 0 })
     expect(await backend.countJobs('work')).toEqual({ pending: 2, active: 0, dead: 0 })
     expect((await listed(backend, { status: 'pending' })).total).toBe(4)
   })

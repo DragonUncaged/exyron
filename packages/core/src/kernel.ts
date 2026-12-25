@@ -23,7 +23,7 @@ import type {
 import { EventBus } from './event-bus.js'
 import { PluginRegistry } from './plugin-registry.js'
 import { MiddlewarePipeline } from './middleware-pipeline.js'
-import { createJob } from './job.js'
+import { checkQueue, createJob } from './job.js'
 import { createContext } from './context.js'
 import {
   captureOpts,
@@ -41,7 +41,9 @@ import {
   QueueGate,
   RunningJobs,
   STORAGE_GRACE,
+  applyUpdate,
   mergeStopResults,
+  reportRefusedCompletion,
   sleepUntilAborted,
   stopLimit,
   toError,
@@ -537,6 +539,7 @@ export class Exyron {
     const ctx = createContext(job, 'enqueue', {
       enqueue: (n, p, o) => this.enqueue(n, p, o),
       updateJob: async (id, updates) => {
+        // The storage takes no update for a job that is not stored yet: it is stored with this one
         await backend.atomic([{ type: 'update', jobId: id, updates }])
         Object.assign(job, updates)
       },
@@ -624,7 +627,7 @@ export class Exyron {
       signal: run.signal,
       updateJob: async (id, updates) => {
         run.assertHeld()
-        await backend.atomic([{ type: 'update', jobId: id, updates, completionToken }])
+        await applyUpdate(backend, id, updates, completionToken)
         run.assertHeld()
       },
     })
@@ -682,7 +685,11 @@ export class Exyron {
         return true
       }
 
-      await backend.ack(job.id, completionToken, resultJson)
+      const ackResult = await backend.ack(job.id, completionToken, resultJson)
+      if (ackResult?.alreadyCompleted) {
+        reportRefusedCompletion(this.eventBus, job)
+        return true
+      }
       this.eventBus.emit('job:completed', {
         jobId: job.id,
         completionToken,
@@ -774,6 +781,7 @@ export class Exyron {
    * Uses blocking reads (BRPOPLPUSH) for Redis, polling for other backends.
    */
   startWorker(queue: string, opts: WorkerOpts = {}): void {
+    checkQueue(queue)
     if (this.stopPromise) {
       throw new ExyronError('STOPPED', `Cannot start a worker for queue "${queue}" after stop(); call start() first`)
     }

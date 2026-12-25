@@ -39,6 +39,8 @@ q.use(grpcWorkers({
 | Event | Data | When |
 |-------|------|------|
 | `grpc:listening` | `{ port }` | gRPC server started |
+| `grpc:ack`, `grpc:nack` | `{ jobId }` | The storage accepted what a worker reported |
+| `grpc:refused` | `{ jobId, action }` | The storage refused an `ack` or a `nack`, because the job is not active under this token |
 
 ### Exposed API
 
@@ -63,7 +65,7 @@ api.getWorkers()   // List connected workers
 Workers connect using a standard gRPC client and call these methods:
 
 - `FetchJobs(queue, count)` -- Fetch pending jobs
-- `Ack(jobId, completionToken)` -- Mark job as completed
+- `Ack(jobId, completionToken)` -- Mark job as completed. Requires the nonempty `completionToken` from `FetchJobs`. A missing or empty token returns `INVALID_ARGUMENT`. `already_completed` is true when a wrong or earlier token was refused, because the job is not active under it
 - `Nack(jobId, requeue, delay, reason, completionToken)` -- Report failure (with optional requeue). Requires the nonempty `completionToken` from `FetchJobs`. A missing or empty token returns `INVALID_ARGUMENT`. A repeated request with an earlier token leaves the current claim alone.
 
 ---
@@ -103,6 +105,8 @@ q.use(httpWorkers({
 | Event | Data | When |
 |-------|------|------|
 | `http:listening` | `{ port }` | HTTP server started |
+| `http:ack`, `http:nack` | `{ jobId }` | The storage accepted what a worker reported |
+| `http:refused` | `{ jobId, action }` | The storage refused an `ack` or a `nack`, because the job is not active under this token |
 
 ### Exposed API
 
@@ -121,7 +125,7 @@ The HTTP worker server exposes these REST-like endpoints:
 | Route | Parameters | Description |
 |--------|------|-------------|
 | `GET /jobs/fetch?queue=…&count=…` | Query parameters `queue` and `count` | Fetch pending jobs and their completion tokens |
-| `POST /jobs/:id/ack` | `{ completionToken }` | Acknowledge successful completion |
+| `POST /jobs/:id/ack` | `{ completionToken }` | Acknowledge successful completion. Requires the nonempty `completionToken` from the fetched job. A missing, empty, or non-string token returns HTTP 400. The answer has `alreadyCompleted: true` when a wrong or earlier token was refused, because the job is not active under it |
 | `POST /jobs/:id/nack` | `{ requeue, delay, reason, completionToken }` | Report failure. Requires the nonempty `completionToken` from the fetched job. A missing, empty, or non-string token returns HTTP 400. A repeated request with an earlier token leaves the current claim alone. |
 | `POST /workers/register` | `{ workerId, queues }` | Register a worker |
 

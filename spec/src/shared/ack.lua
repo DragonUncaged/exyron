@@ -1,8 +1,11 @@
+--- `ack_queue`: the job's queue while it is active under this token. Otherwise nil and why: 2 if
+--- it is completed under this very token, which a call that was sent again meets, and 0 if not.
 
 local function ack_queue(hash_key, token)
-  local job = redis.call('HMGET', hash_key, 'completion_token', 'queue')
-  if token ~= '' and job[1] ~= token then return nil end
-  return job[2]
+  local job = redis.call('HMGET', hash_key, 'completion_token', 'queue', 'status')
+  if not job[2] or (job[1] or '') ~= token then return nil, 0 end
+  if job[3] == 'active' then return job[2] end
+  return nil, job[3] == 'completed' and token ~= '' and 2 or 0
 end
 
 local function acknowledge(hash_key, queue_prefix, job_id, completed_at, result_arg, ts, keep_lease)

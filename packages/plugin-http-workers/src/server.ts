@@ -107,9 +107,14 @@ export class HttpWorkerServer {
     const ackMatch = pathname.match(/^\/jobs\/([^/]+)\/ack$/)
     if (method === 'POST' && ackMatch) {
       const jobId = ackMatch[1]!
-      const body = await parseBody(req) as { completionToken?: string }
+      const body = await parseBody(req) as { completionToken?: unknown } | null
+      if (typeof body?.completionToken !== 'string' || !body.completionToken) {
+        sendJson(res, 400, { error: 'completionToken must be a nonempty string' })
+        return
+      }
       const result = await this.opts.backend.ack(jobId, body.completionToken)
-      this.opts.onEvent?.('http:ack', { jobId })
+      if (result.alreadyCompleted) this.opts.onEvent?.('http:refused', { jobId, action: 'ack' })
+      else this.opts.onEvent?.('http:ack', { jobId })
       sendJson(res, 200, { alreadyCompleted: result.alreadyCompleted })
       return
     }
@@ -123,14 +128,15 @@ export class HttpWorkerServer {
         sendJson(res, 400, { error: 'completionToken must be a nonempty string' })
         return
       }
-      await this.opts.backend.nack(jobId, {
+      const applied = await this.opts.backend.nack(jobId, {
         requeue: body.requeue,
         delay: body.delay,
         reason: body.reason,
         completionToken: body.completionToken,
       })
-      this.opts.onEvent?.('http:nack', { jobId })
-      sendJson(res, 200, { ok: true })
+      if (applied === false) this.opts.onEvent?.('http:refused', { jobId, action: 'nack' })
+      else this.opts.onEvent?.('http:nack', { jobId })
+      sendJson(res, 200, { ok: applied !== false })
       return
     }
 

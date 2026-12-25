@@ -194,8 +194,8 @@ The event bus provides decoupled communication between the kernel, plugins, and 
 | `queue:fetch-error` | `{ queue, error }` | A worker could not fetch jobs. It tries again after a second |
 | `job:enqueued` | `{ jobId, queue, name }` | Job persisted |
 | `job:started` | `{ jobId, queue, name }` | Job dequeued, about to process |
-| `job:storage-error` | `{ jobId, queue, error }` | Job storage operation failed outside shutdown |
-| `job:completed` | `{ jobId, queue, name, result }` | Handler succeeded |
+| `job:storage-error` | `{ jobId, queue, error }` | Job storage operation failed outside shutdown, or the storage refused the completion because the job is no longer active under this claim (error code `COMPLETION_REFUSED`) |
+| `job:completed` | `{ jobId, queue, name, result }` | Handler succeeded and the storage accepted the completion |
 | `job:failed` | `{ jobId, queue, name, error }` | Handler threw, or ran past `timeout` |
 | `job:retry` | `{ jobId, queue, name, attempt, delay, error }` | Job requeued for retry |
 | `job:dead` | `{ jobId, queue, name, error, attempt }` | Job moved to dead letter |
@@ -286,7 +286,7 @@ interface BackendAdapter {
   acquireLock(key: string, ttlMs: number, token: string): Promise<boolean>
   releaseLock(key: string, token: string): Promise<void>
 
-  atomic(ops: AtomicOp[]): Promise<void>
+  atomic(ops: AtomicOp[]): Promise<boolean[] | void>
 }
 ```
 

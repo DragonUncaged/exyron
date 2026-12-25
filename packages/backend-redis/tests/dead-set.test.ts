@@ -6,14 +6,14 @@ import { REDIS_URL, ids, makeJob, monitorCommands, testArea } from './support.js
 
 type Store = (backend: RedisBackendAdapter, job: Job) => Promise<unknown>
 
-/** The three ways a record is written under an ID, which may be the ID of a record that is there. */
+/** The three ways to add a job, here under an ID that may be taken. */
 const WAYS: Array<[string, Store]> = [
   ['enqueue', (backend, job) => backend.enqueue(job)],
   ['enqueueBulk', (backend, job) => backend.enqueueBulk([makeJob({ queue: job.queue }), job, makeJob({ queue: job.queue })])],
   ['scheduleAt', (backend, job) => backend.scheduleAt(job, new Date(Date.now() + 60_000))],
 ]
 
-describe.skipIf(!REDIS_URL)('Redis: the dead set when a dead record is replaced', () => {
+describe.skipIf(!REDIS_URL)('Redis: the dead set and the record of a dead job agree', () => {
   let area: ReturnType<typeof testArea>
   let backend: RedisBackendAdapter
 
@@ -35,41 +35,37 @@ describe.skipIf(!REDIS_URL)('Redis: the dead set when a dead record is replaced'
   const deadSet = (queue: string) => area.raw.zrange(`${area.prefix}:${queue}:dead`, 0, -1)
   const deadListed = async (queue: string) => ids((await backend.listJobs({ queue, status: 'dead' })).data)
 
-  it.each(WAYS)('%s under the ID of a dead job takes that ID out of the dead set', async (_way, store) => {
+  it.each(WAYS)('%s under the ID of a dead job is refused, and the job stays dead', async (_way, store) => {
     const dead = await deadJob()
+    const before = await backend.getJob(dead.id)
+
+    await expect(store(backend, makeJob({ id: dead.id }))).rejects.toMatchObject({ code: 'JOB_EXISTS' })
+
+    expect(await backend.getJob(dead.id)).toEqual(before)
     expect((await backend.countJobs('work')).dead).toBe(1)
-
-    await store(backend, makeJob({ id: dead.id }))
-
-    expect((await backend.getJob(dead.id))!.status).not.toBe('dead')
-    expect((await backend.countJobs('work')).dead).toBe(0)
-    expect(await deadListed('work')).toEqual([])
-    expect(await deadSet('work')).toEqual([])
+    expect(await deadListed('work')).toEqual([dead.id])
+    expect(await deadSet('work')).toEqual([dead.id])
   })
 
-  it.each(WAYS)('%s into another queue takes the ID out of the dead set of the queue the dead job was in', async (_way, store) => {
+  it.each(WAYS)('%s into another queue is refused under the ID of a dead job, and neither dead set changes', async (_way, store) => {
     const dead = await deadJob('old')
-    const kept = await deadJob('old')
 
-    await store(backend, makeJob({ id: dead.id, queue: 'new' }))
+    await expect(store(backend, makeJob({ id: dead.id, queue: 'new' }))).rejects.toMatchObject({ code: 'JOB_EXISTS' })
 
     expect((await backend.countJobs('old')).dead).toBe(1)
-    expect(await deadListed('old')).toEqual([kept.id])
-    expect(await deadSet('old')).toEqual([kept.id])
-    expect((await backend.countJobs('new')).dead).toBe(0)
+    expect(await deadListed('old')).toEqual([dead.id])
+    expect(await deadSet('old')).toEqual([dead.id])
     expect(await deadSet('new')).toEqual([])
   })
 
-  it.each(WAYS)('%s refuses to replace a dead job whose dead set has the wrong type, and leaves the record alone', async (way, store) => {
+  it.each([['replay', {}], ['delayed replay', { delay: 60_000 }], ['purge', { requeue: false }]])('a %s refuses a dead job whose dead set has the wrong type, and leaves the record alone', async (_what, opts) => {
     const dead = await deadJob()
     const before = await backend.getJob(dead.id)
     const deadKey = `${area.prefix}:work:dead`
     await area.raw.del(deadKey)
     await area.raw.set(deadKey, 'wrong type')
 
-    await expect(store(backend, makeJob({ id: dead.id }))).rejects.toThrow(
-      way === 'enqueueBulk' ? `Failed to enqueue job "${dead.id}": WRONGTYPE ${deadKey} must be a zset` : `WRONGTYPE ${deadKey} must be a zset`,
-    )
+    await expect(backend.nack(dead.id, { ...opts, fromStatuses: ['dead'] })).rejects.toThrow(`WRONGTYPE ${deadKey} must be a zset`)
     expect(await backend.getJob(dead.id)).toEqual(before)
     expect(await area.raw.zcard(`${area.prefix}:scheduled`)).toBe(0)
   })
@@ -87,7 +83,7 @@ describe.skipIf(!REDIS_URL)('Redis: the dead set when a dead record is replaced'
       })
 
       await store(backend, makeJob())
-      await store(backend, makeJob({ id: waiting.id }))
+      await expect(store(backend, makeJob({ id: waiting.id }))).rejects.toMatchObject({ code: 'JOB_EXISTS' })
       await area.raw.echo(end)
       await until(() => seen.some(args => args[1] === end), 'the monitor has caught up')
 

@@ -163,6 +163,8 @@ q.use(offlineSync({
 3. A background timer periodically pushes locally-buffered jobs to the remote backend.
 4. On `q.stop()`, a final push attempt is made.
 
+A job that the remote refuses for good is not buffered: the caller gets the error. That goes for an ID that is taken, a missing payload, an empty ID, a negative `maxRetries` and a queue named `job` or `lock`. When a push meets such a refusal, it emits `offline:sync-error`, keeps the job unsent in the buffer and goes on with the next one. A job that an earlier push had delivered already counts as sent.
+
 ### Manual Sync
 
 ```typescript
@@ -185,6 +187,7 @@ const localJobs = api.listLocal()
 |-------|------|------|
 | `offline:fallback` | `{ jobId, queue, error }` | Job buffered locally after remote failure |
 | `offline:auto-synced` | `{ count }` | Auto-sync pushed buffered jobs |
+| `offline:sync-error` | `{ jobId, error }` | A buffered job could not be pushed |
 
 ### Use Cases
 

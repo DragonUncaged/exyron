@@ -99,7 +99,7 @@ BullMQ and Exyron share similar concepts. Here's a mapping:
 | BullMQ | Exyron |
 |--------|----------|
 | `new Queue('name')` | `new Exyron()` |
-| `queue.add('job', data)` | `q.enqueue('job', data)` |
+| `queue.add('email.send', data)` | `q.enqueue('email.send', data)` |
 | `new Worker('name', handler, { concurrency: 10 })` | `q.handle('name', handler)` + `q.startWorker('name', { concurrency: 10 })` |
 | `worker.on('completed', ...)` | `q.events.on('job:completed', ...)` |
 | `FlowProducer` | `workflow()` builder |

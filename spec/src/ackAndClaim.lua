@@ -5,8 +5,8 @@
 
 -- @include ack
 -- @include activation-data
-local queue = ack_queue(KEYS[1], ARGV[1])
-if not queue then return {0} end
+local queue, refusal = ack_queue(KEYS[1], ARGV[1])
+if not queue then return {refusal} end
 
 local ready_key, active_key, hash_prefix, priority_key = KEYS[3], KEYS[4], KEYS[5], KEYS[6]
 local id, member, data

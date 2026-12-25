@@ -51,11 +51,11 @@ describe('auditLog plugin', () => {
 
   it('records job:completed event from bus', async () => {
     ;({ q, plugin } = makeQueue({ store: 'memory' }))
-    q.handle('job', async () => 'done')
+    q.handle('task', async () => 'done')
     await q.start()
 
-    await q.enqueue('job', {})
-    await q.processNext('job')
+    await q.enqueue('task', {})
+    await q.processNext('task')
 
     const completedEntries = plugin.audit.query({ event: 'job:completed' })
     expect(completedEntries.length).toBeGreaterThanOrEqual(1)
@@ -77,12 +77,12 @@ describe('auditLog plugin', () => {
 
   it('hash chain is valid for sequential entries', async () => {
     ;({ q, plugin } = makeQueue({ store: 'memory', hashChain: true }))
-    q.handle('job', async () => 'ok')
+    q.handle('task', async () => 'ok')
     await q.start()
 
-    await q.enqueue('job', {})
-    await q.enqueue('job', {})
-    await q.processNext('job')
+    await q.enqueue('task', {})
+    await q.enqueue('task', {})
+    await q.processNext('task')
 
     const entries = plugin.audit.query()
     expect(entries.length).toBeGreaterThanOrEqual(3)
@@ -93,11 +93,11 @@ describe('auditLog plugin', () => {
 
   it('tampered entry breaks hash chain', async () => {
     ;({ q, plugin } = makeQueue({ store: 'memory', hashChain: true }))
-    q.handle('job', async () => 'ok')
+    q.handle('task', async () => 'ok')
     await q.start()
 
-    await q.enqueue('job', {})
-    await q.enqueue('job', {})
+    await q.enqueue('task', {})
+    await q.enqueue('task', {})
 
     const entries = plugin.audit.query()
     expect(entries.length).toBeGreaterThanOrEqual(2)
@@ -113,10 +113,10 @@ describe('auditLog plugin', () => {
 
   it('excludes payload when includePayload is false', async () => {
     ;({ q, plugin } = makeQueue({ store: 'memory', includePayload: false }))
-    q.handle('job', async () => 'ok')
+    q.handle('task', async () => 'ok')
     await q.start()
 
-    await q.enqueue('job', { secret: 'password123' })
+    await q.enqueue('task', { secret: 'password123' })
 
     const entries = plugin.audit.query({ event: 'enqueue' })
     expect(entries.length).toBeGreaterThanOrEqual(1)
@@ -125,10 +125,10 @@ describe('auditLog plugin', () => {
 
   it('includes payload when includePayload is true', async () => {
     ;({ q, plugin } = makeQueue({ store: 'memory', includePayload: true }))
-    q.handle('job', async () => 'ok')
+    q.handle('task', async () => 'ok')
     await q.start()
 
-    await q.enqueue('job', { userId: 42 })
+    await q.enqueue('task', { userId: 42 })
 
     const entries = plugin.audit.query({ event: 'enqueue' })
     expect(entries.length).toBeGreaterThanOrEqual(1)
@@ -137,11 +137,11 @@ describe('auditLog plugin', () => {
 
   it('only records filtered events when events array is specified', async () => {
     ;({ q, plugin } = makeQueue({ store: 'memory', events: ['enqueue'] }))
-    q.handle('job', async () => 'ok')
+    q.handle('task', async () => 'ok')
     await q.start()
 
-    await q.enqueue('job', {})
-    await q.processNext('job')
+    await q.enqueue('task', {})
+    await q.processNext('task')
 
     const allEntries = plugin.audit.query()
     // Should only have enqueue entries — no process, no job:completed, etc.
@@ -154,11 +154,11 @@ describe('auditLog plugin', () => {
 
   it('memory store query works with jobId filter', async () => {
     ;({ q, plugin } = makeQueue({ store: 'memory' }))
-    q.handle('job', async () => 'ok')
+    q.handle('task', async () => 'ok')
     await q.start()
 
-    const id1 = await q.enqueue('job', {})
-    const id2 = await q.enqueue('job', {})
+    const id1 = await q.enqueue('task', {})
+    const id2 = await q.enqueue('task', {})
 
     const entriesForJob1 = plugin.audit.query({ jobId: id1 })
     const entriesForJob2 = plugin.audit.query({ jobId: id2 })
@@ -171,11 +171,11 @@ describe('auditLog plugin', () => {
 
   it('memory store query works with queue filter', async () => {
     ;({ q, plugin } = makeQueue({ store: 'memory' }))
-    q.handle('job', async () => 'ok')
+    q.handle('task', async () => 'ok')
     await q.start()
 
-    await q.enqueue('job', {}, { queue: 'queue-a' })
-    await q.enqueue('job', {}, { queue: 'queue-b' })
+    await q.enqueue('task', {}, { queue: 'queue-a' })
+    await q.enqueue('task', {}, { queue: 'queue-b' })
 
     const entriesA = plugin.audit.query({ queue: 'queue-a' })
     const entriesB = plugin.audit.query({ queue: 'queue-b' })
@@ -188,11 +188,11 @@ describe('auditLog plugin', () => {
 
   it('audit.verify returns true for intact chain', async () => {
     ;({ q, plugin } = makeQueue({ store: 'memory', hashChain: true }))
-    q.handle('job', async () => 'ok')
+    q.handle('task', async () => 'ok')
     await q.start()
 
-    await q.enqueue('job', {})
-    await q.enqueue('job', {})
+    await q.enqueue('task', {})
+    await q.enqueue('task', {})
 
     const valid = plugin.audit.verify()
     expect(valid).toBe(true)

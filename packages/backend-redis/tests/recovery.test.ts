@@ -115,10 +115,10 @@ describe.skipIf(!REDIS_URL)('Redis: recovering the jobs of a worker that is gone
   ] as const)('recovers an active job after a retry with delay %i fails', async (delay, key) => {
     const job = makeJob()
     await adapter.enqueue(job)
-    await adapter.dequeue('work', 1)
+    const [held] = await adapter.dequeue('work', 1)
     await area.raw.set(`${area.prefix}:${key}`, 'invalid counter')
 
-    await expect(adapter.nack(job.id, { delay })).rejects.toThrow()
+    await expect(adapter.nack(job.id, { delay, completionToken: held!.completionToken })).rejects.toThrow()
     expect(await adapter.getJob(job.id)).toMatchObject({ status: 'active', attempt: 1 })
     expect(await adapter.recoverStaleJobs('work', 0)).toEqual([job.id])
     expect(ids(await adapter.dequeue('work', 1))).toEqual([job.id])

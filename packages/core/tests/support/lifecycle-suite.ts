@@ -5,6 +5,8 @@ import type { BackendAdapter, DequeuedJob, Job, JobContext, ExyronPlugin } from 
 /** One empty storage area that several Exyron instances can share. */
 export interface SharedStorage {
   plugin(): ExyronPlugin
+  /** Break the stored record of a job, so that it can no longer be read. */
+  spoil(id: string): Promise<void>
   close(): Promise<void>
 }
 

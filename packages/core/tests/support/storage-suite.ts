@@ -98,7 +98,7 @@ export function describeStorage(name: string, openStorage: () => Promise<SharedS
       it('hold a job back until its delay is over', async () => {
         const job = await enqueueAndClaim()
         const due = Date.now() + 300
-        await a.nack(job.id, { requeue: true, delay: 300 })
+        await a.nack(job.id, { requeue: true, delay: 300, completionToken: job.completionToken })
 
         let next: DequeuedJob | undefined
         await until(async () => {
@@ -127,7 +127,7 @@ export function describeStorage(name: string, openStorage: () => Promise<SharedS
       for (const delay of [0, 60_000]) {
         it(`keep the reason of the failed attempt, with a delay of ${delay}ms`, async () => {
           const job = await enqueueAndClaim()
-          await a.nack(job.id, { requeue: true, delay, reason: 'card declined' })
+          await a.nack(job.id, { requeue: true, delay, reason: 'card declined', completionToken: job.completionToken })
           expect(await read(job.id)).toMatchObject({
             status: 'pending', attempt: 2, error: { message: 'card declined', retryable: true },
           })
@@ -136,11 +136,13 @@ export function describeStorage(name: string, openStorage: () => Promise<SharedS
 
       it('give the next attempt the latest reason', async () => {
         const job = await enqueueAndClaim()
-        await a.nack(job.id, { requeue: true, reason: 'first' })
-        expect((await claim()).error?.message).toBe('first')
-        await a.nack(job.id, { requeue: true })
-        expect((await claim()).error?.message).toBe('first')
-        await a.nack(job.id, { requeue: true, reason: '' })
+        await a.nack(job.id, { requeue: true, reason: 'first', completionToken: job.completionToken })
+        const second = await claim()
+        expect(second.error?.message).toBe('first')
+        await a.nack(job.id, { requeue: true, completionToken: second.completionToken })
+        const third = await claim()
+        expect(third.error?.message).toBe('first')
+        await a.nack(job.id, { requeue: true, reason: '', completionToken: third.completionToken })
         expect((await claim()).error?.message).toBe('')
       })
 
@@ -190,7 +192,7 @@ export function describeStorage(name: string, openStorage: () => Promise<SharedS
         expect(await read(id)).toMatchObject({ status: 'pending', attempt: 2 })
       })
 
-      it('a nack without a token still acts on a job nobody holds', async () => {
+      it('a nack that names the states it acts on needs no token', async () => {
         const { id, completionToken } = await enqueueAndClaim()
         await a.nack(id, { deadLetter: true, reason: 'gave up', completionToken })
         expect(await read(id)).toMatchObject({ status: 'dead', error: { message: 'gave up', retryable: false } })
@@ -326,11 +328,12 @@ export function describeStorage(name: string, openStorage: () => Promise<SharedS
         })
       }
 
-      it('are kept by an ack without a token, and left alone by one without a result', async () => {
+      it('are left alone by an ack without a result, and by a repeated ack with another', async () => {
         const job = await enqueueAndClaim()
-        await a.ack(job.id, undefined, '{"n":1}')
+        await a.atomic([{ type: 'update', jobId: job.id, updates: { result: { n: 1 } }, completionToken: job.completionToken }])
+        expect(await a.ack(job.id, job.completionToken)).toEqual({ alreadyCompleted: false })
         expect((await read(job.id)).result).toEqual({ n: 1 })
-        await a.ack(job.id)
+        expect(await a.ack(job.id, job.completionToken, '{"n":2}')).toEqual({ alreadyCompleted: true })
         expect((await read(job.id)).result).toEqual({ n: 1 })
       })
 
@@ -417,7 +420,7 @@ export function describeStorage(name: string, openStorage: () => Promise<SharedS
       })
 
       it('lists queues whose names hold spaces, colons and other alphabets', async () => {
-        const names = ['a queue', 'emails:eu', 'Ünïcode-队列', 'job', 'queues']
+        const names = ['a queue', 'emails:eu', 'Ünïcode-队列', 'job:s', 'queues']
         for (const queue of names) await a.enqueue(createJob('work', {}, { queue }))
         expect(await queuesKnown()).toEqual([...names].sort())
         for (const queue of names) expect(await b.countJobs!(queue)).toMatchObject({ pending: 1 })
@@ -565,7 +568,7 @@ export function describeStorage(name: string, openStorage: () => Promise<SharedS
         const listing = vi.spyOn(a, 'listJobs').mockImplementationOnce(async filter => {
           const page = await list(filter)
           for (const job of page.data.slice(0, 500)) {
-            await b.nack(job.id, { requeue: true })
+            await b.nack(job.id, { requeue: true, fromStatuses: ['dead'] })
           }
           return page
         })
@@ -673,6 +676,290 @@ export function describeStorage(name: string, openStorage: () => Promise<SharedS
         await expect(queues[0]!.deadLetter.replay(held.id)).rejects.toThrow(/not in dead letter \(status: failed\)/)
         expect((await read(held.id)).status).toBe('failed')
       })
+    })
+
+    describe('point 1: a completion counts only while the job is active under its token', () => {
+      const nacks: Array<[string, NackOpts]> = [
+        ['retry', { requeue: true, reason: 'late' }],
+        ['dead letter', { deadLetter: true, reason: 'late' }],
+        ['failure', { requeue: false, reason: 'late' }],
+      ]
+      /** What can become of a claim while its holder still thinks it has the job. */
+      const ends: Array<[string, (held: DequeuedJob) => Promise<unknown>]> = [
+        ['completed', held => a.ack(held.id, held.completionToken)],
+        ['waiting for a retry', held => a.nack(held.id, { delay: 60_000, completionToken: held.completionToken })],
+        ['pending again', held => a.nack(held.id, { completionToken: held.completionToken })],
+        ['dead', held => a.nack(held.id, { deadLetter: true, completionToken: held.completionToken })],
+        ['failed', held => a.nack(held.id, { requeue: false, completionToken: held.completionToken })],
+        ['handed back', held => a.returnJobs!([held])],
+      ]
+      for (const [state, end] of ends) {
+        it(`refuses the old token of a job that is ${state}, and changes nothing`, async () => {
+          const held = await enqueueAndClaim()
+          await end(held)
+          const before = await read(held.id)
+
+          for (const token of [held.completionToken, 'wrong', '', undefined]) {
+            expect(await b.ack(held.id, token, '"late"')).toEqual({ alreadyCompleted: true })
+            if (b.ackAndFetch) {
+              expect(await b.ackAndFetch(held.id, token, 'nothing here', '"late"')).toEqual({ ackResult: { alreadyCompleted: true }, nextJob: null })
+            }
+            for (const [, opts] of nacks) expect(await b.nack(held.id, { ...opts, completionToken: token })).toBe(false)
+          }
+          expect(await b.atomic([{ type: 'ack', jobId: held.id, completionToken: held.completionToken }])).toEqual([false])
+          expect(await read(held.id)).toEqual(before)
+        })
+      }
+
+      it('refuses a wrong and a missing token for a claimed job, and then takes the right one', async () => {
+        const held = await enqueueAndClaim()
+        const before = await read(held.id)
+        for (const token of ['wrong', '', undefined]) {
+          expect(await a.ack(held.id, token, '"wrong"')).toEqual({ alreadyCompleted: true })
+          for (const [, opts] of nacks) expect(await a.nack(held.id, { ...opts, completionToken: token })).toBe(false)
+          expect(await a.atomic([
+            { type: 'ack', jobId: held.id, completionToken: token },
+            { type: 'nack', jobId: held.id, opts: { completionToken: token } },
+          ])).toEqual([false, false])
+        }
+        expect(await read(held.id)).toEqual(before)
+        expect(await a.ack(held.id, held.completionToken)).toEqual({ alreadyCompleted: false })
+      })
+
+      it('refuses a job that does not exist, and creates none', async () => {
+        expect(await a.ack('missing', 'token')).toEqual({ alreadyCompleted: true })
+        expect(await a.ack('missing')).toEqual({ alreadyCompleted: true })
+        expect(await a.nack('missing')).toBe(false)
+        expect(await b.getJob('missing')).toBeNull()
+      })
+
+      for (const runner of ['processNext', 'startWorker'] as const) {
+        it(`announces no completion that was refused, and says why (${runner})`, async () => {
+          const q = queues[0]!
+          const completed: string[] = []
+          const refused = gate<{ jobId: string; queue: string; error: Error }>()
+          q.events.on('job:completed', event => { completed.push((event.data as { jobId: string }).jobId) })
+          q.events.on('job:storage-error', event => refused.open(event.data as never))
+          q.handle('work', async ctx => {
+            // Someone takes the job away while it runs
+            expect(await b.nack(ctx.job.id, { deadLetter: true, reason: 'taken', fromStatuses: ['active'] })).toBe(true)
+            return 'done'
+          })
+          const id = await q.enqueue('work', {})
+          if (runner === 'processNext') await q.processNext('work')
+          else q.startWorker('work', { pollInterval: 5 })
+
+          expect(await refused.opened).toMatchObject({ jobId: id, queue: 'work', error: { code: 'COMPLETION_REFUSED' } })
+          expect(completed).toEqual([])
+          expect(await read(id)).toMatchObject({ status: 'dead', error: { message: 'taken' } })
+          expect((await read(id)).result).toBeUndefined()
+        })
+      }
+    })
+
+    describe('point 2: an id is stored once', () => {
+      const later = () => new Date(Date.now() + 60_000)
+      const adds: Array<[string, (job: Job) => Promise<unknown>]> = [
+        ['enqueue', job => b.enqueue(job)],
+        ['enqueueBulk', job => b.enqueueBulk([job])],
+        ['scheduleAt', job => b.scheduleAt(job, later())],
+        ['atomic', job => b.atomic([{ type: 'enqueue', job }])],
+      ]
+      const states: Array<[string, (job: Job) => Promise<unknown>]> = [
+        ['waiting', job => a.enqueue(job)],
+        ['delayed', job => a.scheduleAt(job, later())],
+        ['active', async job => { await a.enqueue(job); await claim() }],
+        ['completed', async job => { await a.enqueue(job); await a.ack(job.id, (await claim()).completionToken) }],
+        ['dead', async job => { await a.enqueue(job); await a.nack(job.id, { deadLetter: true, completionToken: (await claim()).completionToken }) }],
+      ]
+      for (const [way, add] of adds) {
+        for (const [state, reach] of states) {
+          it(`${way} refuses the id of a job that is ${state}, and leaves that job alone`, async () => {
+            const job = createJob('work', { n: 1 })
+            await reach(job)
+            const before = await read(job.id)
+
+            // The very same job, and another one under its id
+            for (const again of [job, { ...createJob('other', { n: 2 }, { priority: 4 }), id: job.id }]) {
+              await expect(add(again)).rejects.toMatchObject({ code: 'JOB_EXISTS', message: `[JOB_EXISTS] Job "${job.id}" already exists` })
+            }
+            expect(await read(job.id)).toEqual(before)
+            expect(await b.dequeue('other', 5)).toEqual([])
+          })
+        }
+      }
+
+      it('enqueueBulk refuses an id that comes twice in it', async () => {
+        const job = createJob('work', {})
+        await expect(a.enqueueBulk([job, createJob('work', {}), job])).rejects.toMatchObject({ code: 'JOB_EXISTS' })
+        const claimed = (await a.dequeue('work', 5)).map(held => held.id)
+        expect(new Set(claimed).size).toBe(claimed.length)
+      })
+    })
+
+    describe('point 3: a job that cannot be read does not stop the others', () => {
+      const bad: Array<[string, Partial<Job>, RegExp]> = [
+        ['no payload', { payload: undefined }, /has no payload/],
+        ['a function for a payload', { payload: () => {} }, /has no payload/],
+        ['an empty id', { id: '' }, /needs an id/],
+        ['a negative maxRetries', { maxRetries: -1 }, /negative maxRetries/],
+      ]
+      for (const [what, fields, message] of bad) {
+        it(`refuses a job with ${what} before anything is stored`, async () => {
+          const job = { ...createJob('work', {}), ...fields }
+          const refused = { code: 'INVALID_JOB', message: expect.stringMatching(message) }
+          await expect(a.enqueue(job)).rejects.toMatchObject(refused)
+          await expect(a.enqueueBulk([createJob('work', {}), job])).rejects.toMatchObject(refused)
+          await expect(a.scheduleAt(job, new Date())).rejects.toMatchObject(refused)
+          await expect(a.atomic([{ type: 'enqueue', job }])).rejects.toMatchObject(refused)
+          expect((await b.listJobs({})).total).toBe(0)
+          expect(await b.listQueues!()).toEqual([])
+        })
+      }
+
+      it('takes null for a payload, and zero for maxRetries', async () => {
+        await a.enqueue(createJob('work', null, { maxRetries: 0 }))
+        expect(await claim()).toMatchObject({ payload: null, maxRetries: 0 })
+      })
+
+      const claims: Array<[string, () => Promise<DequeuedJob[]>]> = [
+        ['dequeue', () => a.dequeue('work', 3)],
+        ['the blocking fetch', async () => {
+          const jobs: DequeuedJob[] = []
+          for (let i = 0; i < 3; i++) jobs.push(...a.blockingDequeue ? await a.blockingDequeue('work', 1) : await a.dequeue('work', 1))
+          return jobs
+        }],
+        ['a completion that fetches the next job', async () => {
+          await a.enqueue(createJob('first', {}))
+          const [held] = await a.dequeue('first', 1)
+          const jobs = a.ackAndFetch ? [(await a.ackAndFetch(held!.id, held!.completionToken, 'work')).nextJob] : []
+          return [...jobs, ...await a.dequeue('work', 3)].filter(job => job !== null)
+        }],
+      ]
+      for (const [how, fetch] of claims) {
+        for (const position of [0, 1]) {
+          it(`dead-letters an unreadable job at place ${position} of the queue and hands out the rest (${how})`, async () => {
+            const jobs = Array.from({ length: 3 }, (_, i) => ({ ...createJob('work', { i }), createdAt: new Date(1000 + i) }))
+            for (const job of jobs) await a.enqueue(job)
+            await storage.spoil(jobs[position]!.id)
+
+            const claimed = await fetch()
+            expect(claimed.map(job => job.id)).toEqual(jobs.filter((_, i) => i !== position).map(job => job.id))
+            // Still listed, with the reason, although its field cannot be read
+            expect(await read(jobs[position]!.id)).toMatchObject({ status: 'dead', error: { message: expect.stringMatching(/^The stored (payload|result) is not valid JSON$/) } })
+            expect(await b.countJobs!('work')).toMatchObject({ dead: 1, active: 2 })
+          })
+        }
+      }
+
+      it('promotes the delayed jobs beside an unreadable one', async () => {
+        const jobs = [createJob('work', {}), createJob('work', {})]
+        for (const job of jobs) await a.scheduleAt(job, new Date(1000))
+        await storage.spoil(jobs[0]!.id)
+        expect(await a.pollScheduled(new Date(), 10)).toHaveLength(2)
+        expect((await a.dequeue('work', 5)).map(job => job.id)).toEqual([jobs[1]!.id])
+      })
+    })
+
+    describe('point 4: an update never creates or moves a job by accident', () => {
+      const update = (jobId: string, updates: Partial<Job>, completionToken?: string) =>
+        a.atomic([{ type: 'update', jobId, updates, completionToken }])
+
+      it('does nothing for a job that does not exist, and says so', async () => {
+        for (const token of [undefined, '', 'token']) expect(await update('missing', { priority: 3, meta: { x: 1 } }, token)).toEqual([false])
+        expect(await b.getJob('missing')).toBeNull()
+        expect((await b.listJobs({})).total).toBe(0)
+      })
+
+      it('counts an update without fields as applied regardless of token', async () => {
+        const held = await enqueueAndClaim()
+        const before = await read(held.id)
+        for (const token of [undefined, '', 'wrong', held.completionToken]) {
+          expect(await update('missing', {}, token)).toEqual([true])
+          expect(await update(held.id, {}, token)).toEqual([true])
+        }
+        expect(await b.getJob('missing')).toBeNull()
+        expect(await read(held.id)).toEqual(before)
+      })
+
+      it('says whether it applied', async () => {
+        const held = await enqueueAndClaim()
+        expect(await update(held.id, { meta: { x: 1 } }, held.completionToken)).toEqual([true])
+        expect(await update(held.id, { meta: { x: 2 } }, 'wrong')).toEqual([false])
+        expect(await update(held.id, { meta: { x: 2 } }, '')).toEqual([false])
+        expect(await read(held.id)).toMatchObject({ meta: { x: 1 } })
+      })
+
+      it('refuses to change the status, and then does nothing of what it was given with it', async () => {
+        const job = createJob('work', {})
+        await a.enqueue(job)
+        const before = await read(job.id)
+        for (const status of STATES) {
+          await expect(a.atomic([
+            { type: 'enqueue', job: createJob('work', {}) },
+            { type: 'update', jobId: job.id, updates: { status, priority: 1 } },
+          ])).rejects.toMatchObject({ code: 'INVALID_UPDATE' })
+        }
+        expect(await read(job.id)).toEqual(before)
+        expect((await a.dequeue('work', 5)).map(held => held.id)).toEqual([job.id])
+      })
+
+      it('moves a waiting job to the place of its new priority', async () => {
+        const jobs = [0, 5, 0, 5].map((priority, i) => ({ ...createJob('work', { i }, { priority }), createdAt: new Date(1000 + i) }))
+        for (const job of jobs) await a.enqueue(job)
+        // Up from the ready list, and down into the middle of it
+        expect(await update(jobs[2]!.id, { priority: 9 })).toEqual([true])
+        expect(await update(jobs[1]!.id, { priority: 0 })).toEqual([true])
+        const order = [jobs[2]!, jobs[3]!, jobs[0]!, jobs[1]!]
+        const claimed = []
+        for (let i = 0; i < 5; i++) claimed.push(...await b.dequeue('work', 1))
+        expect(claimed.map(job => job.id)).toEqual(order.map(job => job.id))
+        expect(claimed.map(job => job.priority)).toEqual([9, 5, 0, 0])
+      })
+
+      it('gives a delayed job its new priority once it is due', async () => {
+        const jobs = [createJob('work', {}, { priority: 5 }), createJob('work', {})]
+        for (const job of jobs) await a.scheduleAt(job, new Date(1000))
+        expect(await update(jobs[1]!.id, { priority: 9 })).toEqual([true])
+        expect(await a.dequeue('work', 5)).toEqual([])
+        await a.pollScheduled(new Date(), 10)
+        expect((await a.dequeue('work', 5)).map(job => job.id)).toEqual([jobs[1]!.id, jobs[0]!.id])
+      })
+
+      for (const runner of ['processNext', 'startWorker'] as const) {
+        it(`tells a handler that no longer holds the job (${runner})`, async () => {
+          const q = queues[0]!
+          const outcome = gate<unknown>()
+          q.handle('work', async ctx => {
+            await b.nack(ctx.job.id, { deadLetter: true, fromStatuses: ['active'] })
+            outcome.open(await ctx.updateJob({ meta: { late: true } }).then(() => 'updated', error => error))
+          })
+          const id = await q.enqueue('work', {})
+          if (runner === 'processNext') await q.processNext('work')
+          else q.startWorker('work', { pollInterval: 5 })
+          expect(await outcome.opened).toMatchObject({ code: 'UPDATE_REFUSED' })
+          expect((await read(id)).meta).toEqual({})
+        })
+      }
+    })
+
+    describe('point 5: names that are not for queues', () => {
+      for (const queue of ['job', 'lock']) {
+        it(`refuses a queue named ${queue} at its first use, and says why`, async () => {
+          const refused = { code: 'INVALID_QUEUE', message: expect.stringContaining(`cannot be named "${queue}"`) }
+          const job = createJob('work', {}, { queue })
+          const uses: Array<() => Promise<unknown>> = [
+            () => a.enqueue(job), () => a.enqueueBulk([createJob('work', {}), job]), () => a.scheduleAt(job, new Date()),
+            () => a.atomic([{ type: 'enqueue', job }]), () => a.dequeue(queue, 1), () => a.pauseQueue!(queue),
+            () => queues[0]!.enqueue('work', {}, { queue }), () => queues[0]!.processNext(queue),
+          ]
+          if (a.blockingDequeue) uses.push(() => a.blockingDequeue!(queue, 1))
+          for (const use of uses) await expect(use()).rejects.toMatchObject(refused)
+          expect(() => queues[0]!.startWorker(queue)).toThrow(expect.objectContaining(refused))
+          expect((await b.listJobs({})).total).toBe(0)
+          expect(await b.listQueues!()).toEqual([])
+        })
+      }
     })
   })
 }

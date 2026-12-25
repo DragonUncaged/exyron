@@ -1,14 +1,15 @@
---- Store a delayed job and register it for promotion. A queue has no counter that tells its
+--- Store a new delayed job and register it for promotion. A queue has no counter that tells its
 --- first delayed job apart, so the caller says when the queue's name is to go in the set of
---- queue names. A dead record stored under the same ID leaves the dead set of its queue.
---- KEYS: job hash, scheduled sorted set, scheduled arrival counter, key prefix, set of queue names
+--- queue names.
+--- KEYS: job hash, scheduled sorted set, scheduled arrival counter, set of queue names
 --- ARGV: due time (ms), job ID, the queue's name or an empty string once the caller has had
 --- it stored, then job hash field/value pairs
+--- Returns: 1, or 0 if the ID is taken
 
--- @include ready
--- @include schedule
-if ARGV[3] ~= '' then redis.call('SADD', KEYS[5], ARGV[3]) end
-local dead_key = schedule(KEYS[1], KEYS[2], KEYS[3], KEYS[4], ARGV[1], ARGV[2], true)
-redis.call('HSET', KEYS[1], 'run_at', ARGV[1], unpack(ARGV, 4))
-if dead_key then redis.call('ZREM', dead_key, ARGV[2]) end
+-- @include arrival
+if redis.call('HLEN', KEYS[1]) > 0 then return 0 end
+if ARGV[3] ~= '' then redis.call('SADD', KEYS[4], ARGV[3]) end
+local member = ordered_member(next_arrival(KEYS[3]), ARGV[2])
+redis.call('ZADD', KEYS[2], ARGV[1], member)
+redis.call('HSET', KEYS[1], 'run_at', ARGV[1], '_scheduled_member', member, unpack(ARGV, 4))
 return 1

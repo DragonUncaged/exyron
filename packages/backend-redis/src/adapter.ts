@@ -16,6 +16,7 @@ import type {
   JobError,
   BackoffStrategy,
 } from '@exyron/core'
+import { checkJob, checkQueue, checkUpdates, isSameJob, jobExists, readJson } from '@exyron/core'
 import { SCRIPTS } from './scripts.js'
 
 export interface RedisAdapterOpts {
@@ -46,6 +47,7 @@ export function serializeJobToHash(job: Job): JobHash {
     started_at: job.startedAt ? job.startedAt.toISOString() : '',
     completed_at: job.completedAt ? job.completedAt.toISOString() : '',
   }
+  checkJob(job, hash['payload'])
 
   // Cold fields packed into a single _ext JSON blob
   const ext: Record<string, unknown> = {}
@@ -78,9 +80,10 @@ function parseTime(value: string): Date {
   return new Date(/^\d+$/.test(value) ? Number(value) : value)
 }
 
-export function deserializeJobFromHash(hash: JobHash): Job {
+/** Throws on a field that is no JSON, unless `lenient`: then the field reads as not set. */
+export function deserializeJobFromHash(hash: JobHash, lenient = false): Job {
   // Unpack _ext blob if present (new packed format), fall back to individual fields (legacy)
-  const ext: Record<string, unknown> | null = hash['_ext'] ? JSON.parse(hash['_ext']) : null
+  const ext: Record<string, unknown> | null = hash['_ext'] ? readJson(hash['_ext'], '_ext', lenient) ?? null : null
 
   let backoff: BackoffStrategy
   let backoffJitter: boolean | undefined
@@ -118,7 +121,7 @@ export function deserializeJobFromHash(hash: JobHash): Job {
     id: hash['id'] ?? '',
     queue: hash['queue'] ?? '',
     name: hash['name'] ?? '',
-    payload: JSON.parse(hash['payload'] ?? 'null'),
+    payload: readJson(hash['payload'] ?? 'null', 'payload', lenient),
     status: (hash['status'] ?? 'pending') as Job['status'],
     priority: Number(hash['priority'] ?? '0'),
     tenantId: ext ? (ext.tenant_id as string | undefined) : (hash['tenant_id'] || undefined),
@@ -146,10 +149,10 @@ export function deserializeJobFromHash(hash: JobHash): Job {
     deadline: ext
       ? (ext.deadline ? new Date(ext.deadline as string) : undefined)
       : (hash['deadline'] ? new Date(hash['deadline']) : undefined),
-    result: hash['result'] ? JSON.parse(hash['result']) : (ext?.result ?? undefined),
-    error: hash['error'] ? JSON.parse(hash['error']) as JobError : (ext?.error as JobError | undefined),
+    result: hash['result'] ? readJson(hash['result'], 'result', lenient) : (ext?.result ?? undefined),
+    error: hash['error'] ? readJson(hash['error'], 'error', lenient) as JobError : (ext?.error as JobError | undefined),
     meta: hash['meta']
-      ? JSON.parse(hash['meta']) as Record<string, unknown>
+      ? readJson(hash['meta'], 'meta', lenient) as Record<string, unknown> ?? {}
       : ((ext?.meta ?? {}) as Record<string, unknown>),
     createdAt: new Date(hash['created_at'] ?? new Date().toISOString()),
     startedAt: hash['started_at'] ? new Date(hash['started_at']) : undefined,
@@ -168,18 +171,18 @@ export function computePendingScore(priority: number, arrival: number | Date): n
 
 /** The scripts of the storage format, which are edited in spec/src, and how many keys each takes. */
 const REDIS_SCRIPTS = {
-  enqueueJob: { lua: SCRIPTS.enqueueJob, numberOfKeys: 7 },
-  enqueueJobs: { lua: SCRIPTS.enqueueJobs, numberOfKeys: 7 },
+  enqueueJob: { lua: SCRIPTS.enqueueJob, numberOfKeys: 5 },
+  enqueueJobs: { lua: SCRIPTS.enqueueJobs, numberOfKeys: 5 },
   claimJobs: { lua: SCRIPTS.claimJobs, numberOfKeys: 5 },
   activateJob: { lua: SCRIPTS.activateJob, numberOfKeys: 6 },
   ackJob: { lua: SCRIPTS.ackJob, numberOfKeys: 2 },
   ackAndClaim: { lua: SCRIPTS.ackAndClaim, numberOfKeys: 7 },
   nackJob: { lua: SCRIPTS.nackJob, numberOfKeys: 2 },
   returnHeldJobs: { lua: SCRIPTS.returnHeldJobs, numberOfKeys: 4 },
-  scheduleJob: { lua: SCRIPTS.scheduleJob, numberOfKeys: 5 },
+  scheduleJob: { lua: SCRIPTS.scheduleJob, numberOfKeys: 4 },
   promoteJobs: { lua: SCRIPTS.promoteJobs, numberOfKeys: 3 },
   releaseOwnedLock: { lua: SCRIPTS.releaseOwnedLock, numberOfKeys: 1 },
-  updateHeldJob: { lua: SCRIPTS.updateHeldJob, numberOfKeys: 1 },
+  updateJob: { lua: SCRIPTS.updateJob, numberOfKeys: 2 },
   recoverJobs: { lua: SCRIPTS.recoverJobs, numberOfKeys: 5 },
   confirmJobs: { lua: SCRIPTS.confirmJobs, numberOfKeys: 2 },
 }
@@ -199,6 +202,11 @@ export class RedisBackendAdapter implements BackendAdapter {
   readonly supportsBlocking = true
 
   private client: any = null
+  /**
+   * How often the connection was lost. The client then sends the calls under way again, so
+   * a call that saw this change may be refused because of its own first arrival.
+   */
+  private drops = 0
   /** Single blocking client -- created once, reused for all BRPOPLPUSH calls */
   private blockingClient: { client: RedisClient; ready: Promise<void> } | null = null
   /** Lets the command connection find the blocking one and interrupt its wait */
@@ -301,6 +309,7 @@ export class RedisBackendAdapter implements BackendAdapter {
       })
     }
 
+    this.client.on('close', () => { this.drops++ })
     for (const [name, script] of Object.entries(REDIS_SCRIPTS)) this.client.defineCommand(name, script)
 
     // Wait for ready
@@ -351,7 +360,7 @@ export class RedisBackendAdapter implements BackendAdapter {
     const fields = Object.keys(firstHash)
     const args = [
       this.jobHashPrefix(), this.seqKey(first.queue), this.readyKey(first.queue), this.priorityKey(first.queue),
-      this.scheduledKey(), this.queuesKey(), this.keyPrefix(), String(fields.length), ...fields,
+      this.queuesKey(), String(fields.length), ...fields,
     ]
     for (let i = 0; i < jobs.length; i++) {
       const job = jobs[i]!
@@ -367,15 +376,37 @@ export class RedisBackendAdapter implements BackendAdapter {
     const hash = serializeJobToHash(job)
     const args = [job.id, hash['priority']!]
     for (const field in hash) args.push(field, hash[field]!)
+    const drops = this.drops
+    let added: number
     try {
-      await client.enqueueJob(
+      added = await client.enqueueJob(
         this.jobKey(job.id), this.seqKey(job.queue), this.readyKey(job.queue), this.priorityKey(job.queue),
-        this.scheduledKey(), this.queuesKey(), this.keyPrefix(), ...args,
+        this.queuesKey(), ...args,
       )
     } catch (error) {
       throw new Error(`Failed to enqueue job "${job.id}": ${(error as Error).message}`, { cause: error })
     }
+    if (added === 0) await this.settleRefused([job], drops)
     return job.id
+  }
+
+  /**
+   * Throw for a job whose id is taken. If the connection dropped during the call, the record may
+   * be the job itself, stored by the same call before it was sent again.
+   */
+  private async settleRefused(refused: Job[], drops: number): Promise<void> {
+    if (this.drops !== drops) {
+      const records = this.getClient().pipeline()
+      for (const job of refused) records.hmget(this.jobKey(job.id), 'id', 'queue', 'name', 'created_at')
+      const replies = await records.exec() as [Error | null, string[]][]
+      refused = refused.filter((job, i) => {
+        const [error, fields] = replies[i]!
+        if (error) throw error
+        const [id, queue, name, createdAt] = fields as [string, string, string, string]
+        return !isSameJob({ id, queue, name, createdAt: new Date(createdAt) }, job)
+      })
+    }
+    if (refused[0]) throw jobExists(refused[0].id)
   }
 
   async enqueueBulk(jobs: Job[]): Promise<string[]> {
@@ -397,19 +428,38 @@ export class RedisBackendAdapter implements BackendAdapter {
       }
     }
 
-    const replies = await pipeline.exec() as [Error | null, string[]][] | null
+    const drops = this.drops
+    const replies = await pipeline.exec() as [Error | null, (number | string)[]][] | null
+    const refused: Job[] = []
+    const seen = this.drops !== drops ? new Set<string>() : undefined
+    let firstDuplicate: Job | undefined
     for (const [index, chunk] of chunks.entries()) {
       const reply = replies?.[index]
       const jobId = chunk[0]!.id
       if (!reply) throw new Error(`Failed to enqueue job "${jobId}": Redis did not return a reply`)
       const [error, failed] = reply
       if (error) throw new Error(`Failed to enqueue job "${jobId}": ${error.message}`, { cause: error })
-      if (failed[0]) throw new Error(`Failed to enqueue job "${failed[0]}": ${failed[1]}`)
+      const duplicates = seen && chunk.map(job => {
+        const duplicate = seen.has(job.id)
+        seen.add(job.id)
+        return duplicate
+      })
+      for (let i = 0; i < failed.length; i += 2) {
+        const position = Number(failed[i]) - 1
+        const job = chunk[position]!
+        if (failed[i + 1] !== 'EXISTS') throw new Error(`Failed to enqueue job "${job.id}": ${failed[i + 1]}`)
+        if (firstDuplicate) continue
+        if (duplicates?.[position]) firstDuplicate = job
+        else refused.push(job)
+      }
     }
+    if (refused.length > 0) await this.settleRefused(refused, drops)
+    if (firstDuplicate) throw jobExists(firstDuplicate.id)
     return jobs.map(job => job.id)
   }
 
   async dequeue(queue: string, count: number): Promise<DequeuedJob[]> {
+    checkQueue(queue)
     const client = this.getClient()
     const startedAt = new Date().toISOString()
 
@@ -427,7 +477,8 @@ export class RedisBackendAdapter implements BackendAdapter {
     return this.decodeClaims(queue, results)
   }
 
-  private decodeClaims(queue: string, results: string[] | null): DequeuedJob[] {
+  /** The jobs of a claim. One that cannot be read goes to the dead letters. */
+  private async decodeClaims(queue: string, results: string[] | null): Promise<DequeuedJob[]> {
     if (!results) return []
     const dequeued: DequeuedJob[] = []
     // Results come in triplets: [id, token, jsonEncodedHashData, id, token, ...]
@@ -444,7 +495,16 @@ export class RedisBackendAdapter implements BackendAdapter {
         hashData[dataArray[j]!] = dataArray[j + 1]!
       }
 
-      const job = deserializeJobFromHash(hashData)
+      let job: Job
+      try {
+        if (hashData['id'] !== id) throw new Error('The stored id does not match the claimed id')
+        if (hashData['payload'] === undefined) throw new Error('The stored payload is missing')
+        job = deserializeJobFromHash(hashData)
+      } catch (error) {
+        // Should this fail too, the job stays claimed and comes back through recovery
+        await this.nack(id, { deadLetter: true, reason: (error as Error).message, completionToken: token }).catch(() => {})
+        continue
+      }
       this.held.set(id, { queue, token })
       dequeued.push({ ...job, completionToken: token })
     }
@@ -456,6 +516,7 @@ export class RedisBackendAdapter implements BackendAdapter {
     const client = this.getClient()
     const completedAt = new Date().toISOString()
     this.letGo(jobId, completionToken)
+    const drops = this.drops
 
     // Single Lua call — reads queue from hash, persists result, publishes event
     const result = await client.ackJob(
@@ -467,13 +528,15 @@ export class RedisBackendAdapter implements BackendAdapter {
       resultJson ?? '',
     ) as number
 
-    return { alreadyCompleted: result === 0 }
+    return { alreadyCompleted: !this.applied(result, drops) }
   }
 
   async ackAndFetch(jobId: string, completionToken: string | undefined, queue: string, resultJson?: string): Promise<{ ackResult: AckResult; nextJob: DequeuedJob | null }> {
+    checkQueue(queue)
     const client = this.getClient()
     const completedAt = new Date().toISOString()
     this.letGo(jobId, completionToken)
+    const drops = this.drops
 
     const result = await client.ackAndClaim(
       this.jobKey(jobId),
@@ -490,28 +553,37 @@ export class RedisBackendAdapter implements BackendAdapter {
       queue,
     ) as [number, ...string[]]
 
-    if (!result || result[0] === 0) {
+    if (!this.applied(result[0], drops)) {
       return { ackResult: { alreadyCompleted: true }, nextJob: null }
     }
 
-    const [nextJob] = this.decodeClaims(queue, result.slice(1) as string[])
+    const [nextJob] = await this.decodeClaims(queue, result.slice(1) as string[])
     return { ackResult: { alreadyCompleted: false }, nextJob: nextJob ?? null }
   }
 
-  async nack(jobId: string, opts?: NackOpts): Promise<boolean | void> {
+  /**
+   * Whether a script changed the record. It answers 2 when it refuses a call whose effect the
+   * record already shows: that is this very call if the connection dropped while it ran.
+   */
+  private applied(reply: number, drops: number): boolean {
+    return reply === 1 || (reply === 2 && this.drops !== drops)
+  }
+
+  async nack(jobId: string, opts?: NackOpts): Promise<boolean> {
     const client = this.getClient()
-    const token = opts?.completionToken
-    if (token === '') return false
 
     // Single Lua call handles all nack variants: requeue, dead-letter, or fail
     const mode = opts?.deadLetter ? 'dead' : (opts?.requeue === false ? 'fail' : 'requeue')
     const error = opts?.reason !== undefined ? JSON.stringify({ message: opts.reason, retryable: mode === 'requeue' }) : ''
     const delay = opts?.delay ?? 0
     const fromStatuses = opts?.fromStatuses
+    // A caller that neither holds the job nor names the states it acts on gets no job with a token
+    const token = opts?.completionToken ?? (fromStatuses === undefined ? '' : undefined)
     const heldToken = fromStatuses === undefined ? undefined : this.held.get(jobId)?.token
     if (fromStatuses === undefined) this.letGo(jobId, token)
+    const drops = this.drops
 
-    const applied = await client.nackJob(
+    const reply = await client.nackJob(
       this.jobKey(jobId),
       this.keyPrefix(),
       jobId,
@@ -522,8 +594,9 @@ export class RedisBackendAdapter implements BackendAdapter {
       fromStatuses === undefined ? '' : JSON.stringify(fromStatuses),
       ...(token === undefined ? [] : [token]),
     )
-    if (fromStatuses !== undefined && applied === 1 && heldToken) this.letGo(jobId, token ?? heldToken)
-    if (token !== undefined || fromStatuses !== undefined) return applied === 1
+    const applied = this.applied(reply, drops)
+    if (applied && heldToken) this.letGo(jobId, token ?? heldToken)
+    return applied
   }
 
   async returnJobs(jobs: DequeuedJob[], opts?: { countAttempt?: boolean }): Promise<string[]> {
@@ -553,6 +626,7 @@ export class RedisBackendAdapter implements BackendAdapter {
   }
 
   async pauseQueue(queue: string): Promise<boolean> {
+    checkQueue(queue)
     return await this.getClient().sadd(this.pausedKey(), queue) === 1
   }
 
@@ -592,7 +666,7 @@ export class RedisBackendAdapter implements BackendAdapter {
     const client = this.getClient()
     const hashData = await client.hgetall(this.jobKey(jobId))
     if (!hashData || Object.keys(hashData).length === 0) return null
-    return deserializeJobFromHash(hashData)
+    return deserializeJobFromHash(hashData, true)
   }
 
   async listJobs(filter: JobFilter): Promise<PaginatedResult<Job>> {
@@ -645,7 +719,7 @@ export class RedisBackendAdapter implements BackendAdapter {
         // A job record names the ID its key ends in
         if (!hashData || hashData['id'] !== key.slice(hashPrefix.length)) continue
 
-        const job = deserializeJobFromHash(hashData)
+        const job = deserializeJobFromHash(hashData, true)
 
         // Apply filters
         if (filter.queue && job.queue !== filter.queue) continue
@@ -693,17 +767,18 @@ export class RedisBackendAdapter implements BackendAdapter {
     }
 
     const unlisted = !this.listed.has(job.queue)
-    await client.scheduleJob(
+    const drops = this.drops
+    const added = await client.scheduleJob(
       this.jobKey(job.id),
       this.scheduledKey(),
       `${this.prefix}:scheduled-seq`,
-      this.keyPrefix(),
       this.queuesKey(),
       String(runAt.getTime()),
       job.id,
       unlisted ? job.queue : '',
       ...Object.entries(serializeJobToHash(scheduled)).flat(),
     )
+    if (added === 0) await this.settleRefused([job], drops)
     if (unlisted && this.client === client) this.listed.add(job.queue)
 
     return job.id
@@ -731,7 +806,7 @@ export class RedisBackendAdapter implements BackendAdapter {
     for (const id of ids) {
       const hashData = await client.hgetall(this.jobKey(id))
       if (!hashData || Object.keys(hashData).length === 0) continue
-      results.push(deserializeJobFromHash(hashData))
+      results.push(deserializeJobFromHash(hashData, true))
     }
 
     return results
@@ -751,41 +826,42 @@ export class RedisBackendAdapter implements BackendAdapter {
     await client.releaseOwnedLock(this.lockKey(key), token)
   }
 
-  async atomic(ops: AtomicOp[]): Promise<void> {
+  async atomic(ops: AtomicOp[]): Promise<boolean[]> {
+    checkUpdates(ops)
+    const applied: boolean[] = []
     // Process ops sequentially — Redis pipelines don't support conditional logic
     // For true atomicity across complex ops, Lua scripts would be needed per use case
     for (const op of ops) {
       switch (op.type) {
         case 'enqueue':
           await this.enqueue(op.job)
+          applied.push(true)
           break
         case 'ack':
-          await this.ack(op.jobId)
+          applied.push(!(await this.ack(op.jobId, op.completionToken)).alreadyCompleted)
           break
         case 'nack':
-          await this.nack(op.jobId, op.opts)
+          applied.push(await this.nack(op.jobId, op.opts))
           break
         case 'update': {
-          const client = this.getClient()
           const updates: string[] = []
           const { updates: upd } = op
 
-          if (upd.status !== undefined) updates.push('status', upd.status)
           if (upd.priority !== undefined) updates.push('priority', String(upd.priority))
           if (upd.attempt !== undefined) updates.push('attempt', String(upd.attempt))
           if (upd.result !== undefined) updates.push('result', JSON.stringify(upd.result))
           if (upd.error !== undefined) updates.push('error', JSON.stringify(upd.error))
           if (upd.meta !== undefined) updates.push('meta', JSON.stringify(upd.meta))
 
-          if (updates.length > 0) {
-            const key = this.jobKey(op.jobId)
-            if (op.completionToken === undefined) await client.hset(key, ...updates)
-            else await client.updateHeldJob(key, op.completionToken, ...updates)
-          }
+          applied.push(updates.length === 0 || (op.completionToken !== '' && await this.getClient().updateJob(
+            this.jobKey(op.jobId), this.keyPrefix(),
+            op.jobId, op.completionToken ?? '', upd.priority === undefined ? '' : String(upd.priority), ...updates,
+          ) === 1))
           break
         }
       }
     }
+    return applied
   }
 
   async blockingDequeue(queue: string, timeoutMs: number, signal?: AbortSignal, onClaim?: () => void): Promise<DequeuedJob[]> {
@@ -871,6 +947,7 @@ export class RedisBackendAdapter implements BackendAdapter {
   async ackBatch(items: Array<{ jobId: string; completionToken?: string }>): Promise<AckResult[]> {
     const client = this.getClient()
     const pipeline = client.pipeline()
+    const drops = this.drops
 
     for (const item of items) {
       this.letGo(item.jobId, item.completionToken)
@@ -885,7 +962,7 @@ export class RedisBackendAdapter implements BackendAdapter {
 
     const results = await pipeline.exec()
     return results!.map(([err, val]: [Error | null, unknown]) => ({
-      alreadyCompleted: err != null || val === 0,
+      alreadyCompleted: err != null || !this.applied(val as number, drops),
     }))
   }
 
@@ -896,6 +973,7 @@ export class RedisBackendAdapter implements BackendAdapter {
    * also takes jobs from workers that are alive.
    */
   async recoverStaleJobs(queue: string, maxAgeMs: number): Promise<string[]> {
+    checkQueue(queue)
     const client = this.getClient()
 
     const recovered = await client.recoverJobs(
@@ -910,9 +988,9 @@ export class RedisBackendAdapter implements BackendAdapter {
     return recovered ?? []
   }
 
-  /** Stop confirming a job. With a token, only if it is the token the job is held under. */
+  /** Stop confirming a job, if this is the token it is held under. */
   private letGo(jobId: string, token?: string): void {
-    if (!token || this.held.get(jobId)?.token === token) this.held.delete(jobId)
+    if (this.held.get(jobId)?.token === token) this.held.delete(jobId)
   }
 
   /**

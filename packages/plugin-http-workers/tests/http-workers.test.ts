@@ -151,11 +151,11 @@ describe('HTTP Workers Plugin', () => {
       const res = await fetch(`${baseUrl}/jobs/fetch?queue=work&count=1`)
       return (await res.json() as { jobs: Array<{ id: string; attempt: number; completionToken: string }> }).jobs[0]!
     }
-    const nack = async (completionToken: string) => {
+    const nack = async (completionToken: string, ok = true) => {
       const res = await fetch(`${baseUrl}/jobs/${id}/nack`, {
         method: 'POST', body: JSON.stringify({ requeue: true, reason: 'retry later', completionToken }),
       })
-      expect(await res.json()).toEqual({ ok: true })
+      expect(await res.json()).toEqual({ ok })
     }
     const backend = q.getExposed('backend') as unknown as BackendAdapter
 
@@ -174,10 +174,54 @@ describe('HTTP Workers Plugin', () => {
       expect(await backend.getJob(id)).toMatchObject({ status: 'active', attempt: 2 })
     }
     expect(storageNack).not.toHaveBeenCalled()
-    await nack(first.completionToken)
+    await nack(first.completionToken, false)
     expect(await backend.getJob(id)).toMatchObject({ status: 'active', attempt: 2 })
     await nack(second.completionToken)
     expect(await backend.getJob(id)).toMatchObject({ status: 'pending', attempt: 3 })
+  })
+
+  it('refuses an ack without a token as a bad request, and the job stays with its worker', async () => {
+    q = new Exyron()
+    q.use(sqlite({ path: ':memory:' }))
+    q.use(httpWorkers({ port }))
+    await q.start()
+    const backend = q.getExposed('backend') as unknown as BackendAdapter
+    const id = await q.enqueue('task', {}, { queue: 'work' })
+    const res = await fetch(`${baseUrl}/jobs/fetch?queue=work&count=1`)
+    const { completionToken } = (await res.json() as { jobs: Array<{ completionToken: string }> }).jobs[0]!
+    const ack = (body?: string) => fetch(`${baseUrl}/jobs/${id}/ack`, { method: 'POST', body })
+
+    for (const body of [undefined, 'null', '{}', '{"completionToken":""}', '{"completionToken":null}', '{"completionToken":7}']) {
+      const refused = await ack(body)
+      expect(refused.status, body).toBe(400)
+      expect(await refused.json()).toEqual({ error: 'completionToken must be a nonempty string' })
+    }
+    expect((await backend.getJob(id))!.status).toBe('active')
+    expect(await (await ack(JSON.stringify({ completionToken }))).json()).toEqual({ alreadyCompleted: false })
+    expect((await backend.getJob(id))!.status).toBe('completed')
+  })
+
+  it('announces only an ack and a nack that the store accepted', async () => {
+    q = new Exyron()
+    q.use(sqlite({ path: ':memory:' }))
+    q.use(httpWorkers({ port }))
+    await q.start()
+    const seen: string[] = []
+    for (const name of ['http:ack', 'http:nack', 'http:refused']) {
+      q.events.on(name, event => { seen.push([name, (event.data as { action?: string }).action].filter(Boolean).join(' ')) })
+    }
+    const id = await q.enqueue('task', {}, { queue: 'work' })
+    const res = await fetch(`${baseUrl}/jobs/fetch?queue=work&count=1`)
+    const { completionToken } = (await res.json() as { jobs: Array<{ completionToken: string }> }).jobs[0]!
+    const post = async (action: string, body: unknown) =>
+      (await fetch(`${baseUrl}/jobs/${id}/${action}`, { method: 'POST', body: JSON.stringify(body) })).json()
+
+    expect(await post('ack', { completionToken: 'wrong' })).toEqual({ alreadyCompleted: true })
+    expect(await post('nack', { completionToken: 'wrong' })).toEqual({ ok: false })
+    expect(await post('ack', { completionToken })).toEqual({ alreadyCompleted: false })
+    expect(await post('ack', { completionToken })).toEqual({ alreadyCompleted: true })
+    expect(await post('nack', { completionToken })).toEqual({ ok: false })
+    expect(seen).toEqual(['http:refused ack', 'http:refused nack', 'http:ack', 'http:refused ack', 'http:refused nack'])
   })
 
   it('registers a worker via POST /workers/register', async () => {

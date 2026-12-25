@@ -338,6 +338,40 @@ describe('gRPC Workers Plugin', () => {
     }
   })
 
+  it('refuses an ack without a token, and announces only what the store accepted', async () => {
+    q = new Exyron()
+    q.use(sqlite({ path: ':memory:' }))
+    q.use(grpcWorkers({ port }))
+    await q.start()
+    const seen: string[] = []
+    for (const name of ['grpc:ack', 'grpc:nack', 'grpc:refused']) {
+      q.events.on(name, event => { seen.push([name, (event.data as { action?: string }).action].filter(Boolean).join(' ')) })
+    }
+    const job_id = await q.enqueue('task', {}, { queue: 'work' })
+    const client = createClient(port)
+    try {
+      const { jobs: [job] } = await callWithMeta<{ jobs: Array<{ completion_token: string }> }>(
+        client.FetchJobs.bind(client), { queue: 'work', count: 1 },
+      )
+      const { completion_token } = job!
+      const ack = (request: object) => callWithMeta(client.Ack.bind(client), { job_id, ...request })
+      const nack = (request: object) => callWithMeta(client.Nack.bind(client), { job_id, ...request })
+
+      const backend = q.getExposed('backend') as unknown as BackendAdapter
+      for (const request of [{}, { completion_token: '' }]) {
+        await expect(ack(request)).rejects.toMatchObject({ code: grpc.status.INVALID_ARGUMENT })
+      }
+      expect((await backend.getJob(job_id))!.status).toBe('active')
+      expect(await ack({ completion_token: 'wrong' })).toEqual({ already_completed: true })
+      expect(await nack({ completion_token: 'wrong' })).toEqual({ ok: false })
+      expect(await ack({ completion_token })).toEqual({ already_completed: false })
+      expect(await ack({ completion_token })).toEqual({ already_completed: true })
+      expect(seen).toEqual(['grpc:refused ack', 'grpc:refused nack', 'grpc:ack', 'grpc:refused ack'])
+    } finally {
+      client.close()
+    }
+  })
+
   it('returns empty jobs array from empty queue', async () => {
     q = new Exyron()
     q.use(sqlite({ path: ':memory:' }))

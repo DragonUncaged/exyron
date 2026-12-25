@@ -91,6 +91,10 @@ export interface DequeuedJob extends Job {
 }
 
 export interface AckResult {
+  /**
+   * True when the completion was refused and nothing was changed: the job is not active, or
+   * not under this token. The name is older than the rule.
+   */
   alreadyCompleted: boolean
 }
 
@@ -103,7 +107,8 @@ export interface NackOpts {
   /**
    * The token the job was handed out with. The nack then applies only while the job is
    * still held under it, so repeating a nack cannot take the job from its next holder.
-   * Without a token or state guard it applies to the job in any state.
+   * Without a token, name the states to act on in `fromStatuses`. A nack with neither is
+   * refused for a job that was claimed under a token.
    */
   completionToken?: string
   /**
@@ -145,8 +150,9 @@ export type JobCounts = Partial<Record<JobStatus, number>>
 
 export type AtomicOp =
   | { type: 'enqueue'; job: Job }
-  | { type: 'ack'; jobId: string }
+  | { type: 'ack'; jobId: string; completionToken?: string }
   | { type: 'nack'; jobId: string; opts?: NackOpts }
+  /** `updates` must not hold a status. */
   | { type: 'update'; jobId: string; updates: Partial<Job>; completionToken?: string }
 
 export interface BackendAdapter {
@@ -157,9 +163,11 @@ export interface BackendAdapter {
   disconnect(): Promise<void>
   healthCheck(): Promise<boolean>
 
+  /** Throws an error with the code `JOB_EXISTS` if the id is taken. The same goes for the other ways to add a job. */
   enqueue(job: Job): Promise<string>
   enqueueBulk(jobs: Job[]): Promise<string[]>
   dequeue(queue: string, count: number): Promise<DequeuedJob[]>
+  /** Completes a job only while it is active under this token. An active job without a token takes none. */
   ack(jobId: string, completionToken?: string, resultJson?: string): Promise<AckResult>
   /**
    * A guarded nack returns whether it applied, including false for a missing job. Only
@@ -184,7 +192,12 @@ export interface BackendAdapter {
    */
   releaseLock(key: string, token: string): Promise<void>
 
-  atomic(ops: AtomicOp[]): Promise<void>
+  /**
+   * May return, for each operation, whether it applied. An update without fields changes
+   * nothing and counts as applied without checking the job. An update with fields does not
+   * apply if the job does not exist.
+   */
+  atomic(ops: AtomicOp[]): Promise<boolean[] | void>
 
   /** Whether this backend supports blocking dequeue */
   supportsBlocking?: boolean

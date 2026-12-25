@@ -13,14 +13,14 @@ import type {
   JobError,
   BackoffStrategy,
 } from '@exyron/core'
+import { checkJob, checkQueue, checkUpdates, jobExists, readJson } from '@exyron/core'
 import { SCHEMA_SQL } from './schema.js'
 import {
   INSERT_JOB,
   SELECT_JOB_BY_ID,
   SELECT_FOR_DEQUEUE,
   UPDATE_DEQUEUE,
-  ACK_WITH_TOKEN,
-  ACK_WITHOUT_TOKEN,
+  ACK,
   NACK_DEAD,
   NACK_FAILED,
   NACK_REQUEUE,
@@ -78,11 +78,13 @@ interface JobRow {
 }
 
 function serializeJob(job: Job): Record<string, unknown> {
+  const payload = JSON.stringify(job.payload)
+  checkJob(job, payload)
   return {
     id: job.id,
     queue: job.queue,
     name: job.name,
-    payload: JSON.stringify(job.payload),
+    payload,
     status: job.status,
     priority: job.priority,
     tenant_id: job.tenantId ?? null,
@@ -113,7 +115,17 @@ function serializeJob(job: Job): Record<string, unknown> {
   }
 }
 
-function deserializeJob(row: JobRow): Job {
+function insertJob(statement: Database.Statement, job: Job): void {
+  const params = serializeJob(job)
+  try {
+    statement.run(params)
+  } catch (error) {
+    throw (error as { code?: string }).code === 'SQLITE_CONSTRAINT_PRIMARYKEY' ? jobExists(job.id) : error
+  }
+}
+
+/** Throws on a field that is no JSON, unless `lenient`: then the field reads as not set. */
+function deserializeJob(row: JobRow, lenient = false): Job {
   const backoff: BackoffStrategy = (row.backoff === 'fixed' || row.backoff === 'exponential' || row.backoff === 'linear')
     ? row.backoff
     : 'exponential'
@@ -122,7 +134,7 @@ function deserializeJob(row: JobRow): Job {
     id: row.id,
     queue: row.queue,
     name: row.name,
-    payload: JSON.parse(row.payload),
+    payload: readJson(row.payload, 'payload', lenient),
     status: row.status as Job['status'],
     priority: row.priority,
     tenantId: row.tenant_id ?? undefined,
@@ -143,9 +155,9 @@ function deserializeJob(row: JobRow): Job {
     runAt: row.run_at ? new Date(row.run_at) : undefined,
     cron: row.cron ?? undefined,
     deadline: row.deadline ? new Date(row.deadline) : undefined,
-    result: row.result ? JSON.parse(row.result) : undefined,
-    error: row.error ? JSON.parse(row.error) as JobError : undefined,
-    meta: JSON.parse(row.meta) as Record<string, unknown>,
+    result: row.result ? readJson(row.result, 'result', lenient) : undefined,
+    error: row.error ? readJson(row.error, 'error', lenient) as JobError : undefined,
+    meta: readJson(row.meta, 'meta', lenient) as Record<string, unknown> ?? {},
     createdAt: new Date(row.created_at),
     startedAt: row.started_at ? new Date(row.started_at) : undefined,
     completedAt: row.completed_at ? new Date(row.completed_at) : undefined,
@@ -167,7 +179,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   private db: Database.Database | null = null
   /** Compiled once per connection, because every job runs them */
   private select!: Database.Statement
-  private ackWithToken!: Database.Statement
+  private ackJob!: Database.Statement
   private readonly opts: SQLiteAdapterOpts
 
   constructor(opts: SQLiteAdapterOpts) {
@@ -191,7 +203,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
       db.pragma('foreign_keys = ON')
       if (!this.opts.skipSchemaSetup) db.exec(SCHEMA_SQL)
       this.select = db.prepare(SELECT_FOR_DEQUEUE)
-      this.ackWithToken = db.prepare(ACK_WITH_TOKEN)
+      this.ackJob = db.prepare(ACK)
       this.db = db
     } catch (error) {
       db.close()
@@ -217,9 +229,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   }
 
   async enqueue(job: Job): Promise<string> {
-    const db = this.getDb()
-    const params = serializeJob(job)
-    db.prepare(INSERT_JOB).run(params)
+    insertJob(this.getDb().prepare(INSERT_JOB), job)
     return job.id
   }
 
@@ -229,8 +239,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
     const insertAll = db.transaction((jobsToInsert: Job[]) => {
       const ids: string[] = []
       for (const job of jobsToInsert) {
-        const params = serializeJob(job)
-        stmt.run(params)
+        insertJob(stmt, job)
         ids.push(job.id)
       }
       return ids
@@ -239,6 +248,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   }
 
   async dequeue(queue: string, count: number): Promise<DequeuedJob[]> {
+    checkQueue(queue)
     const db = this.getDb()
     const now = new Date().toISOString()
 
@@ -257,7 +267,11 @@ export class SQLiteBackendAdapter implements BackendAdapter {
         const token = randomUUID()
         updateStmt.run(now, token, row.id)
         const updated = selectStmt.get(row.id) as JobRow
-        results.push(deserializeDequeuedJob(updated))
+        try {
+          results.push(deserializeDequeuedJob(updated))
+        } catch (error) {
+          this.applyNack(row.id, { deadLetter: true, reason: (error as Error).message, completionToken: token })
+        }
       }
 
       return results
@@ -267,24 +281,16 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   }
 
   async ack(jobId: string, completionToken?: string, resultJson?: string): Promise<AckResult> {
-    const db = this.getDb()
-    const now = new Date().toISOString()
-
-    if (completionToken) {
-      const result = this.ackWithToken.run(now, resultJson ?? null, jobId, completionToken)
-      if (result.changes === 0) {
-        return { alreadyCompleted: true }
-      }
-      return { alreadyCompleted: false }
-    }
-
-    db.prepare(ACK_WITHOUT_TOKEN).run(now, resultJson ?? null, jobId)
-    return { alreadyCompleted: false }
+    this.getDb()
+    return { alreadyCompleted: !this.applyAck(jobId, completionToken, resultJson) }
   }
 
-  async nack(jobId: string, opts?: NackOpts): Promise<boolean | void> {
-    const changed = this.applyNack(jobId, opts)
-    if (opts?.completionToken !== undefined || opts?.fromStatuses !== undefined) return changed
+  private applyAck(jobId: string, completionToken?: string, resultJson?: string): boolean {
+    return this.ackJob.run(new Date().toISOString(), resultJson ?? null, jobId, completionToken || null).changes > 0
+  }
+
+  async nack(jobId: string, opts?: NackOpts): Promise<boolean> {
+    return this.applyNack(jobId, opts)
   }
 
   private applyNack(jobId: string, opts: NackOpts = {}): boolean {
@@ -309,6 +315,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   }
 
   async pauseQueue(queue: string): Promise<boolean> {
+    checkQueue(queue)
     return this.getDb().prepare(PAUSE_QUEUE).run(queue, new Date().toISOString()).changes > 0
   }
 
@@ -338,7 +345,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
     const db = this.getDb()
     const row = db.prepare(SELECT_JOB_BY_ID).get(jobId) as JobRow | undefined
     if (!row) return null
-    return deserializeJob(row)
+    return deserializeJob(row, true)
   }
 
   async listJobs(filter: JobFilter): Promise<PaginatedResult<Job>> {
@@ -352,7 +359,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
     const total = rows[0]?.total ?? 0
 
     return {
-      data: rows.filter(row => row.id !== null).map(deserializeJob),
+      data: rows.filter(row => row.id !== null).map(row => deserializeJob(row, true)),
       total,
       limit,
       offset,
@@ -361,14 +368,12 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   }
 
   async scheduleAt(job: Job, runAt: Date): Promise<string> {
-    const db = this.getDb()
     const scheduled = {
       ...job,
       status: 'scheduled' as const,
       runAt,
     }
-    const params = serializeJob(scheduled)
-    db.prepare(INSERT_JOB).run(params)
+    insertJob(this.getDb().prepare(INSERT_JOB), scheduled)
     return job.id
   }
 
@@ -387,7 +392,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
       for (const row of rows) {
         updateStmt.run(row.id)
         const updated = selectStmt.get(row.id) as JobRow
-        results.push(deserializeJob(updated))
+        results.push(deserializeJob(updated, true))
       }
 
       return results
@@ -416,31 +421,30 @@ export class SQLiteBackendAdapter implements BackendAdapter {
     db.prepare(RELEASE_LOCK).run(key, token)
   }
 
-  async atomic(ops: AtomicOp[]): Promise<void> {
+  async atomic(ops: AtomicOp[]): Promise<boolean[]> {
+    checkUpdates(ops)
     const db = this.getDb()
 
     const runAtomic = db.transaction((operations: AtomicOp[]) => {
+      const applied: boolean[] = []
       for (const op of operations) {
         switch (op.type) {
           case 'enqueue': {
-            const params = serializeJob(op.job)
-            db.prepare(INSERT_JOB).run(params)
+            insertJob(db.prepare(INSERT_JOB), op.job)
+            applied.push(true)
             break
           }
-          case 'ack': {
-            const now = new Date().toISOString()
-            db.prepare(ACK_WITHOUT_TOKEN).run(now, null, op.jobId)
+          case 'ack':
+            applied.push(this.applyAck(op.jobId, op.completionToken))
             break
-          }
           case 'nack':
-            this.applyNack(op.jobId, op.opts)
+            applied.push(this.applyNack(op.jobId, op.opts))
             break
           case 'update': {
             const sets: string[] = []
             const values: unknown[] = []
             const updates = op.updates
 
-            if (updates.status !== undefined) { sets.push('status = ?'); values.push(updates.status) }
             if (updates.priority !== undefined) { sets.push('priority = ?'); values.push(updates.priority) }
             if (updates.attempt !== undefined) { sets.push('attempt = ?'); values.push(updates.attempt) }
             if (updates.result !== undefined) { sets.push('result = ?'); values.push(JSON.stringify(updates.result)) }
@@ -451,15 +455,18 @@ export class SQLiteBackendAdapter implements BackendAdapter {
               values.push(op.jobId)
               const guard = op.completionToken === undefined ? '' : " AND status = 'active' AND completion_token = ?"
               if (op.completionToken !== undefined) values.push(op.completionToken)
-              db.prepare(`UPDATE jobs SET ${sets.join(', ')} WHERE id = ?${guard}`).run(...values)
+              applied.push(db.prepare(`UPDATE jobs SET ${sets.join(', ')} WHERE id = ?${guard}`).run(...values).changes > 0)
+            } else {
+              applied.push(true)
             }
             break
           }
         }
       }
+      return applied
     })
 
-    runAtomic(ops)
+    return runAtomic(ops)
   }
 
   private getDb(): Database.Database {

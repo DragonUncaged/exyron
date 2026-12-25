@@ -1,5 +1,6 @@
 import type { Job, JobContext, LifecycleEvent, EnqueueOpts, Logger } from './types.js'
 import { resolveJob, type JobDefinition } from './define-job.js'
+import { checkUpdates } from './job.js'
 
 export function createContext(
   job: Job,
@@ -33,8 +34,10 @@ export function createContext(
       return fn() // Default — circuit breaker plugin overrides this
     },
     async updateJob(updates) {
-      await internals.updateJob(job.id, updates)
-      Object.assign(job, updates)
+      const snapshot = { ...updates }
+      checkUpdates([{ type: 'update', jobId: job.id, updates: snapshot }])
+      await internals.updateJob(job.id, snapshot)
+      Object.assign(job, snapshot)
     },
     async enqueue(job: string | JobDefinition, payload: unknown, opts?: EnqueueOpts) {
       if (typeof job === 'string') return internals.enqueue(job, payload, opts)

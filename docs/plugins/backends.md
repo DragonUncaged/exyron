@@ -117,10 +117,14 @@ The Redis backend uses a **hybrid list + sorted-set model** optimized for throug
 - Each job is stored as a Redis hash with 14 fields instead of about 30 when it is enqueued.
 - Hot fields (id, queue, name, payload, status, priority, attempt, max_retries, completion_token, created_at, started_at, completed_at, _arrival) stay as individual hash fields for fast Lua script access.
 - Cold fields (backoff settings, workflow IDs, tenant IDs, trace IDs, metadata, etc.) are packed into a single `_ext` JSON blob.
-- A result, an error, a retry time or changed metadata recorded later gets a hash field of its own, and reading a job returns it. A NACK with an explicit completion token applies only to the matching active claim. Administrative operations such as dead-letter replay and purge use tokenless NACKs.
+- A result, an error, a retry time or changed metadata recorded later gets a hash field of its own, and reading a job returns it. A NACK with an explicit completion token applies only to the matching active claim. Administrative operations such as dead-letter replay and purge have no token and name the states they act on.
+- The Redis NACK script requires a token argument or a source status list. A status-only NACK can apply twice after a lost reply if its source status matches again. The library names only `dead` and `failed`. Writers that name `active` or `pending` should disable automatic resends for those calls.
+- The adapter dead-letters a claimed hash with no payload or a mismatched id, using the index id and claim token and recording the broken field in the reason.
+- Bulk adds report an already-taken id even if a lost reply causes the client to resend a batch containing that id twice. The other jobs can still be stored.
 
 **ackAndFetch fusion:**
 - A single Lua script acks the current job AND dequeues the next job atomically. This reduces per-job Redis round-trips from 3 to 2, similar to BullMQ's `moveToFinished` optimization.
+- The adapter refuses `job` and `lock` as fetch queues before acknowledging the current job.
 
 **Active jobs and dead workers:**
 - Active jobs are tracked in a sorted set, scored with the time their holder last confirmed them. Each process confirms the jobs it holds every 20 seconds.
