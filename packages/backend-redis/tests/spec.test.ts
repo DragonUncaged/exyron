@@ -32,6 +32,7 @@ describe('Redis: the storage format in spec/', () => {
       .mockImplementation(async function (this: InstanceType<typeof Redis>) {
         queueMicrotask(() => this.emit('ready'))
       })
+    const get = vi.spyOn(Redis.prototype, 'get').mockResolvedValue('{"major":1,"minor":0}')
     const quit = vi.spyOn(Redis.prototype, 'quit').mockResolvedValue('OK')
     const adapter = new RedisBackendAdapter({})
     try {
@@ -42,6 +43,7 @@ describe('Redis: the storage format in spec/', () => {
       } finally {
         defineCommand.mockRestore()
         connect.mockRestore()
+        get.mockRestore()
         quit.mockRestore()
       }
     }

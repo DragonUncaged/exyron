@@ -159,6 +159,7 @@ export interface BackendAdapter {
   name: string
   type: string
 
+  /** Throws an error with the code `FORMAT_MISMATCH`, and changes nothing, if the store holds another major version of the storage format. */
   connect(): Promise<void>
   disconnect(): Promise<void>
   healthCheck(): Promise<boolean>
@@ -271,6 +272,13 @@ export interface BackendAdapter {
    * job. A state it cannot count that way is left out.
    */
   countJobs?(queue: string): Promise<JobCounts>
+
+  /**
+   * Have `listener` called if the store turns out, while it is open, to hold another major
+   * version of the storage format. From then on the store refuses to add jobs and to hand
+   * them out, with the code `FORMAT_MISMATCH`, and still takes the outcome of a claimed job.
+   */
+  onFormatMismatch?(listener: (error: Error) => void): void
 }
 
 // === Replay Types ===

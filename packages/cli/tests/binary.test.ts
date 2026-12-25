@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -6,7 +7,7 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { Exyron, createJob } from '@exyron/core'
 import type { BackendAdapter } from '@exyron/core'
-import { KINDS } from './support/stores.js'
+import { KINDS, redisClient } from './support/stores.js'
 import type { TestStore } from './support/stores.js'
 
 const BINARY = fileURLToPath(new URL('../dist/index.js', import.meta.url))
@@ -97,6 +98,19 @@ for (const kind of KINDS) {
       expect(JSON.parse(refused.stdout)).toMatchObject({ retried: 0, refused: 1 })
     }, 60_000)
 
+    it('names both versions in one line when the store holds another major version of the format', async () => {
+      await area.setFormat(2, 3)
+      const reason = 'The store holds format 2.3, and this version of Exyron uses format 1.0'
+      for (const args of [['queues'], ['queues', '--json'], ['dead', 'replay', '--queue', 'work', '--all']]) {
+        const ended = await exyron([...args, ...on])
+        expect(ended).toMatchObject({ code: 1, stdout: '' })
+        expect(ended.stderr).toMatch(/^error: cannot connect to [^\n]+\n$/)
+        expect(ended.stderr.endsWith(`: ${reason}\n`), ended.stderr).toBe(true)
+      }
+      await area.setFormat(1, 0)
+      expect(JSON.parse((await exyron(['queues', '--json', ...on])).stdout).queues).toMatchObject([{ counts: { pending: 1499, dead: 1 } }])
+    }, 60_000)
+
     it('exits with 2 when the command line is wrong', async () => {
       const ended = await exyron(['dead', 'replay', '--queue', 'work', ...on])
       expect(ended).toMatchObject({ code: 2, stdout: '' })
@@ -151,21 +165,54 @@ describe('the built tool', () => {
     })
   })
 
-  const redisUrl = process.env['REDIS_URL']
-  const redisPassword = redisUrl ? new URL(redisUrl).password : ''
-  it.skipIf(!redisPassword || !/[^a-z\d._~-]/i.test(decodeURIComponent(redisPassword)))(
-    'connects with a percent-encoded Redis password and hides it in JSON',
-    async () => {
-      const url = new URL(redisUrl!)
-      const encoded = encodeURIComponent(decodeURIComponent(url.password))
-      url.password = encoded
-      const ended = await exyron(['queues', '--json', '--store', url.href])
+  it.skipIf(!process.env['REDIS_URL'])('connects with a percent-encoded Redis password and hides it in JSON', async () => {
+    const prefix = `cli-${randomUUID()}`
+    const user = `user-${randomUUID()}`
+    const password = `p@ss/w:rd %${randomUUID()}`
+    const encoded = encodeURIComponent(password)
+    const admin = redisClient()
+    try {
+      // A user of its own, who may touch only the keys of this test
+      await admin.call('ACL', 'SETUSER', user, 'on', `>${password}`, `~${prefix}:*`, `&${prefix}:*`, '+@all')
+      const url = new URL(process.env['REDIS_URL']!)
+      const address = (secret: string) => `${url.protocol}//${user}:${secret}@${url.host}${url.pathname}`
+      const ended = await exyron(['queues', '--json', '--prefix', prefix, '--store', address(encoded)])
       expect(ended).toMatchObject({ code: 0, stderr: '' })
-      url.password = '***'
-      expect(JSON.parse(ended.stdout).store).toBe(url.href)
-      expect(ended.stdout).not.toContain(encoded)
-    },
-  )
+      expect(JSON.parse(ended.stdout).store).toBe(address('***'))
+      for (const secret of [password, encoded]) expect(ended.stdout).not.toContain(secret)
+
+      const refused = await exyron(['queues', '--prefix', prefix, '--store', address('wrong')])
+      expect(refused).toMatchObject({ code: 1, stdout: '' })
+    } finally {
+      await admin.call('ACL', 'DELUSER', user)
+      const keys = await admin.keys(`${prefix}*`)
+      if (keys.length > 0) await admin.del(...keys)
+      await admin.quit()
+    }
+  })
+
+  it.skipIf(!process.env['REDIS_URL'])('leaves no key behind in an empty Redis, such as under a mistyped prefix', async () => {
+    const prefix = `cli-${randomUUID()}`
+    const on = ['--store', process.env['REDIS_URL']!, '--prefix', prefix]
+    const admin = redisClient()
+    try {
+      for (const [args, code] of [
+        [['queues'], 0],
+        [['jobs', 'list', '--queue', 'work'], 0],
+        [['jobs', 'show', 'no-such-job'], 1],
+        [['jobs', 'retry', 'no-such-job'], 1],
+        [['dead', 'list'], 0],
+        [['dead', 'replay', '--queue', 'work', '--all'], 0],
+      ] as const) {
+        const ended = await exyron([...args, ...on])
+        expect(ended, args.join(' ')).toMatchObject({ code })
+        expect(ended.stderr).not.toContain('cannot connect')
+        expect(await admin.keys(`*${prefix}*`), args.join(' ')).toEqual([])
+      }
+    } finally {
+      await admin.quit()
+    }
+  })
 
   it('loads no storage package to print its help or to refuse a command line', async () => {
     expect(await probe(['--help'])).toEqual({ exitCode: 0, drivers: [] })

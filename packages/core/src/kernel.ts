@@ -78,6 +78,8 @@ export class Exyron {
   private readonly workerDeadlines = new Map<WorkerPool, number>()
   private startup: { controller: AbortController; work: Promise<void> } | undefined
   private readonly signalCleanups = new Set<() => void>()
+  /** Set once the open store has turned out to hold another major version of the storage format */
+  private formatMismatch: Error | undefined
 
   get isRunning(): boolean {
     return this.runningState
@@ -145,6 +147,7 @@ export class Exyron {
       getBackend: () => this.getBackend(),
       fetchJobs: async (queue, count) => {
         const backend = this.getBackend()
+        if (this.formatMismatch) throw this.formatMismatch
         const gate = this.queueGate(queue)
         if (gate.pausedInStorage) await this.checkPause(queue, backend)
         return await this.inlineJobs.fetch(queue, gate, () => backend.dequeue(queue, count), jobs => jobs) ?? []
@@ -152,7 +155,10 @@ export class Exyron {
       expose: (namespace: string, api: Record<string, unknown>) => {
         this.exposed.set(namespace, api)
         if (namespace === 'backend') {
-          this.backend = api as unknown as BackendAdapter
+          const backend = this.backend = api as unknown as BackendAdapter
+          backend.onFormatMismatch?.(error => {
+            if (this.backend === backend) this.refuseStore(error)
+          })
         }
       },
       getExposed: (namespace: string) => {
@@ -312,6 +318,7 @@ export class Exyron {
     }
 
     await this.backend.connect()
+    this.formatMismatch = undefined
     if (signal.aborted) return
     if (!this.stopPromise) {
       for (const gate of this.gates.values()) gate.setStopping(false)
@@ -492,10 +499,25 @@ export class Exyron {
     let gate = this.gates.get(queue)
     if (!gate) {
       gate = new QueueGate()
-      gate.setStopping(this.stopPromise !== null)
+      gate.setStopping(this.stopPromise !== null || this.formatMismatch !== undefined)
       this.gates.set(queue, gate)
     }
     return gate
+  }
+
+  /**
+   * The open store holds another major version of the storage format. Claim nothing more and hand
+   * back what has not started. Running jobs finish, and the process goes on.
+   */
+  private refuseStore(error: Error): void {
+    this.formatMismatch = error
+    if (!this.stopPromise) {
+      for (const [queue, gate] of this.gates) {
+        gate.setStopping(true)
+        void this.returnPausedJobs(queue)
+      }
+    }
+    this.eventBus.emit('storage:format-mismatch', { error })
   }
 
   private returnPausedJobs(queue: string) {
@@ -590,6 +612,7 @@ export class Exyron {
    */
   async processNext(queue: string): Promise<boolean> {
     const backend = this.getBackend()
+    if (this.formatMismatch) throw this.formatMismatch
     const gate = this.queueGate(queue)
     if (gate.pausedInStorage) await this.checkPause(queue, backend)
     const run = await this.inlineJobs.fetch(queue, gate, () => backend.dequeue(queue, 1),

@@ -737,7 +737,7 @@ it('connects and displays the same canonical Redis address with its password hid
     const result = await cli(['queues', '--json', '--store', 'REDIS://%61pp:p%40ss%2fword@redis.example.com:06380/2'])
     expect(result).toMatchObject({ code: 0, stderr: '' })
     const location = 'redis://app:p%40ss%2Fword@redis.example.com:6380/2'
-    expect(plugin).toHaveBeenCalledWith({ url: location })
+    expect(plugin).toHaveBeenCalledWith({ url: location, skipSchemaSetup: true })
     expect(JSON.parse(result.stdout).store).toBe(location.replace('p%40ss%2Fword', '***'))
     expect(result.stdout).not.toContain('p%40ss')
   } finally {

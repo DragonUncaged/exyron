@@ -1,6 +1,6 @@
 import { Pool, type PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
-import { SCHEMA_SQL } from './schema.js'
+import { FORMAT, SCHEMA_SQL } from './schema.js'
 import type {
   BackendAdapter,
   Job,
@@ -14,7 +14,7 @@ import type {
   JobError,
   BackoffStrategy,
 } from '@exyron/core'
-import { checkJob, checkQueue, checkUpdates, jobExists, readJson } from '@exyron/core'
+import { FORMAT_CHECK_INTERVAL, FormatGuard, checkJob, checkQueue, checkUpdates, jobExists, readJson } from '@exyron/core'
 
 export interface PostgresAdapterOpts {
   connectionString?: string
@@ -172,6 +172,14 @@ async function insertJob(client: Pool | PoolClient, job: Job): Promise<void> {
   }
 }
 
+/** The format marker, undefined if there is none. One that has not exactly one row comes back as it is. */
+async function readMarker(client: Pool | PoolClient): Promise<unknown> {
+  const { rows: [table] } = await client.query<{ present: boolean }>(`SELECT to_regclass('exyron_meta') IS NOT NULL AS present`)
+  if (!table!.present) return undefined
+  const { rows } = await client.query('SELECT * FROM exyron_meta LIMIT 2')
+  return rows.length > 1 ? rows : rows[0]
+}
+
 // One index seek for each queue, instead of a pass over every row
 const LIST_QUEUES_SQL = `
 WITH RECURSIVE known (queue) AS (
@@ -218,6 +226,10 @@ export class PostgresBackendAdapter implements BackendAdapter {
   readonly type = 'postgres'
 
   private pool: Pool | null = null
+  private readonly format = new FormatGuard(FORMAT)
+  /** Set until the store has been checked. No other call may reach it before. */
+  private connecting: Promise<void> | undefined
+  private formatTimer: ReturnType<typeof setInterval> | undefined
   private readonly opts: PostgresAdapterOpts
 
   constructor(opts: PostgresAdapterOpts = {}) {
@@ -225,8 +237,18 @@ export class PostgresBackendAdapter implements BackendAdapter {
   }
 
   async connect(): Promise<void> {
-    if (this.pool) return
+    if (this.connecting) return this.connecting
+    if (this.pool) return this.format.assertUsable()
 
+    const connecting = this.connecting = this.open()
+    try {
+      await connecting
+    } finally {
+      if (this.connecting === connecting) this.connecting = undefined
+    }
+  }
+
+  private async open(): Promise<void> {
     const pool = this.pool = new Pool({
       connectionString: this.opts.connectionString,
       host: this.opts.host,
@@ -241,8 +263,9 @@ export class PostgresBackendAdapter implements BackendAdapter {
     // The pool drops that connection itself, and the next query reports the problem.
     this.pool.on('error', () => {})
 
-    if (this.opts.skipSchemaSetup) {
-      try {
+    try {
+      if (this.opts.skipSchemaSetup) {
+        await this.checkFormat(pool)
         const { rows } = await pool.query<{ ready: boolean }>(`
           SELECT to_regclass('exyron_jobs') IS NOT NULL
              AND to_regclass('exyron_locks') IS NOT NULL
@@ -251,21 +274,63 @@ export class PostgresBackendAdapter implements BackendAdapter {
         if (!rows[0]?.ready) {
           throw new Error('The store holds no Exyron tables. The library creates them on its first connection.')
         }
-      } catch (error) {
-        // Unconnected again, so that the next connect() looks for the tables once more
-        if (this.pool === pool) this.pool = null
-        await pool.end().catch(() => {})
-        throw error
+      } else {
+        await this.setUp(pool)
       }
-    } else {
-      await this.pool.query(SCHEMA_SQL)
+    } catch (error) {
+      // Unconnected again, so that the next connect() looks at the store once more
+      if (this.pool === pool) this.pool = null
+      await pool.end().catch(() => {})
+      throw error
     }
+    if (this.pool !== pool) return // disconnected in the meantime
+
+    this.format.accept()
+    this.formatTimer = setInterval(() => { void this.format.recheck(() => this.checkFormat(pool)) }, FORMAT_CHECK_INTERVAL)
+    this.formatTimer.unref?.()
+  }
+
+  /** Throw if the format marker names another major version, and write it if there is none. */
+  private async checkFormat(pool: Pool): Promise<void> {
+    const marker = await readMarker(pool)
+    this.format.check(marker)
+    if (marker === undefined && !this.opts.skipSchemaSetup) await this.setUp(pool)
+  }
+
+  /** Create the tables and the format marker that are missing, unless the marker names another major version. */
+  private async setUp(pool: Pool): Promise<void> {
+    const client = await pool.connect()
+    try {
+      // Every statement must see what the holder of the lock before this one wrote
+      await client.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+      // The lock of the schema, taken before the marker is read
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext('exyron_schema'))`)
+      const marker = await readMarker(client)
+      this.format.check(marker)
+      await client.query(SCHEMA_SQL)
+      if (marker === undefined) {
+        const { major, minor } = this.format.version
+        await client.query('INSERT INTO exyron_meta (id, major, minor) VALUES (1, $1, $2)', [major, minor])
+      }
+      await client.query('COMMIT')
+    } catch (error) {
+      await client.query('ROLLBACK').catch(() => {})
+      throw error
+    } finally {
+      client.release()
+    }
+  }
+
+  onFormatMismatch(listener: (error: Error) => void): void {
+    this.format.onMismatch(listener)
   }
 
   async disconnect(): Promise<void> {
     const pool = this.pool
     if (!pool) return
     this.pool = null
+    this.connecting = undefined
+    clearInterval(this.formatTimer)
 
     // end() waits for every query under way, which may never come back
     let timer: NodeJS.Timeout | undefined
@@ -290,16 +355,23 @@ export class PostgresBackendAdapter implements BackendAdapter {
   }
 
   async enqueue(job: Job): Promise<string> {
+    this.format.assertUsable()
     await insertJob(this.getPool(), job)
     return job.id
   }
 
   async enqueueBulk(jobs: Job[]): Promise<string[]> {
+    this.format.assertUsable()
     const pool = this.getPool()
     const client = await pool.connect()
     try {
+      this.format.assertUsable()
       await client.query('BEGIN')
-      for (const job of jobs) await insertJob(client, job)
+      for (const job of jobs) {
+        this.format.assertUsable()
+        await insertJob(client, job)
+      }
+      this.format.assertUsable()
       await client.query('COMMIT')
       return jobs.map(j => j.id)
     } catch (err) {
@@ -312,9 +384,11 @@ export class PostgresBackendAdapter implements BackendAdapter {
 
   async dequeue(queue: string, count: number): Promise<DequeuedJob[]> {
     checkQueue(queue)
+    this.format.assertUsable()
     const pool = this.getPool()
     const client = await pool.connect()
     try {
+      this.format.assertUsable()
       await client.query('BEGIN')
 
       const selectResult = await client.query<JobRow>(
@@ -329,15 +403,11 @@ export class PostgresBackendAdapter implements BackendAdapter {
         [queue, count],
       )
 
-      if (selectResult.rows.length === 0) {
-        await client.query('COMMIT')
-        return []
-      }
-
       const results: DequeuedJob[] = []
       const now = new Date()
 
       for (const row of selectResult.rows) {
+        this.format.assertUsable()
         const token = randomUUID()
         await client.query(
           `UPDATE exyron_jobs
@@ -349,6 +419,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
         try {
           job = deserializeJobRow(row)
         } catch (error) {
+          this.format.assertUsable()
           await client.query(...nackQuery(row.id, { deadLetter: true, reason: (error as Error).message, completionToken: token }))
           continue
         }
@@ -360,6 +431,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
         })
       }
 
+      this.format.assertUsable()
       await client.query('COMMIT')
       return results
     } catch (err) {
@@ -376,6 +448,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
   }
 
   async nack(jobId: string, opts?: NackOpts): Promise<boolean> {
+    this.format.assertNack(opts)
     const result = await this.getPool().query(...nackQuery(jobId, opts))
     return result.rowCount !== 0
   }
@@ -395,6 +468,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
 
   async pauseQueue(queue: string): Promise<boolean> {
     checkQueue(queue)
+    this.format.assertUsable()
     const result = await this.getPool().query(
       `INSERT INTO exyron_paused_queues (queue) VALUES ($1) ON CONFLICT DO NOTHING`,
       [queue],
@@ -403,6 +477,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
   }
 
   async resumeQueue(queue: string): Promise<boolean> {
+    this.format.assertUsable()
     const result = await this.getPool().query(`DELETE FROM exyron_paused_queues WHERE queue = $1`, [queue])
     return result.rowCount === 1
   }
@@ -513,6 +588,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
   }
 
   async scheduleAt(job: Job, runAt: Date): Promise<string> {
+    this.format.assertUsable()
     const scheduled = {
       ...job,
       status: 'scheduled' as const,
@@ -524,8 +600,10 @@ export class PostgresBackendAdapter implements BackendAdapter {
 
   async pollScheduled(now: Date, limit: number): Promise<Job[]> {
     const pool = this.getPool()
+    if (this.format.refused) return []
     const client = await pool.connect()
     try {
+      if (this.format.refused) return []
       await client.query('BEGIN')
 
       const selectResult = await client.query<JobRow>(
@@ -537,13 +615,9 @@ export class PostgresBackendAdapter implements BackendAdapter {
         [now, limit],
       )
 
-      if (selectResult.rows.length === 0) {
-        await client.query('COMMIT')
-        return []
-      }
-
       const results: Job[] = []
       for (const row of selectResult.rows) {
+        if (this.format.refused) break
         await client.query(
           `UPDATE exyron_jobs SET status = 'pending' WHERE id = $1`,
           [row.id],
@@ -552,6 +626,10 @@ export class PostgresBackendAdapter implements BackendAdapter {
         results.push({ ...job, status: 'pending' })
       }
 
+      if (this.format.refused) {
+        await client.query('ROLLBACK')
+        return []
+      }
       await client.query('COMMIT')
       return results
     } catch (err) {
@@ -565,6 +643,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
   async acquireLock(key: string, ttlMs: number, token: string): Promise<boolean> {
     if (typeof token !== 'string' || !token) throw new Error('Lock token must be a nonempty string')
     const pool = this.getPool()
+    if (this.format.refused) return false
     const now = new Date()
     const expiresAt = new Date(Date.now() + ttlMs)
 
@@ -593,16 +672,20 @@ export class PostgresBackendAdapter implements BackendAdapter {
   async releaseLock(key: string, token: string): Promise<void> {
     if (typeof token !== 'string' || !token) throw new Error('Lock token must be a nonempty string')
     const pool = this.getPool()
+    if (this.format.refused) return
     await pool.query(`DELETE FROM exyron_locks WHERE key = $1 AND token = $2`, [key, token])
   }
 
   async atomic(ops: AtomicOp[]): Promise<boolean[]> {
     checkUpdates(ops)
+    this.format.assertOps(ops)
     const pool = this.getPool()
     const client = await pool.connect()
     try {
+      this.format.assertOps(ops)
       await client.query('BEGIN')
       const applied = await this._runOps(client, ops)
+      this.format.assertOps(ops)
       await client.query('COMMIT')
       return applied
     } catch (err) {
@@ -616,6 +699,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
   private async _runOps(client: PoolClient, ops: AtomicOp[]): Promise<boolean[]> {
     const applied: boolean[] = []
     for (const op of ops) {
+      this.format.assertOps([op])
       switch (op.type) {
         case 'enqueue': {
           await insertJob(client, op.job)
@@ -664,7 +748,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
   }
 
   private getPool(): Pool {
-    if (!this.pool) {
+    if (!this.pool || this.connecting) {
       throw new Error('Postgres backend not connected. Call connect() first.')
     }
     return this.pool

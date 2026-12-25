@@ -1,6 +1,6 @@
 import net from 'node:net'
 import type { Redis } from 'ioredis'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RedisBackendAdapter } from '../src/adapter.js'
 import { REDIS_URL, disagreements, makeJob, testArea } from './support.js'
 
@@ -192,5 +192,36 @@ describe.skipIf(!REDIS_URL)('Redis: a call that is sent again after its reply wa
     const lost = await claim()
     await direct.ack(lost.id, lost.completionToken)
     expect(await cut(() => backend.nack(lost.id, { ...opts, completionToken: lost.completionToken }))).toBe(false)
+  })
+
+  it.each([
+    ['replayed', 'pending', {}],
+    ['put back for later', 'pending', { delay: 60_000 }],
+    ['purged', 'failed', { requeue: false }],
+    ['buried again', 'dead', { deadLetter: true }],
+  ] as const)('a late call under the token of a job that was then %s by its status stays refused', async (_what, status, opts) => {
+    const now = Date.now()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now) // so that a repeated delay gives the same due time
+    try {
+      const held = await claim()
+      const { completionToken } = held
+      expect(await backend.nack(held.id, { deadLetter: true, completionToken })).toBe(true)
+      expect(await direct.nack(held.id, { ...opts, fromStatuses: ['dead'] })).toBe(true)
+      expect(await area.raw.hget(`${area.prefix}:job:${held.id}`, 'completion_token')).toBe('')
+
+      const before = await direct.getJob(held.id)
+      expect(before).toMatchObject({ status })
+      expect(await cut(() => backend.nack(held.id, { ...opts, completionToken }))).toBe(false)
+      expect(await cut(() => backend.ack(held.id, completionToken))).toEqual({ alreadyCompleted: true })
+      expect(await direct.getJob(held.id)).toEqual(before)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('a retry under the token keeps it, so that the same call can still be recognized', async () => {
+    const held = await claim()
+    await backend.nack(held.id, { completionToken: held.completionToken })
+    expect(await area.raw.hget(`${area.prefix}:job:${held.id}`, 'completion_token')).toBe(held.completionToken)
   })
 })
