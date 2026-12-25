@@ -60,8 +60,8 @@ describe.skipIf(!REDIS_URL)('Redis: jobs of one priority leave in the order they
       const [first, second] = await adapter.dequeue('work', 2)
       const waiting = ids(jobs).filter(id => id !== first!.id && id !== second!.id)
 
-      await adapter.nack(second!.id, { requeue: true })
-      await adapter.nack(first!.id, { requeue: true })
+      await adapter.nack(second!.id, { requeue: true, completionToken: second!.completionToken })
+      await adapter.nack(first!.id, { requeue: true, completionToken: first!.completionToken })
 
       expect(ids(await adapter.dequeue('work', 4))).toEqual([...waiting, second!.id, first!.id])
     })
@@ -129,13 +129,13 @@ describe.skipIf(!REDIS_URL)('Redis: jobs of one priority leave in the order they
       const jobs = arrivals(5, { priority })
       const due = new Date(Date.now() - 1000)
       await adapter.enqueueBulk(jobs.slice(2))
-      await adapter.dequeue('work', 3)
+      const held = await adapter.dequeue('work', 3)
 
       await adapter.scheduleAt(jobs[0]!, due)
       await adapter.scheduleAt(jobs[1]!, due)
       const clock = vi.spyOn(Date, 'now').mockReturnValue(due.getTime() - 1000)
       try {
-        for (const job of jobs.slice(2)) await adapter.nack(job.id, { delay: 1000 })
+        for (const job of held) await adapter.nack(job.id, { delay: 1000, completionToken: job.completionToken })
       } finally {
         clock.mockRestore()
       }

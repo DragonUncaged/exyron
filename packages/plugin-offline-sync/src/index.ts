@@ -1,5 +1,5 @@
 import type { ExyronPlugin, Kernel } from '@exyron/core'
-import { SyncEngine } from './sync-engine.js'
+import { SyncEngine, refusalCode } from './sync-engine.js'
 
 export { SyncEngine } from './sync-engine.js'
 
@@ -36,6 +36,7 @@ export function offlineSync(opts: OfflineSyncOpts): ExyronPlugin {
         try {
           await next()
         } catch (_err) {
+          if (refusalCode(_err)) throw _err
           // Remote enqueue failed — buffer locally
           await engine.enqueueLocal(ctx.job)
           k.events.emit('offline:fallback', {

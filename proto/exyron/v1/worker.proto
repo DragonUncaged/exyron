@@ -66,7 +66,7 @@ message AckRequest {
 }
 
 message AckResponse {
-  // True if the job was already completed by another worker (duplicate ack).
+  // True if the ack was refused and changed nothing, because the job is not active under this token.
   bool already_completed = 1;
 }
 

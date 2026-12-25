@@ -27,7 +27,13 @@ const STEPS = {
   enqueue: (store, { job }) => store.enqueue(job),
   schedule: (store, { job }) => store.scheduleAt(job, job.runAt),
   promote: (store, { job }) => store.pollScheduled(job.runAt, 1),
-  claim: async (store, held) => { [held.claim] = await store.dequeue(held.job.queue, 1) },
+  claim: async (store, held) => {
+    [held.claim] = await store.dequeue(held.job.queue, 1)
+    const { completionToken, ...claimed } = held.claim ?? {}
+    if (!completionToken || !isDeepStrictEqual(toVector(claimed), toVector(await store.getJob(held.job.id)))) {
+      throw new Error(`the claim did not hand out job ${held.job.id}`)
+    }
+  },
   complete: (store, { claim }, { result }) => store.ack(claim.id, claim.completionToken, result),
   retry: (store, { claim }, { reason, delay }) =>
     store.nack(claim.id, { requeue: true, reason, delay, completionToken: claim.completionToken }),
@@ -148,6 +154,7 @@ export const POSTGRES_ROW = 'SELECT *, payload::text, error::text, meta::text FR
 export const SQLITE_ROW = 'SELECT * FROM jobs WHERE id = ?'
 export const POSTGRES_REFUSAL_CODES = new Map([
   ['a NUL character in the payload', '22P05'],
+  ['a NUL character in the name', '22021'],
   ['fractional priority', '22P02'],
 ])
 
@@ -223,6 +230,7 @@ const JOBS = [
   },
   { name: 'payload keys in an order of their own', job: { ...base, payload: { zebra: 1, a: { d: 1, c: 2 }, bb: 3 } }, steps: [enqueue] },
   { name: 'a NUL character in the payload', job: { ...base, payload: { text: 'a\u0000b' } }, steps: [enqueue], without: ['postgres'] },
+  { name: 'a NUL character in the name', job: { ...base, name: 'a\u0000b' }, steps: [enqueue], without: ['postgres'] },
   { name: 'negative priority', job: { ...base, priority: -3 }, steps: [enqueue] },
   { name: 'fractional priority', job: { ...base, priority: 1.5 }, steps: [enqueue], without: ['postgres'] },
   { name: 'jitter switched on', job: { ...base, backoffJitter: true }, steps: [enqueue] },
@@ -372,8 +380,9 @@ async function jobVectors({ redisUrl, postgresUrl }) {
           try {
             await store.disconnect()
           } finally {
-            const keys = await redis.keys(`${area}:*`)
-            if (keys.length > 0) await redis.del(keys)
+            for await (const keys of redis.scanStream({ match: `${area}:*`, count: 1000 })) {
+              if (keys.length > 0) await redis.del(keys)
+            }
           }
         }
       },

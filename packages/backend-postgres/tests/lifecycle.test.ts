@@ -29,7 +29,11 @@ async function tempSchema() {
 
 async function openStorage() {
   const db = await tempSchema()
-  return { plugin: () => postgres({ connectionString: db.connectionString, max: 4 }), close: db.remove }
+  // The only column with JSON that Postgres does not check
+  const spoil = async (id: string) => {
+    await db.admin.query(`UPDATE ${db.schema}.exyron_jobs SET result = '{broken' WHERE id = $1`, [id])
+  }
+  return { plugin: () => postgres({ connectionString: db.connectionString, max: 4 }), spoil, close: db.remove }
 }
 
 describeLifecycle('Postgres', openStorage, { skip: !POSTGRES_URL })

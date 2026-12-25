@@ -14,6 +14,7 @@ import type {
   JobError,
   BackoffStrategy,
 } from '@exyron/core'
+import { checkJob, checkQueue, checkUpdates, jobExists, readJson } from '@exyron/core'
 
 export interface PostgresAdapterOpts {
   connectionString?: string
@@ -64,7 +65,8 @@ interface JobRow {
   completed_at: Date | null
 }
 
-export function deserializeJobRow(row: JobRow): Job {
+/** Throws on a result that is no JSON, unless `lenient`: then it reads as not set. */
+export function deserializeJobRow(row: JobRow, lenient = false): Job {
   const backoffRaw = row.backoff
   const backoff: BackoffStrategy = (backoffRaw === 'fixed' || backoffRaw === 'exponential' || backoffRaw === 'linear')
     ? backoffRaw
@@ -95,7 +97,7 @@ export function deserializeJobRow(row: JobRow): Job {
     runAt: row.run_at ?? undefined,
     cron: row.cron ?? undefined,
     deadline: row.deadline ?? undefined,
-    result: row.result === null ? undefined : JSON.parse(row.result),
+    result: row.result === null ? undefined : readJson(row.result, 'result', lenient),
     error: row.error != null ? row.error as JobError : undefined,
     meta: (row.meta ?? {}) as Record<string, unknown>,
     createdAt: row.created_at,
@@ -105,11 +107,13 @@ export function deserializeJobRow(row: JobRow): Job {
 }
 
 export function serializeJobParams(job: Job): unknown[] {
+  const payload = JSON.stringify(job.payload)
+  checkJob(job, payload)
   return [
     job.id,                                                            // $1
     job.queue,                                                         // $2
     job.name,                                                          // $3
-    JSON.stringify(job.payload),                                       // $4
+    payload,                                                           // $4
     job.status,                                                        // $5
     job.priority,                                                      // $6
     job.tenantId ?? null,                                              // $7
@@ -159,6 +163,15 @@ INSERT INTO exyron_jobs (
 )
 `
 
+async function insertJob(client: Pool | PoolClient, job: Job): Promise<void> {
+  const params = serializeJobParams(job)
+  try {
+    await client.query(INSERT_JOB_SQL, params)
+  } catch (error) {
+    throw isUniqueConstraintError(error) ? jobExists(job.id) : error
+  }
+}
+
 // One index seek for each queue, instead of a pass over every row
 const LIST_QUEUES_SQL = `
 WITH RECURSIVE known (queue) AS (
@@ -172,7 +185,16 @@ SELECT queue FROM known WHERE queue IS NOT NULL
 // Answered from idx_exyron_jobs_dequeue, which starts with (queue, status)
 const COUNT_BY_STATUS_SQL = `SELECT status, COUNT(*) AS total FROM exyron_jobs WHERE queue = $1 GROUP BY status`
 
-const NACKED = `id = $1 AND ($2::text IS NULL OR (status = 'active' AND completion_token = $2))
+// Only while the job is active under this token, or under none if the token is NULL
+const ACK_SQL = `
+UPDATE exyron_jobs
+SET status = 'completed', completed_at = $1, result = COALESCE($2, result)
+WHERE id = $3 AND status = 'active' AND completion_token IS NOT DISTINCT FROM $4
+`
+
+// A caller without a token that names the states it acts on needs no claim
+const NACKED = `id = $1
+  AND (($2::text IS NULL AND $4::text[] IS NOT NULL) OR (status = 'active' AND completion_token IS NOT DISTINCT FROM $2))
   AND ($4::text[] IS NULL OR status = ANY($4::text[]))`
 
 function nackQuery(jobId: string, opts: NackOpts = {}): [sql: string, params: unknown[]] {
@@ -268,9 +290,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
   }
 
   async enqueue(job: Job): Promise<string> {
-    const pool = this.getPool()
-    const params = serializeJobParams(job)
-    await pool.query(INSERT_JOB_SQL, params)
+    await insertJob(this.getPool(), job)
     return job.id
   }
 
@@ -279,10 +299,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
     const client = await pool.connect()
     try {
       await client.query('BEGIN')
-      for (const job of jobs) {
-        const params = serializeJobParams(job)
-        await client.query(INSERT_JOB_SQL, params)
-      }
+      for (const job of jobs) await insertJob(client, job)
       await client.query('COMMIT')
       return jobs.map(j => j.id)
     } catch (err) {
@@ -294,6 +311,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
   }
 
   async dequeue(queue: string, count: number): Promise<DequeuedJob[]> {
+    checkQueue(queue)
     const pool = this.getPool()
     const client = await pool.connect()
     try {
@@ -327,7 +345,13 @@ export class PostgresBackendAdapter implements BackendAdapter {
            WHERE id = $3`,
           [now, token, row.id],
         )
-        const job = deserializeJobRow(row)
+        let job: Job
+        try {
+          job = deserializeJobRow(row)
+        } catch (error) {
+          await client.query(...nackQuery(row.id, { deadLetter: true, reason: (error as Error).message, completionToken: token }))
+          continue
+        }
         results.push({
           ...job,
           status: 'active',
@@ -347,35 +371,13 @@ export class PostgresBackendAdapter implements BackendAdapter {
   }
 
   async ack(jobId: string, completionToken?: string, resultJson?: string): Promise<AckResult> {
-    const pool = this.getPool()
-    const now = new Date()
-
-    let result
-    if (completionToken) {
-      result = await pool.query(
-        `UPDATE exyron_jobs
-         SET status = 'completed', completed_at = $1, result = COALESCE($2, result)
-         WHERE id = $3 AND completion_token = $4`,
-        [now, resultJson ?? null, jobId, completionToken],
-      )
-      if (result.rowCount === 0) {
-        return { alreadyCompleted: true }
-      }
-    } else {
-      result = await pool.query(
-        `UPDATE exyron_jobs
-         SET status = 'completed', completed_at = $1, result = COALESCE($2, result)
-         WHERE id = $3`,
-        [now, resultJson ?? null, jobId],
-      )
-    }
-
-    return { alreadyCompleted: false }
+    const result = await this.getPool().query(ACK_SQL, [new Date(), resultJson ?? null, jobId, completionToken || null])
+    return { alreadyCompleted: result.rowCount === 0 }
   }
 
-  async nack(jobId: string, opts?: NackOpts): Promise<boolean | void> {
+  async nack(jobId: string, opts?: NackOpts): Promise<boolean> {
     const result = await this.getPool().query(...nackQuery(jobId, opts))
-    if (opts?.completionToken !== undefined || opts?.fromStatuses !== undefined) return (result.rowCount ?? 0) > 0
+    return result.rowCount !== 0
   }
 
   async returnJobs(jobs: DequeuedJob[], opts?: { countAttempt?: boolean }): Promise<string[]> {
@@ -392,6 +394,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
   }
 
   async pauseQueue(queue: string): Promise<boolean> {
+    checkQueue(queue)
     const result = await this.getPool().query(
       `INSERT INTO exyron_paused_queues (queue) VALUES ($1) ON CONFLICT DO NOTHING`,
       [queue],
@@ -430,7 +433,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
       [jobId],
     )
     if (result.rows.length === 0) return null
-    return deserializeJobRow(result.rows[0]!)
+    return deserializeJobRow(result.rows[0]!, true)
   }
 
   async listJobs(filter: JobFilter): Promise<PaginatedResult<Job>> {
@@ -501,7 +504,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
     const total = Number(result.rows[0]?.total ?? 0)
 
     return {
-      data: result.rows.filter(row => row.id !== null).map(deserializeJobRow),
+      data: result.rows.filter(row => row.id !== null).map(row => deserializeJobRow(row, true)),
       total,
       limit,
       offset,
@@ -510,14 +513,12 @@ export class PostgresBackendAdapter implements BackendAdapter {
   }
 
   async scheduleAt(job: Job, runAt: Date): Promise<string> {
-    const pool = this.getPool()
     const scheduled = {
       ...job,
       status: 'scheduled' as const,
       runAt,
     }
-    const params = serializeJobParams(scheduled)
-    await pool.query(INSERT_JOB_SQL, params)
+    await insertJob(this.getPool(), scheduled)
     return job.id
   }
 
@@ -547,7 +548,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
           `UPDATE exyron_jobs SET status = 'pending' WHERE id = $1`,
           [row.id],
         )
-        const job = deserializeJobRow(row)
+        const job = deserializeJobRow(row, true)
         results.push({ ...job, status: 'pending' })
       }
 
@@ -595,13 +596,15 @@ export class PostgresBackendAdapter implements BackendAdapter {
     await pool.query(`DELETE FROM exyron_locks WHERE key = $1 AND token = $2`, [key, token])
   }
 
-  async atomic(ops: AtomicOp[]): Promise<void> {
+  async atomic(ops: AtomicOp[]): Promise<boolean[]> {
+    checkUpdates(ops)
     const pool = this.getPool()
     const client = await pool.connect()
     try {
       await client.query('BEGIN')
-      await this._runOps(client, ops)
+      const applied = await this._runOps(client, ops)
       await client.query('COMMIT')
+      return applied
     } catch (err) {
       await client.query('ROLLBACK')
       throw err
@@ -610,32 +613,31 @@ export class PostgresBackendAdapter implements BackendAdapter {
     }
   }
 
-  private async _runOps(client: PoolClient, ops: AtomicOp[]): Promise<void> {
+  private async _runOps(client: PoolClient, ops: AtomicOp[]): Promise<boolean[]> {
+    const applied: boolean[] = []
     for (const op of ops) {
       switch (op.type) {
         case 'enqueue': {
-          const params = serializeJobParams(op.job)
-          await client.query(INSERT_JOB_SQL, params)
+          await insertJob(client, op.job)
+          applied.push(true)
           break
         }
         case 'ack': {
-          const now = new Date()
-          await client.query(
-            `UPDATE exyron_jobs SET status = 'completed', completed_at = $1 WHERE id = $2`,
-            [now, op.jobId],
-          )
+          const result = await client.query(ACK_SQL, [new Date(), null, op.jobId, op.completionToken || null])
+          applied.push(result.rowCount !== 0)
           break
         }
-        case 'nack':
-          await client.query(...nackQuery(op.jobId, op.opts))
+        case 'nack': {
+          const result = await client.query(...nackQuery(op.jobId, op.opts))
+          applied.push(result.rowCount !== 0)
           break
+        }
         case 'update': {
           const sets: string[] = []
           const values: unknown[] = []
           let idx = 1
           const upd = op.updates
 
-          if (upd.status !== undefined) { sets.push(`status = $${idx++}`); values.push(upd.status) }
           if (upd.priority !== undefined) { sets.push(`priority = $${idx++}`); values.push(upd.priority) }
           if (upd.attempt !== undefined) { sets.push(`attempt = $${idx++}`); values.push(upd.attempt) }
           if (upd.result !== undefined) { sets.push(`result = $${idx++}`); values.push(JSON.stringify(upd.result)) }
@@ -646,15 +648,19 @@ export class PostgresBackendAdapter implements BackendAdapter {
             values.push(op.jobId)
             const guard = op.completionToken === undefined ? '' : ` AND status = 'active' AND completion_token = $${idx + 1}`
             if (op.completionToken !== undefined) values.push(op.completionToken)
-            await client.query(
+            const result = await client.query(
               `UPDATE exyron_jobs SET ${sets.join(', ')} WHERE id = $${idx}${guard}`,
               values,
             )
+            applied.push(result.rowCount !== 0)
+          } else {
+            applied.push(true)
           }
           break
         }
       }
     }
+    return applied
   }
 
   private getPool(): Pool {

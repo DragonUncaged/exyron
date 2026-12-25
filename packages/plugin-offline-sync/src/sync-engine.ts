@@ -1,5 +1,14 @@
 import Database from 'better-sqlite3'
+import { checkJob, isSameJob } from '@exyron/core'
 import type { BackendAdapter, Job } from '@exyron/core'
+
+const REFUSALS = ['JOB_EXISTS', 'INVALID_JOB', 'INVALID_QUEUE']
+
+/** The code of an error with which a store refuses a job for good, so that sending it again cannot help. */
+export function refusalCode(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null | undefined)?.code
+  return REFUSALS.find(refusal => refusal === code)
+}
 
 export interface SyncEngineOpts {
   localPath: string
@@ -52,6 +61,9 @@ export class SyncEngine {
    * Returns the job ID.
    */
   async enqueueLocal(job: Job): Promise<string> {
+    const payload = JSON.stringify(job.payload)
+    checkJob(job, payload)
+
     // Check buffer limit
     const countResult = this.db.prepare('SELECT COUNT(*) as cnt FROM local_jobs WHERE synced = 0').get() as { cnt: number }
     if (countResult.cnt >= this.maxLocalJobs) {
@@ -75,7 +87,7 @@ export class SyncEngine {
       job.id,
       job.queue,
       job.name,
-      JSON.stringify(job.payload),
+      payload,
       job.priority,
       job.maxRetries,
       job.timeout,
@@ -129,18 +141,29 @@ export class SyncEngine {
           idempotencyKey: row.idempotency_key ?? undefined,
         }
 
-        await this.remote.enqueue(job)
+        await this.deliver(job)
         markSynced.run(row.id)
         synced++
         this.onEvent?.('offline:synced', { jobId: row.id })
       } catch (_err) {
-        // Remote still unavailable for this job, stop syncing
         this.onEvent?.('offline:sync-error', { jobId: row.id, error: _err instanceof Error ? _err.message : String(_err) })
+        // A refused job stays in the buffer and must not hold up the others
+        if (refusalCode(_err)) continue
+        // Remote still unavailable for this job, stop syncing
         break
       }
     }
 
     return synced
+  }
+
+  /** Add a job, unless an earlier add already stored it and only the reply was lost. */
+  private async deliver(job: Job): Promise<void> {
+    try {
+      await this.remote.enqueue(job)
+    } catch (error) {
+      if (refusalCode(error) !== 'JOB_EXISTS' || !isSameJob(await this.remote.getJob(job.id), job)) throw error
+    }
   }
 
   /**

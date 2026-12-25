@@ -59,6 +59,46 @@ export async function monitorCommands(raw: Redis): Promise<Redis> {
   return monitor
 }
 
+/** Every way in which the indexes and the records of a key space disagree. Empty when they agree. */
+export async function disagreements(raw: Redis, prefix: string): Promise<string[]> {
+  const jobPrefix = `${prefix}:job:`
+  const records = new Map<string, Record<string, string>>()
+  for (const key of await raw.keys(`${jobPrefix}*`)) {
+    if (await raw.type(key) === 'hash') records.set(key.slice(jobPrefix.length), await raw.hgetall(key))
+  }
+  const places = new Map<string, string[]>()
+  const found = (id: string, place: string) => places.set(id, [...places.get(id) ?? [], place])
+  const afterArrival = (member: string) => member.slice(member.indexOf(':') + 1)
+  for (const member of await raw.zrange(`${prefix}:scheduled`, 0, -1)) {
+    const record = records.get(afterArrival(member))
+    found(afterArrival(member), record?._scheduled_member === member ? 'delayed' : 'delayed under another number')
+  }
+  for (const queue of await raw.smembers(`${prefix}:queues`)) {
+    for (const id of await raw.lrange(`${prefix}:${queue}:ready`, 0, -1)) found(id, `${queue} waiting`)
+    for (const id of await raw.lrange(`${prefix}:${queue}:processing`, 0, -1)) found(id, `${queue} waiting`)
+    const ordered = await raw.zrange(`${prefix}:${queue}:priority`, 0, -1, 'WITHSCORES')
+    for (let i = 0; i < ordered.length; i += 2) {
+      const id = afterArrival(ordered[i]!)
+      const record = records.get(id)
+      const agrees = ordered[i] === `${record?._arrival}:${id}` && Number(ordered[i + 1]) === -Number(record?.priority)
+      found(id, agrees ? `${queue} waiting` : `${queue} waiting at a wrong place`)
+    }
+    for (const id of await raw.zrange(`${prefix}:${queue}:active`, 0, -1)) found(id, `${queue} active`)
+    for (const id of await raw.zrange(`${prefix}:${queue}:dead`, 0, -1)) found(id, `${queue} dead`)
+  }
+  const problems: string[] = []
+  for (const id of new Set([...records.keys(), ...places.keys()])) {
+    const record = records.get(id)
+    const expected = !record ? 'no record'
+      : record._scheduled_member !== undefined ? (['pending', 'scheduled'].includes(record.status!) ? 'delayed' : `a member although ${record.status}`)
+        : record.status === 'pending' ? `${record.queue} waiting`
+          : record.status === 'active' || record.status === 'dead' ? `${record.queue} ${record.status}` : ''
+    const actual = (places.get(id) ?? []).join(' and ')
+    if (actual !== expected) problems.push(`${id}: in "${actual}", expected "${expected}"`)
+  }
+  return problems
+}
+
 /** A key prefix of its own, a plain client to look at it with, and adapters that get closed. */
 export function testArea() {
   const prefix = `exyron-test-${randomUUID()}`

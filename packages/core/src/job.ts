@@ -1,5 +1,6 @@
 import { ulid } from 'ulidx'
-import type { Job, EnqueueOpts } from './types.js'
+import type { AtomicOp, Job, EnqueueOpts } from './types.js'
+import { ExyronError } from './errors.js'
 
 export function generateId(): string {
   return ulid()
@@ -29,5 +30,55 @@ export function createJob(name: string, payload: unknown, opts: EnqueueOpts = {}
     status: hasRunAt ? 'scheduled' : 'pending',
     createdAt: new Date(),
     meta: opts.meta ? { ...opts.meta } : {},
+  }
+}
+
+/** Every storage refuses these names, because their Redis keys are also those of jobs and locks. */
+export function checkQueue(queue: string): void {
+  if (queue === 'job' || queue === 'lock') {
+    throw new ExyronError('INVALID_QUEUE', `A queue cannot be named "${queue}": its keys in Redis would be those of a ${queue}`)
+  }
+}
+
+/** What every storage refuses before it stores anything. `payload` is the text that would be stored. */
+export function checkJob(job: Job, payload: string | undefined): void {
+  checkQueue(job.queue)
+  if (!job.id) throw new ExyronError('INVALID_JOB', 'A job needs an id that is not empty')
+  if (payload === undefined) throw new ExyronError('INVALID_JOB', `Job "${job.id}" has no payload. Use null for none`)
+  if (job.maxRetries < 0) throw new ExyronError('INVALID_JOB', `Job "${job.id}" has a negative maxRetries (${job.maxRetries})`)
+}
+
+export function checkUpdates(ops: AtomicOp[]): void {
+  for (const op of ops) {
+    if (op.type !== 'update') continue
+    if ('status' in op.updates) {
+      throw new ExyronError('INVALID_UPDATE', `An update cannot change the status of job "${op.jobId}". Use ack or nack`)
+    }
+    for (const field of ['id', 'queue']) {
+      if (field in op.updates) {
+        throw new ExyronError('INVALID_UPDATE', `An update cannot change the ${field} of job "${op.jobId}"`)
+      }
+    }
+  }
+}
+
+/** The error of every storage for a job whose id is taken. */
+export function jobExists(id: string): ExyronError {
+  return new ExyronError('JOB_EXISTS', `Job "${id}" already exists`)
+}
+
+/** Whether a stored record is this very job, added before, and not another one under the same id. */
+export function isSameJob(stored: Pick<Job, 'id' | 'queue' | 'name' | 'createdAt'> | null, job: Job): boolean {
+  return stored !== null && stored.id === job.id && stored.queue === job.queue && stored.name === job.name
+    && stored.createdAt.getTime() === job.createdAt.getTime()
+}
+
+/** Read a stored JSON field. With `lenient`, one that is no JSON reads as not set instead of throwing. */
+export function readJson(text: string, field: string, lenient = false): any {
+  try {
+    return JSON.parse(text)
+  } catch {
+    if (lenient) return undefined
+    throw new Error(`The stored ${field} is not valid JSON`)
   }
 }

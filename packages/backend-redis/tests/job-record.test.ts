@@ -41,6 +41,42 @@ describe.skipIf(!REDIS_URL)('Redis: what is recorded about a job can be read bac
     expect(nextJob!.result).toBeUndefined()
   })
 
+  it.each(['job', 'lock'])('refuses ackAndFetch into %s and keeps confirming the claim', async queue => {
+    const job = makeJob()
+    await adapter.enqueue(job)
+    const [held] = await adapter.dequeue(job.queue, 1)
+    const active = `${area.prefix}:${job.queue}:active`
+    await area.raw.zadd(active, 1, job.id)
+
+    await expect(adapter.ackAndFetch(job.id, held!.completionToken, queue)).rejects.toMatchObject({
+      code: 'INVALID_QUEUE', message: expect.stringContaining(`keys in Redis would be those of a ${queue}`),
+    })
+    await (adapter as unknown as { confirmHeld(): Promise<void> }).confirmHeld()
+    expect(Number(await area.raw.zscore(active, job.id))).toBeGreaterThan(1)
+    expect(await adapter.getJob(job.id)).toMatchObject({ status: 'active' })
+  })
+
+  it.each(['payload', 'id'])('dead-letters a Redis claim with a broken %s under its index id', async field => {
+    const job = makeJob()
+    const next = makeJob()
+    await adapter.enqueueBulk([job, next])
+    const key = `${area.prefix}:job:${job.id}`
+    if (field === 'payload') {
+      await area.raw.hdel(key, 'payload')
+      expect(await adapter.getJob(job.id)).toMatchObject({ payload: null })
+    } else {
+      await area.raw.hset(key, 'id', 'unexpected')
+      expect(await adapter.getJob(job.id)).toMatchObject({ id: 'unexpected' })
+    }
+
+    expect(await adapter.dequeue(job.queue, 2)).toEqual([expect.objectContaining({ id: next.id })])
+    expect(await area.raw.zscore(`${area.prefix}:${job.queue}:active`, job.id)).toBeNull()
+    expect(await area.raw.zrange(`${area.prefix}:${job.queue}:dead`, 0, -1)).toEqual([job.id])
+    expect(await adapter.getJob(job.id)).toMatchObject({
+      status: 'dead', error: { message: expect.stringContaining(field) },
+    })
+  })
+
   it('acknowledges and fetches a default-priority job without redundant active or ready operations', async () => {
     const current = makeJob()
     const waiting = makeJob()
@@ -105,13 +141,14 @@ describe.skipIf(!REDIS_URL)('Redis: what is recorded about a job can be read bac
   it('the time a delayed retry was moved to', async () => {
     const job = makeJob()
     await adapter.enqueue(job)
-    await adapter.dequeue('work', 1)
-    await adapter.nack(job.id, { delay: 60_000 })
-    const moved = new Date(Date.now() + 3_600_000)
+    const [held] = await adapter.dequeue('work', 1)
+    await adapter.nack(job.id, { delay: 60_000, completionToken: held!.completionToken })
+    const before = Date.now()
 
-    await adapter.scheduleAt((await adapter.getJob(job.id))!, moved)
+    await adapter.nack(job.id, { delay: 3_600_000, fromStatuses: ['pending'] })
 
-    expect((await adapter.getJob(job.id))!.runAt).toEqual(moved)
+    const moved = (await adapter.getJob(job.id))!.runAt!
+    expect(moved.getTime()).toBeGreaterThanOrEqual(before + 3_600_000)
     expect((await adapter.listJobs({ queue: 'work' })).data[0]!.runAt).toEqual(moved)
     expect(await adapter.pollScheduled(new Date(moved.getTime() - 1), 10)).toEqual([])
     expect((await adapter.pollScheduled(moved, 10)).map(promoted => promoted.id)).toEqual([job.id])
@@ -123,9 +160,9 @@ describe.skipIf(!REDIS_URL)('Redis: what is recorded about a job can be read bac
   ] as const)('the reason a job is %s', async (status, opts) => {
     const job = makeJob()
     await adapter.enqueue(job)
-    await adapter.dequeue('work', 1)
+    const [held] = await adapter.dequeue('work', 1)
 
-    await adapter.nack(job.id, opts)
+    await adapter.nack(job.id, { ...opts, completionToken: held!.completionToken })
 
     expect(await adapter.getJob(job.id)).toMatchObject({ status, error: { message: 'gave up' } })
     expect((await adapter.listJobs({ queue: 'work', status })).data[0]!.error!.message).toBe('gave up')
@@ -136,7 +173,7 @@ describe.skipIf(!REDIS_URL)('Redis: what is recorded about a job can be read bac
     const purge = makeJob()
     await adapter.enqueueBulk([replay, purge])
     for (const held of await adapter.dequeue('work', 2)) {
-      await adapter.nack(held.id, { deadLetter: true })
+      await adapter.nack(held.id, { deadLetter: true, completionToken: held.completionToken })
     }
 
     const queue = new Exyron()
@@ -156,10 +193,10 @@ describe.skipIf(!REDIS_URL)('Redis: what is recorded about a job can be read bac
   it('the time a retry waits until, and no time once it retries at once', async () => {
     const job = makeJob()
     await adapter.enqueue(job)
-    await adapter.dequeue('work', 1)
+    const [first] = await adapter.dequeue('work', 1)
 
     const before = Date.now()
-    await adapter.nack(job.id, { requeue: true, delay: 150, reason: 'try again later' })
+    await adapter.nack(job.id, { requeue: true, delay: 150, reason: 'try again later', completionToken: first!.completionToken })
     const after = Date.now()
 
     const waiting = await adapter.getJob(job.id)
@@ -169,8 +206,8 @@ describe.skipIf(!REDIS_URL)('Redis: what is recorded about a job can be read bac
 
     await sleep(160)
     expect(await adapter.pollScheduled(new Date(), 10)).toHaveLength(1)
-    await adapter.dequeue('work', 1)
-    await adapter.nack(job.id, { requeue: true, reason: 'try again now' })
+    const [second] = await adapter.dequeue('work', 1)
+    await adapter.nack(job.id, { requeue: true, reason: 'try again now', completionToken: second!.completionToken })
     const immediate = await adapter.getJob(job.id)
     expect(immediate).toMatchObject({ error: { message: 'try again now' } })
     expect(immediate!.runAt).toBeUndefined()

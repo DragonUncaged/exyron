@@ -209,8 +209,13 @@ export class GrpcWorkerServer {
 
     try {
       const { job_id, completion_token } = call.request as AckRequest
+      if (!completion_token) {
+        callback({ code: grpc.status.INVALID_ARGUMENT, details: 'completion_token must be a nonempty string' })
+        return
+      }
       const result = await this.opts.backend.ack(job_id, completion_token)
-      this.opts.onEvent?.('grpc:ack', { jobId: job_id })
+      if (result.alreadyCompleted) this.opts.onEvent?.('grpc:refused', { jobId: job_id, action: 'ack' })
+      else this.opts.onEvent?.('grpc:ack', { jobId: job_id })
       callback(null, { already_completed: result.alreadyCompleted })
     } catch (err) {
       callback({
@@ -232,14 +237,15 @@ export class GrpcWorkerServer {
         callback({ code: grpc.status.INVALID_ARGUMENT, details: 'completion_token must be a nonempty string' })
         return
       }
-      await this.opts.backend.nack(job_id, {
+      const applied = await this.opts.backend.nack(job_id, {
         requeue,
         delay,
         reason: reason || undefined,
         completionToken: completion_token,
       })
-      this.opts.onEvent?.('grpc:nack', { jobId: job_id })
-      callback(null, { ok: true })
+      if (applied === false) this.opts.onEvent?.('grpc:refused', { jobId: job_id, action: 'nack' })
+      else this.opts.onEvent?.('grpc:nack', { jobId: job_id })
+      callback(null, { ok: applied !== false })
     } catch (err) {
       callback({
         code: grpc.status.INTERNAL,

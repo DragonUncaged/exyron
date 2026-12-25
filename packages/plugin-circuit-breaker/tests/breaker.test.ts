@@ -153,7 +153,7 @@ describe('Circuit Breaker Integration', () => {
     }))
 
     // Give jobs a retry so errors don't dead-letter on first attempt
-    q.handle('job', async (ctx) => {
+    q.handle('task', async (ctx) => {
       return ctx.breaker('svc', async () => {
         throw new Error('svc down')
       })
@@ -163,13 +163,13 @@ describe('Circuit Breaker Integration', () => {
     await q.start()
 
     // First failure — below threshold (threshold=2)
-    await q.enqueue('job', {}, { maxRetries: 5 })
-    await q.processNext('job')
+    await q.enqueue('task', {}, { maxRetries: 5 })
+    await q.processNext('task')
     expect(events).not.toContain('open')
 
     // Second failure — hits threshold, trips breaker
-    await q.enqueue('job', {}, { maxRetries: 5 })
-    await q.processNext('job')
+    await q.enqueue('task', {}, { maxRetries: 5 })
+    await q.processNext('task')
     expect(events).toContain('open')
   })
 
@@ -262,7 +262,7 @@ describe('Circuit Breaker Integration', () => {
     }))
 
     let shouldFail = true
-    q.handle('job', async (ctx) => {
+    q.handle('task', async (ctx) => {
       return ctx.breaker('svc', async () => {
         if (shouldFail) throw new Error('svc down')
         return 'ok'
@@ -275,8 +275,8 @@ describe('Circuit Breaker Integration', () => {
     await q.start()
 
     // Trip the breaker
-    await q.enqueue('job', {}, { maxRetries: 5 })
-    await q.processNext('job')
+    await q.enqueue('task', {}, { maxRetries: 5 })
+    await q.processNext('task')
     expect(events).toContain('open')
 
     // Wait for reset timeout to elapse so circuit can transition to HALF_OPEN
@@ -284,8 +284,8 @@ describe('Circuit Breaker Integration', () => {
 
     // Now try with success — should transition HALF_OPEN → CLOSED
     shouldFail = false
-    await q.enqueue('job', {})
-    await q.processNext('job')
+    await q.enqueue('task', {})
+    await q.processNext('task')
 
     expect(events).toContain('half-open')
     expect(events).toContain('close')
@@ -301,7 +301,7 @@ describe('Circuit Breaker Integration', () => {
       },
     }))
 
-    q.handle('job', async (ctx) => {
+    q.handle('task', async (ctx) => {
       // 'unknown' is not in the breakers config — passes through to default
       return ctx.breaker('unknown', async () => {
         called.push('called')
@@ -310,8 +310,8 @@ describe('Circuit Breaker Integration', () => {
     })
 
     await q.start()
-    await q.enqueue('job', {})
-    await q.processNext('job')
+    await q.enqueue('task', {})
+    await q.processNext('task')
 
     expect(called).toEqual(['called'])
   })
@@ -329,7 +329,7 @@ describe('Circuit Breaker Integration', () => {
 
     // svcA trips on first failure (threshold=1)
     // svcB does NOT trip because threshold=3 and we only fail once
-    q.handle('job', async (ctx) => {
+    q.handle('task', async (ctx) => {
       await ctx.breaker('svcA', async () => {
         throw new Error('svcA down')
       }).catch(() => {})
@@ -339,8 +339,8 @@ describe('Circuit Breaker Integration', () => {
     q.events.on('circuit:open', (e) => openEvents.push((e.data as { name: string }).name))
     await q.start()
 
-    await q.enqueue('job', {})
-    await q.processNext('job')
+    await q.enqueue('task', {})
+    await q.processNext('task')
 
     expect(openEvents).toContain('svcA')
     expect(openEvents).not.toContain('svcB')

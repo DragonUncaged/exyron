@@ -1,4 +1,4 @@
-import type { BackendAdapter, DequeuedJob, EventBusInterface, StopOpts, StopResult } from './types.js'
+import type { BackendAdapter, DequeuedJob, EventBusInterface, Job, StopOpts, StopResult } from './types.js'
 import { ExyronError } from './errors.js'
 
 /** Below the 30 seconds Kubernetes and most platforms allow between SIGTERM and SIGKILL. */
@@ -32,6 +32,20 @@ export function mergeStopResults(results: StopResult[]): StopResult {
     total.errors.push(...result.errors)
   }
   return total
+}
+
+/** Tell why a job whose handler succeeded is not reported as completed. */
+export function reportRefusedCompletion(eventBus: EventBusInterface, job: Job): void {
+  const error = new ExyronError('COMPLETION_REFUSED', `Job "${job.id}" was not completed: it is no longer active under this claim`)
+  eventBus.emit('job:storage-error', { jobId: job.id, queue: job.queue, error })
+}
+
+/** Change a job through its context, and say so if the storage reports that it did not. */
+export async function applyUpdate(backend: BackendAdapter, jobId: string, updates: Partial<Job>, completionToken?: string): Promise<void> {
+  const applied = await backend.atomic([{ type: 'update', jobId, updates, completionToken }])
+  if (applied?.[0] === false) {
+    throw new ExyronError('UPDATE_REFUSED', `Job "${jobId}" was not updated: it does not exist or is no longer active under this claim`)
+  }
 }
 
 export function toError(err: unknown): Error {
@@ -165,7 +179,7 @@ export async function returnJobs(
   await Promise.all(jobs.map(async job => {
     const { completionToken } = job
     try {
-      const work = countAttempt
+      const work: Promise<unknown> = countAttempt
         ? backend.nack(job.id, { requeue: true, completionToken })
         : backend.atomic([
             { type: 'update', jobId: job.id, updates: { attempt: job.attempt - 1 }, completionToken },

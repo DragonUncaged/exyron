@@ -441,25 +441,25 @@ describe.skipIf(!POSTGRES_URL)('PostgresBackendAdapter – real Postgres', () =>
   })
 
   // 8. Ack without token
-  it('ack without token still completes the job', async () => {
+  it('ack without token is refused for a job that has one', async () => {
     const job = makeJob()
     await adapter.enqueue(job)
 
     const [dequeued] = await adapter.dequeue('default', 1)
     const result = await adapter.ack(dequeued!.id)
-    expect(result.alreadyCompleted).toBe(false)
+    expect(result.alreadyCompleted).toBe(true)
 
     const updated = await adapter.getJob(job.id)
-    expect(updated!.status).toBe('completed')
+    expect(updated!.status).toBe('active')
   })
 
   // 9. Nack requeue
   it('nack with requeue=true sets status to pending', async () => {
     const job = makeJob()
     await adapter.enqueue(job)
-    await adapter.dequeue('default', 1)
+    const [held] = await adapter.dequeue('default', 1)
 
-    await adapter.nack(job.id, { requeue: true })
+    await adapter.nack(job.id, { requeue: true, completionToken: held!.completionToken })
 
     const updated = await adapter.getJob(job.id)
     expect(updated!.status).toBe('pending')
@@ -470,9 +470,9 @@ describe.skipIf(!POSTGRES_URL)('PostgresBackendAdapter – real Postgres', () =>
   it('nack with deadLetter=true sets status to dead', async () => {
     const job = makeJob()
     await adapter.enqueue(job)
-    await adapter.dequeue('default', 1)
+    const [held] = await adapter.dequeue('default', 1)
 
-    await adapter.nack(job.id, { deadLetter: true, reason: 'too many retries' })
+    await adapter.nack(job.id, { deadLetter: true, reason: 'too many retries', completionToken: held!.completionToken })
 
     const updated = await adapter.getJob(job.id)
     expect(updated!.status).toBe('dead')
@@ -484,9 +484,9 @@ describe.skipIf(!POSTGRES_URL)('PostgresBackendAdapter – real Postgres', () =>
   it('nack with requeue=false sets status to failed', async () => {
     const job = makeJob()
     await adapter.enqueue(job)
-    await adapter.dequeue('default', 1)
+    const [held] = await adapter.dequeue('default', 1)
 
-    await adapter.nack(job.id, { requeue: false, reason: 'validation error' })
+    await adapter.nack(job.id, { requeue: false, reason: 'validation error', completionToken: held!.completionToken })
 
     const updated = await adapter.getJob(job.id)
     expect(updated!.status).toBe('failed')
@@ -497,10 +497,10 @@ describe.skipIf(!POSTGRES_URL)('PostgresBackendAdapter – real Postgres', () =>
   it('nack with delay sets run_at in the future', async () => {
     const job = makeJob()
     await adapter.enqueue(job)
-    await adapter.dequeue('default', 1)
+    const [held] = await adapter.dequeue('default', 1)
 
     const before = Date.now()
-    await adapter.nack(job.id, { requeue: true, delay: 5000 })
+    await adapter.nack(job.id, { requeue: true, delay: 5000, completionToken: held!.completionToken })
 
     const updated = await adapter.getJob(job.id)
     expect(updated!.status).toBe('pending')
@@ -509,12 +509,12 @@ describe.skipIf(!POSTGRES_URL)('PostgresBackendAdapter – real Postgres', () =>
   })
 
   // 13. Nack default
-  it('nack with no opts defaults to requeue', async () => {
+  it('nack with only a token defaults to requeue', async () => {
     const job = makeJob()
     await adapter.enqueue(job)
-    await adapter.dequeue('default', 1)
+    const [held] = await adapter.dequeue('default', 1)
 
-    await adapter.nack(job.id)
+    await adapter.nack(job.id, { completionToken: held!.completionToken })
 
     const updated = await adapter.getJob(job.id)
     expect(updated!.status).toBe('pending')
@@ -759,11 +759,11 @@ describe.skipIf(!POSTGRES_URL)('PostgresBackendAdapter – real Postgres', () =>
     const job2 = makeJob({ id: 'atomic-2' })
 
     await adapter.enqueue(job1)
-    await adapter.dequeue('default', 1)
+    const [held] = await adapter.dequeue('default', 1)
 
     await adapter.atomic([
       { type: 'enqueue', job: job2 },
-      { type: 'ack', jobId: 'atomic-1' },
+      { type: 'ack', jobId: 'atomic-1', completionToken: held!.completionToken },
     ])
 
     const stored1 = await adapter.getJob('atomic-1')
@@ -778,10 +778,10 @@ describe.skipIf(!POSTGRES_URL)('PostgresBackendAdapter – real Postgres', () =>
   it('atomic supports nack operations', async () => {
     const job = makeJob({ id: 'atomic-nack' })
     await adapter.enqueue(job)
-    await adapter.dequeue('default', 1)
+    const [held] = await adapter.dequeue('default', 1)
 
     await adapter.atomic([
-      { type: 'nack', jobId: 'atomic-nack', opts: { deadLetter: true, reason: 'atomic dead' } },
+      { type: 'nack', jobId: 'atomic-nack', opts: { deadLetter: true, reason: 'atomic dead', completionToken: held!.completionToken } },
     ])
 
     const updated = await adapter.getJob('atomic-nack')

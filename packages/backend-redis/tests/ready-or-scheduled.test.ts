@@ -27,10 +27,10 @@ describe.skipIf(!REDIS_URL)('Redis: a job waits to run now or to run later, neve
     it('hands out once a delayed retry that was retried again at once', async () => {
       const job = makeJob({ priority })
       await adapter.enqueue(job)
-      await adapter.dequeue('work', 1)
-      await adapter.nack(job.id, { delay: 60_000 })
+      const [held] = await adapter.dequeue('work', 1)
+      await adapter.nack(job.id, { delay: 60_000, completionToken: held!.completionToken })
 
-      await adapter.nack(job.id)
+      expect(await adapter.nack(job.id, { fromStatuses: ['pending'] })).toBe(true)
 
       expect(await adapter.pollScheduled(afterItsDueTime(), 10)).toEqual([])
       expect(ids(await adapter.dequeue('work', 5))).toEqual([job.id])
@@ -41,28 +41,29 @@ describe.skipIf(!REDIS_URL)('Redis: a job waits to run now or to run later, neve
       const job = makeJob({ priority })
       await adapter.enqueue(job)
 
-      await adapter.nack(job.id, { delay: 60_000 })
+      expect(await adapter.nack(job.id, { delay: 60_000, fromStatuses: ['pending'] })).toBe(true)
 
       expect(await adapter.dequeue('work', 5)).toEqual([])
       expect(await handedOut()).toEqual([job.id])
     })
 
-    it('holds a waiting job back when it is scheduled for later', async () => {
+    it('hands out once a waiting job that was to be scheduled as well', async () => {
       const job = makeJob({ priority })
       await adapter.enqueue(job)
 
-      await adapter.scheduleAt(job, new Date(Date.now() + 60_000))
+      await expect(adapter.scheduleAt(job, new Date(Date.now() + 60_000))).rejects.toMatchObject({ code: 'JOB_EXISTS' })
 
-      expect(await adapter.dequeue('work', 5)).toEqual([])
       expect(await handedOut()).toEqual([job.id])
     })
 
-    it.each(['enqueue', 'enqueueBulk'] as const)('hands out once a scheduled job that %s made ready', async how => {
+    it.each(['enqueue', 'enqueueBulk'] as const)('hands out once a scheduled job that %s adds again and a retry makes ready', async how => {
       const job = makeJob({ priority })
       await adapter.scheduleAt(job, new Date(Date.now() + 60_000))
 
-      if (how === 'enqueue') await adapter.enqueue(job)
-      else await adapter.enqueueBulk([job])
+      const again = how === 'enqueue' ? adapter.enqueue(job) : adapter.enqueueBulk([job])
+      await expect(again).rejects.toMatchObject({ code: 'JOB_EXISTS' })
+      expect(await adapter.dequeue('work', 5)).toEqual([])
+      expect(await adapter.nack(job.id, { fromStatuses: ['scheduled'] })).toBe(true)
 
       expect(await adapter.pollScheduled(afterItsDueTime(), 10)).toEqual([])
       expect(ids(await adapter.dequeue('work', 5))).toEqual([job.id])

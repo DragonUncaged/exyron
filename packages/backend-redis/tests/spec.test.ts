@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { build } from '../../../spec/build.mjs'
 import { fromVector, play, settleRedis, toVector } from '../../../spec/vectors.mjs'
 import { RedisBackendAdapter, deserializeJobFromHash, serializeJobToHash } from '../src/adapter.js'
-import { REDIS_URL, testArea } from './support.js'
+import { REDIS_URL, makeJob, testArea } from './support.js'
 
 const root = new URL('../../../', import.meta.url)
 const luaDirectory = new URL('spec/lua/', root)
@@ -66,6 +66,22 @@ describe.skipIf(!REDIS_URL)('Redis: the storage format in spec/, on a server', (
 
   beforeEach(() => { area = testArea() })
   afterEach(async () => { await area.close() })
+
+  it('refuses a direct nack without a token or source statuses', async () => {
+    const adapter = await area.adapter()
+    const job = makeJob()
+    await adapter.enqueue(job)
+    const [held] = await adapter.dequeue(job.queue, 1)
+    const lua = readFileSync(new URL('nackJob.lua', luaDirectory), 'utf8')
+    const key = `${area.prefix}:job:${job.id}`
+    const before = await area.raw.hgetall(key)
+    for (const statuses of [[], ['']]) {
+      expect(await area.raw.eval(lua, 2, key, `${area.prefix}:`, job.id, 'dead', '', '0', String(Date.now()), ...statuses)).toBe(0)
+    }
+    expect(await area.raw.hgetall(key)).toEqual(before)
+    expect(await area.raw.zscore(`${area.prefix}:${job.queue}:active`, job.id)).not.toBeNull()
+    expect(await adapter.ack(job.id, held!.completionToken)).toEqual({ alreadyCompleted: false })
+  })
 
   it.each(vectors)('stores: $name', async vector => {
     const windows = await play(await area.adapter(), vector)

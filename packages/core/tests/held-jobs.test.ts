@@ -67,6 +67,35 @@ describe('jobs held by this process', () => {
     ['without a handler', undefined, {}, { requeue: false, deadLetter: true, reason: 'No handler registered for job "work"' }],
   ]
   for (const runner of ['processNext', 'startWorker'] as const) {
+    it(`refuses identity and status updates before calling custom storage (${runner})`, async () => {
+      const active = new Map<string, string>()
+      const dequeue = backend.dequeue
+      backend.dequeue = async (queue, count) => {
+        const jobs = await dequeue(queue, count)
+        for (const job of jobs) active.set(job.id, job.completionToken)
+        return jobs
+      }
+      const ack = vi.fn<BackendAdapter['ack']>(async (id, token) => ({
+        alreadyCompleted: active.get(id) !== token || !active.delete(id),
+      }))
+      backend.ack = ack
+
+      const errors: unknown[] = []
+      q.handle('work', async ctx => {
+        for (const updates of [{ id: 'other', priority: 5 }, { queue: 'other' }, { status: 'pending' }] as const) {
+          await ctx.updateJob(updates).catch(error => { errors.push(error) })
+        }
+      })
+      const id = await q.enqueue('work', {})
+      if (runner === 'processNext') await q.processNext('work')
+      else q.startWorker('work', { concurrency: 1, pollInterval: 5 })
+      await until(() => ack.mock.calls.length > 0, 'the job is acknowledged')
+
+      expect(errors).toEqual(Array.from({ length: 3 }, () => expect.objectContaining({ code: 'INVALID_UPDATE' })))
+      expect(atomic).not.toHaveBeenCalled()
+      expect(active.size).toBe(0)
+    })
+
     for (const [path, handler, opts, expected] of paths) {
       it.each([false, true, undefined])(`handles nack result %s when ${path} (${runner})`, async applied => {
         const outcomes: string[] = []

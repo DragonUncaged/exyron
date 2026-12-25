@@ -84,6 +84,13 @@ describe('Exyron', () => {
     backend = makeMockBackend()
   })
 
+  it.each(['job', 'lock'])('refuses to start a worker for the reserved queue %s', name => {
+    expect(() => queue.startWorker(name)).toThrow(expect.objectContaining({
+      code: 'INVALID_QUEUE',
+      message: expect.stringContaining(`keys in Redis would be those of a ${name}`),
+    }))
+  })
+
   describe('use()', () => {
     it('registers plugins and is chainable', () => {
       const plugin1 = makeBackendPlugin(backend)
