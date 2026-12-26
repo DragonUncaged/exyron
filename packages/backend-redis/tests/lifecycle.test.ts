@@ -24,7 +24,12 @@ function tempPrefix() {
 
 async function openStorage() {
   const area = tempPrefix()
-  return { plugin: () => redis({ url: REDIS_URL!, keyPrefix: area.keyPrefix }), close: area.remove }
+  const spoil = async (id: string) => {
+    const client = new Redis(REDIS_URL!)
+    await client.hset(`${area.keyPrefix}:job:${id}`, 'payload', '{broken')
+    await client.quit()
+  }
+  return { plugin: () => redis({ url: REDIS_URL!, keyPrefix: area.keyPrefix }), spoil, close: area.remove }
 }
 
 describeLifecycle('Redis', openStorage, { skip: !REDIS_URL })
@@ -59,8 +64,7 @@ describe.skipIf(!REDIS_URL)('Redis: fetching ahead', () => {
     const backend = backendOf(q)
     expect(await backend.acquireLock('paused', 60_000, 'lease')).toBe(true)
     expect(await q.isPaused('lock')).toBe(false)
-    await q.pause('lock')
-    await q.resume('lock')
+    await expect(q.pause('lock')).rejects.toMatchObject({ code: 'INVALID_QUEUE' })
     expect(await backend.acquireLock('paused', 60_000, 'lease')).toBe(false)
 
     await q.enqueue('work', {}, { queue: 'paused' })

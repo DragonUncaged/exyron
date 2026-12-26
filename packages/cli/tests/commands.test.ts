@@ -737,7 +737,7 @@ it('connects and displays the same canonical Redis address with its password hid
     const result = await cli(['queues', '--json', '--store', 'REDIS://%61pp:p%40ss%2fword@redis.example.com:06380/2'])
     expect(result).toMatchObject({ code: 0, stderr: '' })
     const location = 'redis://app:p%40ss%2Fword@redis.example.com:6380/2'
-    expect(plugin).toHaveBeenCalledWith({ url: location })
+    expect(plugin).toHaveBeenCalledWith({ url: location, skipSchemaSetup: true })
     expect(JSON.parse(result.stdout).store).toBe(location.replace('p%40ss%2Fword', '***'))
     expect(result.stdout).not.toContain('p%40ss')
   } finally {
@@ -770,7 +770,7 @@ describe('replay reporting on SQLite', () => {
     backend = q.getExposed('backend') as unknown as BackendAdapter
     oldest = await backend.enqueue({ ...createJob('work', {}), createdAt: new Date(1) })
     newest = await backend.enqueue({ ...createJob('work', {}), createdAt: new Date(2) })
-    for (const id of [oldest, newest]) await backend.nack(id, { deadLetter: true })
+    for (const id of [oldest, newest]) await backend.nack(id, { deadLetter: true, fromStatuses: ['pending'] })
   })
 
   afterEach(async () => {
@@ -863,7 +863,7 @@ it.skipIf(POSTGRES.skip)('hides the password in the stack of a storage error tha
   await q.start()
   try {
     const backend = q.getExposed('backend') as unknown as BackendAdapter
-    await backend.nack(await backend.enqueue(createJob('work', {})), { deadLetter: true })
+    await backend.nack(await backend.enqueue(createJob('work', {})), { deadLetter: true, fromStatuses: ['pending'] })
     // A server that asks for no password takes any, and one that asks for one is named with it
     const url = new URL(area.store)
     if (!url.password) url.password = 'hunter2-s3cret'

@@ -37,6 +37,7 @@ q.use(offlineSync({
 |-------|------|
 | `offline:fallback` | Job buffered after remote failure |
 | `offline:auto-synced` | Background sync completed |
+| `offline:sync-error` | A buffered job could not be pushed. After a refusal for good, such as an ID that is taken, the job stays in the buffer and the push goes on |
 
 ## Exports
 

@@ -3,7 +3,9 @@ export { EventBus } from './event-bus.js'
 export { PluginRegistry } from './plugin-registry.js'
 export { MiddlewarePipeline } from './middleware-pipeline.js'
 export { WorkerPool } from './worker.js'
-export { createJob, generateId } from './job.js'
+export { createJob, generateId, checkJob, checkQueue, checkUpdates, isSameJob, jobExists, readJson } from './job.js'
+export { FormatGuard, FORMAT_CHECK_INTERVAL } from './format-guard.js'
+export type { FormatVersion } from './format-guard.js'
 export { defineJob } from './define-job.js'
 export type {
   JobDefinition,

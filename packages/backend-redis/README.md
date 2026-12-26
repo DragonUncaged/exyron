@@ -43,8 +43,9 @@ await q.enqueue('email.send', { to: 'alice@example.com', subject: 'Hello' })
 | `db` | `number` | `0` | Redis database number |
 | `url` | `string` | - | Full Redis connection URL |
 | `keyPrefix` | `string` | `'exyron'` | Redis namespace prefix |
+| `skipSchemaSetup` | `boolean` | `false` | Read and check the [format marker](../../spec/FORMAT.md#the-format-marker) and never write it. For a program that only looks at a store. |
 
-Every key and Pub/Sub channel starts with `<prefix>:`. A Redis ACL user restricted by pattern needs the keys `<prefix>:*` and the channels `<prefix>:*`, and nothing else. See [Key Layout](#key-layout).
+Every key and Pub/Sub channel starts with `<prefix>:`. A Redis ACL user restricted by pattern needs the keys `<prefix>:*` and the channels `<prefix>:*`, and nothing else. The [storage format](../../spec/FORMAT.md#redis-keys) lists them.
 
 ## Architecture
 
@@ -57,7 +58,7 @@ The Redis backend uses a hybrid data model designed for throughput:
 
 ### Order
 
-Redis claims jobs of one priority in the order they became ready. With several workers, a later job can start and finish before an earlier job another worker has claimed but has yet to start. Enqueue, immediate retry, and delayed promotion each give a job a new position behind the jobs already waiting at that priority. When a NACK includes a completion token, it applies only to that active claim. Pass the original token as `nack(jobId, { completionToken })` when replaying a worker request. Manual retries and dead-letter replays use a status guard. A NACK with neither guard applies unconditionally. Delayed jobs promoted at the same due time enter the ready queue in the order they were scheduled, including across promotion batches. Hand-backs from pause, shutdown, and recovery keep the job's original position even when they happen in separate calls.
+Redis claims jobs of one priority in the order they became ready. With several workers, a later job can start and finish before an earlier job another worker has claimed but has yet to start. Enqueue, immediate retry, and delayed promotion each give a job a new position behind the jobs already waiting at that priority. When a NACK includes a completion token, it applies only to that active claim. Pass the original token as `nack(jobId, { completionToken })` when replaying a worker request. Manual retries and dead-letter replays name the states they act on instead. A NACK with neither is refused for a job that was claimed under a token. Delayed jobs promoted at the same due time enter the ready queue in the order they were scheduled, including across promotion batches. Hand-backs from pause, shutdown, and recovery keep the job's original position even when they happen in separate calls.
 
 ### Blocking Dequeue (BRPOPLPUSH)
 
@@ -65,82 +66,25 @@ The scripts require Redis 6.0.6 or later because activation uses LPOS. [Redis co
 
 The adapter checks both ready sources before waiting. If neither has a job, a dedicated connection waits on BRPOPLPUSH and parks the next list job in the processing list. Activation checks whether a job in the sorted set should go first and keeps the parked job recoverable until it is active or back in the queue. Only jobs entering the ready list wake a blocked connection. If a wait times out, the adapter checks both sources again, so a job waiting in the sorted set can be picked up without a list arrival.
 
-### Hash Field Packing
+### Storage Format
 
-Each job is stored as a Redis hash with 14 fields when it is enqueued (down from ~30):
+Each job is stored as one Redis hash with 14 fields when it is enqueued. The fields that the scripts need are fields of their own, and the rest is packed into one JSON field. This reduces the memory per job and the number of fields the scripts read and write.
 
-- **Hot fields** (individual hash fields): `id`, `queue`, `name`, `payload`, `status`, `priority`, `attempt`, `max_retries`, `completion_token`, `created_at`, `started_at`, `completed_at`, `_arrival`
-- **Cold fields** (packed into `_ext` JSON blob): backoff settings, workflow IDs, tenant IDs, trace IDs, schema version, metadata, deadlines, cron expressions, and the run time, result and error a job is enqueued with
+Enqueue, claim, acknowledge, retry and recovery run as Lua scripts, so no other client can act in the middle of one. Acknowledging a job and claiming the next one is a single call, which reduces the round trips per job from 3 to 2.
 
-This reduces memory per job and the number of fields Lua scripts need to read/write.
-
-What is recorded about a job later gets a field of its own, because a script cannot rewrite the `_ext` blob: `result` (JSON) on ack, `error` (JSON) on a failed, dead or retried job, `run_at` (milliseconds, or empty once a retry no longer waits) on a retry or when the job is scheduled, and `result`, `error` and `meta` from `ctx.updateJob()`. A reader takes such a field when it is set and the value in `_ext` otherwise. The hash keeps `_arrival` while the job is ready or held. A delayed job also stores `_scheduled_member` while it waits for promotion. A job waits in the ready sources or in the scheduled set, never in both: a retry or an enqueue that makes a scheduled job ready takes it out of the scheduled set, and scheduling or delaying a waiting job takes it out of the ready sources.
-
-### Lua Scripts
-
-All critical operations are implemented as atomic Lua scripts:
-
-- **DEQUEUE_SCRIPT** -- Take N job IDs, in priority and arrival order and activate them atomically.
-- **ACTIVATE_SCRIPT** -- Activate or put back the parked job before removing its ID from processing.
-- **ACK_AND_FETCH_SCRIPT** -- Ack the current job AND dequeue the next in a single call (reduces per-job round-trips from 3 to 2).
-- **RETURN_JOBS_SCRIPT** -- Put jobs this worker still holds back in the queue, on shutdown or when the queue is paused.
-- **NACK_SCRIPT** -- Handles requeue (immediate or delayed), dead-letter, and fail in one call. Pass a JSON array of allowed current statuses in `ARGV[6]`, or an empty string to allow any status. Omit `ARGV[7]` when there is no completion token. A supplied token must be nonempty and match the active job's token. A missing job or a failed check returns `0` without a change.
-- **ENQUEUE_SCRIPT** -- Store a queue batch and reserve consecutive arrival numbers before recording jobs. Large batches run in chunks in the same pipeline. `KEYS[7]` is the key prefix, `<prefix>:`. The script that stores a single job takes the same seventh key. Both use it, and the schedule script uses the prefix it already took, to keep the dead sets right: a job stored under the ID of a dead record takes that ID out of `<prefix>:<queue>:dead` of the queue the dead record was in. Nothing more runs for an ID that has no record yet.
-- **POLL_SCHEDULED_SCRIPT** -- Move due jobs from the scheduled sorted set to the ready list or the priority sorted set.
-- **CONFIRM_HELD_SCRIPT** -- Record that this process still holds its jobs.
-- **RECOVER_STALE_SCRIPT** -- Put back the jobs of workers that are gone.
-
-### Key Layout
-
-`<prefix>` is `keyPrefix` and `<queue>` a queue name.
-
-| Key | Type | Holds |
-|-----|------|-------|
-| `<prefix>:job:<id>` | hash | One job |
-| `<prefix>:<queue>:ready` | list | IDs of jobs that entered ready at priority zero. The oldest is at the right end |
-| `<prefix>:<queue>:priority` | sorted set | Jobs with nonzero priority and returned jobs. Score is negated priority and each member is a 19-digit arrival number followed by a colon and the job ID |
-| `<prefix>:<queue>:seq` | string | Counter that numbers arrivals into both ready sources |
-| `<prefix>:<queue>:active` | sorted set | IDs of jobs handed out; the score is when their holder last confirmed them (Redis server time, ms) |
-| `<prefix>:<queue>:processing` | list | IDs a blocking fetch has popped and not yet activated |
-| `<prefix>:<queue>:dead` | sorted set | IDs of dead-lettered jobs, scored by time. A job leaves it when it is replayed, retried or purged, or when a job is stored again under its ID |
-| `<prefix>:<queue>:events`, `<prefix>:<queue>:events:stream` | channel, stream | Completion and failure events |
-| `<prefix>:scheduled` | sorted set | Delayed jobs of all queues, scored by due time with a 19-digit scheduling sequence before each job ID |
-| `<prefix>:scheduled-seq` | string | Counter shared by initial scheduling and delayed retries |
-| `<prefix>:paused` | set | Names of the paused queues |
-| `<prefix>:queues` | set | Names of the queues that have held a job |
-| `<prefix>:lock:<name>` | string | The token for the current lease |
-
-Changes from earlier layouts, which this version does not read: `ready` was pushed and popped at the same end; `active` was a plain set and each job hash had a `_started_ms` field; the pause flag was a key per queue outside the prefix (`<encoded prefix>/paused/<encoded queue>`); `seq` did not exist; a lock held `1`; the priority and scheduled sets used bare job IDs and there was no scheduled counter. Empty the queues, or start from an empty key space, before switching.
+The [storage format](../../spec/FORMAT.md) describes every key, field and script. The scripts themselves are in [`spec/lua`](../../spec/lua). Early versions used [other layouts](../../spec/FORMAT.md#earlier-layouts), which this version does not read: empty the queues, or start from an empty key space, before switching.
 
 ### Queue Names and Counts
 
-`<prefix>:queues` is what `listQueues()` returns. The members are queue names as given, without the prefix. No queue, job or lock name can produce this key, as with `<prefix>:paused`.
+`listQueues()` returns the names of the queues that have held a job. A queue stays listed after its last job is gone. A queue that only holds a pause is not listed. A key space written before the names were kept lists a queue once a job is scheduled into it, or once its name is added by hand with `SADD <prefix>:queues <name>`.
 
-A name is added inside the scripts that store a job, with no extra round trip:
-
-- The enqueue scripts add the job's `queue` name after first raising the arrival counter `<prefix>:<queue>:seq`. If registration fails, the script restores the counter to zero so the next enqueue can try again.
-- The schedule script adds the name its caller passes, and nothing when the caller passes an empty string. An adapter passes the name until one of its own calls for that queue has succeeded, so each connected process adds a queue once.
-
-Nothing removes a name: a queue stays listed after its last job is gone. A queue that only holds a pause is not in the set. A key space written before the set existed lists a queue once it is scheduled into, or once its name is added by hand with `SADD <prefix>:queues <name>`.
-
-The Redis user needs permission to run set commands on `<prefix>:queues`.
-
-`countJobs(queue)` reads sizes only, in one round trip:
-
-| State | Count |
-|-------|-------|
-| `pending` | `LLEN <queue>:ready` + `ZCARD <queue>:priority` + `LLEN <queue>:processing` |
-| `active` | `ZCARD <queue>:active` |
-| `dead` | `ZCARD <queue>:dead` |
-
-`scheduled`, `completed` and `failed` are left out. Delayed jobs of all queues share `<prefix>:scheduled`, whose members do not name their queue, and completed and failed jobs are in no structure of their queue. A retry that waits for its delay has status `pending` and sits in `<prefix>:scheduled`, so it is not counted until it is promoted. In a key space written by an earlier version, `<queue>:dead` may still hold the IDs of jobs that were replayed before replay removed them.
+`countJobs(queue)` returns `pending`, `active` and `dead`, read from the sizes of the queue's own structures in one round trip. `scheduled`, `completed` and `failed` are left out, because Redis cannot count them without reading the jobs. A retry that waits for its delay has status `pending`, but it is not counted until it is promoted. In a key space written by an earlier version, the dead count may still include jobs that were replayed before replay removed them.
 
 ### Listings
 
 Redis has no index of jobs by queue and state, so `listJobs(filter)` reads every job record under the prefix and filters them in the process, whatever `filter.limit` is. The limit bounds the jobs returned and the job records held in memory. It does not bound the read.
 
-- One `SCAN` pass matches `<prefix>:job:*` and asks for hashes only (`TYPE hash`). `*`, `?`, `[`, `]` and the backslash in the prefix are escaped, so a prefix matches as it is written.
-- A hash is taken as a job record only when its `id` field is the ID its key ends in. The keys of a queue named `job`, such as `<prefix>:job:seq`, and the records of a key space nested under `<prefix>:job` are passed over.
+- A prefix matches as it is written: `*`, `?` and `[` in it stand for themselves.
 - `SCAN` may return a key more than once while the key space changes. A listing remembers one key per matching job so that each job counts once and takes one place in the page. This memory grows with the number of matches even with a limit.
 
 `countJobs(queue)` and `listQueues()` read no job records.

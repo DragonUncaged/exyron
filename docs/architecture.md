@@ -192,10 +192,11 @@ The event bus provides decoupled communication between the kernel, plugins, and 
 | `queue:paused` | `{ queue }` | Queue paused, here or noticed by a worker here |
 | `queue:resumed` | `{ queue }` | Queue resumed, here or noticed by a worker here |
 | `queue:fetch-error` | `{ queue, error }` | A worker could not fetch jobs. It tries again after a second |
+| `storage:format-mismatch` | `{ error }` | The open store now holds [another major version of the storage format](deployment.md#storage-format-mismatch). Nothing more is added or claimed |
 | `job:enqueued` | `{ jobId, queue, name }` | Job persisted |
 | `job:started` | `{ jobId, queue, name }` | Job dequeued, about to process |
-| `job:storage-error` | `{ jobId, queue, error }` | Job storage operation failed outside shutdown |
-| `job:completed` | `{ jobId, queue, name, result }` | Handler succeeded |
+| `job:storage-error` | `{ jobId, queue, error }` | Job storage operation failed outside shutdown, or the storage refused the completion because the job is no longer active under this claim (error code `COMPLETION_REFUSED`) |
+| `job:completed` | `{ jobId, queue, name, result }` | Handler succeeded and the storage accepted the completion |
 | `job:failed` | `{ jobId, queue, name, error }` | Handler threw, or ran past `timeout` |
 | `job:retry` | `{ jobId, queue, name, attempt, delay, error }` | Job requeued for retry |
 | `job:dead` | `{ jobId, queue, name, error, attempt }` | Job moved to dead letter |
@@ -286,7 +287,7 @@ interface BackendAdapter {
   acquireLock(key: string, ttlMs: number, token: string): Promise<boolean>
   releaseLock(key: string, token: string): Promise<void>
 
-  atomic(ops: AtomicOp[]): Promise<void>
+  atomic(ops: AtomicOp[]): Promise<boolean[] | void>
 }
 ```
 

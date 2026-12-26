@@ -136,26 +136,26 @@ describe('SQLiteBackendAdapter', () => {
     expect(updated!.status).toBe('active')
   })
 
-  // 7. Ack without token: still works
-  it('ack without token still completes the job', async () => {
+  // 7. Ack without token
+  it('ack without token is refused for a job that has one', async () => {
     const job = makeJob()
     await adapter.enqueue(job)
 
     const [dequeued] = await adapter.dequeue('default', 1)
     const result = await adapter.ack(dequeued!.id)
-    expect(result.alreadyCompleted).toBe(false)
+    expect(result.alreadyCompleted).toBe(true)
 
     const updated = await adapter.getJob(job.id)
-    expect(updated!.status).toBe('completed')
+    expect(updated!.status).toBe('active')
   })
 
   // 8. Nack requeue: nacks with requeue=true -> status back to pending
   it('nack with requeue=true sets status to pending', async () => {
     const job = makeJob()
     await adapter.enqueue(job)
-    await adapter.dequeue('default', 1)
+    const [held] = await adapter.dequeue('default', 1)
 
-    await adapter.nack(job.id, { requeue: true })
+    await adapter.nack(job.id, { requeue: true, completionToken: held!.completionToken })
 
     const updated = await adapter.getJob(job.id)
     expect(updated!.status).toBe('pending')
@@ -166,9 +166,9 @@ describe('SQLiteBackendAdapter', () => {
   it('nack with deadLetter=true sets status to dead', async () => {
     const job = makeJob()
     await adapter.enqueue(job)
-    await adapter.dequeue('default', 1)
+    const [held] = await adapter.dequeue('default', 1)
 
-    await adapter.nack(job.id, { deadLetter: true, reason: 'too many retries' })
+    await adapter.nack(job.id, { deadLetter: true, reason: 'too many retries', completionToken: held!.completionToken })
 
     const updated = await adapter.getJob(job.id)
     expect(updated!.status).toBe('dead')
@@ -180,9 +180,9 @@ describe('SQLiteBackendAdapter', () => {
   it('nack with requeue=false sets status to failed', async () => {
     const job = makeJob()
     await adapter.enqueue(job)
-    await adapter.dequeue('default', 1)
+    const [held] = await adapter.dequeue('default', 1)
 
-    await adapter.nack(job.id, { requeue: false, reason: 'validation error' })
+    await adapter.nack(job.id, { requeue: false, reason: 'validation error', completionToken: held!.completionToken })
 
     const updated = await adapter.getJob(job.id)
     expect(updated!.status).toBe('failed')
@@ -194,10 +194,10 @@ describe('SQLiteBackendAdapter', () => {
   it('nack with delay sets run_at in the future', async () => {
     const job = makeJob()
     await adapter.enqueue(job)
-    await adapter.dequeue('default', 1)
+    const [held] = await adapter.dequeue('default', 1)
 
     const before = Date.now()
-    await adapter.nack(job.id, { requeue: true, delay: 5000 })
+    await adapter.nack(job.id, { requeue: true, delay: 5000, completionToken: held!.completionToken })
 
     const updated = await adapter.getJob(job.id)
     expect(updated!.status).toBe('pending')
@@ -373,11 +373,11 @@ describe('SQLiteBackendAdapter', () => {
     const job2 = makeJob({ id: 'atomic-2' })
 
     await adapter.enqueue(job1)
-    await adapter.dequeue('default', 1) // marks job1 as active
+    const [held] = await adapter.dequeue('default', 1) // marks job1 as active
 
     await adapter.atomic([
       { type: 'enqueue', job: job2 },
-      { type: 'ack', jobId: 'atomic-1' },
+      { type: 'ack', jobId: 'atomic-1', completionToken: held!.completionToken },
     ])
 
     const stored1 = await adapter.getJob('atomic-1')
@@ -499,12 +499,12 @@ describe('SQLiteBackendAdapter', () => {
   })
 
   // 31. Nack default behavior (no opts) = requeue
-  it('nack with no opts defaults to requeue', async () => {
+  it('nack with only a token defaults to requeue', async () => {
     const job = makeJob()
     await adapter.enqueue(job)
-    await adapter.dequeue('default', 1)
+    const [held] = await adapter.dequeue('default', 1)
 
-    await adapter.nack(job.id)
+    await adapter.nack(job.id, { completionToken: held!.completionToken })
 
     const updated = await adapter.getJob(job.id)
     expect(updated!.status).toBe('pending')
@@ -530,10 +530,10 @@ describe('SQLiteBackendAdapter', () => {
   it('atomic supports nack operations', async () => {
     const job = makeJob({ id: 'atomic-nack' })
     await adapter.enqueue(job)
-    await adapter.dequeue('default', 1)
+    const [held] = await adapter.dequeue('default', 1)
 
     await adapter.atomic([
-      { type: 'nack', jobId: 'atomic-nack', opts: { deadLetter: true, reason: 'atomic dead' } },
+      { type: 'nack', jobId: 'atomic-nack', opts: { deadLetter: true, reason: 'atomic dead', completionToken: held!.completionToken } },
     ])
 
     const updated = await adapter.getJob('atomic-nack')
@@ -650,17 +650,14 @@ describe('SQLiteBackendAdapter', () => {
     expect(byCreatedAsc.data[2]!.id).toBe('sort-3')
   })
 
-  // 40. Ack already completed job without token
-  it('ack without token on already completed job still returns alreadyCompleted=false', async () => {
+  // 40. Ack already completed job
+  it('ack of an already completed job is refused, with its token and without', async () => {
     const job = makeJob()
     await adapter.enqueue(job)
-    await adapter.dequeue('default', 1)
+    const [held] = await adapter.dequeue('default', 1)
 
-    // First ack
-    await adapter.ack(job.id)
-    // Second ack without token (still updates, returns false because there are changes)
-    const result = await adapter.ack(job.id)
-    // The UPDATE will match the row (no token check) so changes > 0
-    expect(result.alreadyCompleted).toBe(false)
+    expect(await adapter.ack(job.id, held!.completionToken)).toEqual({ alreadyCompleted: false })
+    expect(await adapter.ack(job.id, held!.completionToken)).toEqual({ alreadyCompleted: true })
+    expect(await adapter.ack(job.id)).toEqual({ alreadyCompleted: true })
   })
 })

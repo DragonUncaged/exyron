@@ -84,6 +84,13 @@ describe('Exyron', () => {
     backend = makeMockBackend()
   })
 
+  it.each(['job', 'lock'])('refuses to start a worker for the reserved queue %s', name => {
+    expect(() => queue.startWorker(name)).toThrow(expect.objectContaining({
+      code: 'INVALID_QUEUE',
+      message: expect.stringContaining(`keys in Redis would be those of a ${name}`),
+    }))
+  })
+
   describe('use()', () => {
     it('registers plugins and is chainable', () => {
       const plugin1 = makeBackendPlugin(backend)
@@ -730,5 +737,63 @@ describe('Exyron', () => {
 
       expect(gotBackend).toBe(backend)
     })
+  })
+})
+
+describe('A store that turns out to hold another major version of the format', () => {
+  function setUp() {
+    const backend = makeMockBackend()
+    let report!: (error: Error) => void
+    backend.onFormatMismatch = listener => { report = listener }
+    const q = new Exyron()
+    q.use(makeBackendPlugin(backend))
+    const events: unknown[] = []
+    q.events.on('storage:format-mismatch', event => { events.push(event.data) })
+    return { q, backend, events, report: (error: Error) => report(error) }
+  }
+
+  it('gets no more claims, and the queue goes on until it is stopped', async () => {
+    const { q, backend, events, report } = setUp()
+    q.handle('work', async () => {})
+    await q.start()
+    await q.enqueue('work', 1)
+    const error = new Error('another version')
+    report(error)
+    expect(events).toEqual([{ error }])
+    await expect(q.processNext('work')).rejects.toBe(error)
+    q.startWorker('work', { pollInterval: 5 })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(backend.dequeue).not.toHaveBeenCalled()
+    expect(q.isRunning).toBe(true)
+
+    // The next connection has checked the store anew
+    await q.stop()
+    await q.start()
+    expect(await q.processNext('work')).toBe(true)
+    await q.stop()
+  })
+
+  it('is refused to a plugin that fetches jobs for other processes', async () => {
+    const { q, backend, report } = setUp()
+    let kernel!: Kernel
+    q.use({ name: 'remote', version: '1.0.0', init: api => { kernel = api } })
+    await q.start()
+    const error = new Error('another version')
+    report(error)
+    await expect(kernel.fetchJobs('work', 1)).rejects.toBe(error)
+    expect(backend.dequeue).not.toHaveBeenCalled()
+    await q.stop()
+  })
+
+  it('need not be told by a custom store: the member is optional', async () => {
+    const backend = makeMockBackend()
+    expect(backend.onFormatMismatch).toBeUndefined()
+    const q = new Exyron()
+    q.use(makeBackendPlugin(backend))
+    q.handle('work', async () => {})
+    await q.start()
+    await q.enqueue('work', 1)
+    expect(await q.processNext('work')).toBe(true)
+    await q.stop()
   })
 })

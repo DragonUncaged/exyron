@@ -94,6 +94,30 @@ describe('hiding the password', () => {
     expect(withoutSecrets('password=hunter2 refused', target)).toBe('password=*** refused')
   })
 
+  it('leaves the name of the Redis host whole when the password is part of it', () => {
+    const target = parseStore('redis://app:cache@my-cache.example.com:6380')
+    expect(withoutSecrets('getaddrinfo ENOTFOUND my-cache.example.com', target)).toBe('getaddrinfo ENOTFOUND my-cache.example.com')
+    expect(withoutSecrets('connect ECONNREFUSED 127.0.0.1:6380', parseStore('redis://:127@127.0.0.1:6380'))).toBe('connect ECONNREFUSED 127.0.0.1:6380')
+    expect(withoutSecrets('connect ECONNREFUSED ::1:6380', parseStore('redis://:1@[::1]:6380'))).toBe('connect ECONNREFUSED ::1:6380')
+  })
+
+  it('still hides the password everywhere else, however it and the host overlap', () => {
+    const target = parseStore('redis://app:cache@my-cache.example.com:6380')
+    expect(withoutSecrets('sent cache to my-cache.example.com, got cache', target)).toBe('sent *** to my-cache.example.com, got ***')
+    expect(withoutSecrets('tried redis://app:cache@my-cache.example.com twice', target)).toBe('tried redis://app:***@my-cache.example.com twice')
+    // Another name around it is not the host
+    expect(withoutSecrets('not-my-cache.example.com my-cache.example.com.cache', target)).toBe('not-my-***.example.com my-***.example.com.***')
+
+    const same = parseStore('redis://:queue-host@queue-host:6380')
+    expect(withoutSecrets('redis://:queue-host@queue-host:6380/1 password=queue-host', same)).toBe('redis://:***@queue-host:6380/1 password=***')
+    const longer = parseStore('redis://:s3-queue-host-x@queue-host:6380')
+    expect(withoutSecrets('ERR s3-queue-host-x at queue-host', longer)).toBe('ERR *** at queue-host')
+    const spaced = parseStore('redis://:at%20queue-host%20now@queue-host:6380')
+    expect(withoutSecrets('sent at queue-host now', spaced)).toBe('sent ***')
+    const after = parseStore('redis://:queue-host%20now@queue-host:6380')
+    expect(withoutSecrets('sent queue-host now', after)).toBe('sent ***')
+  })
+
   it('leaves alone a word that only happens to equal the password', () => {
     // A user, a database and a password of the same name are common on a test server
     const target = parseStore('postgres://exyron:exyron@localhost:5433/exyron')

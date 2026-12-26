@@ -29,6 +29,8 @@ vi.mock('ioredis', async () => {
 
       defineCommand(): void {}
 
+      async get(): Promise<string> { return '{"major":1,"minor":0}' }
+
       async claimJobs(): Promise<[]> { return [] }
 
       async quit(): Promise<void> {}

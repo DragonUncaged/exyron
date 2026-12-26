@@ -23,7 +23,7 @@ import type {
 import { EventBus } from './event-bus.js'
 import { PluginRegistry } from './plugin-registry.js'
 import { MiddlewarePipeline } from './middleware-pipeline.js'
-import { createJob } from './job.js'
+import { checkQueue, createJob } from './job.js'
 import { createContext } from './context.js'
 import {
   captureOpts,
@@ -41,7 +41,9 @@ import {
   QueueGate,
   RunningJobs,
   STORAGE_GRACE,
+  applyUpdate,
   mergeStopResults,
+  reportRefusedCompletion,
   sleepUntilAborted,
   stopLimit,
   toError,
@@ -76,6 +78,8 @@ export class Exyron {
   private readonly workerDeadlines = new Map<WorkerPool, number>()
   private startup: { controller: AbortController; work: Promise<void> } | undefined
   private readonly signalCleanups = new Set<() => void>()
+  /** Set once the open store has turned out to hold another major version of the storage format */
+  private formatMismatch: Error | undefined
 
   get isRunning(): boolean {
     return this.runningState
@@ -143,6 +147,7 @@ export class Exyron {
       getBackend: () => this.getBackend(),
       fetchJobs: async (queue, count) => {
         const backend = this.getBackend()
+        if (this.formatMismatch) throw this.formatMismatch
         const gate = this.queueGate(queue)
         if (gate.pausedInStorage) await this.checkPause(queue, backend)
         return await this.inlineJobs.fetch(queue, gate, () => backend.dequeue(queue, count), jobs => jobs) ?? []
@@ -150,7 +155,10 @@ export class Exyron {
       expose: (namespace: string, api: Record<string, unknown>) => {
         this.exposed.set(namespace, api)
         if (namespace === 'backend') {
-          this.backend = api as unknown as BackendAdapter
+          const backend = this.backend = api as unknown as BackendAdapter
+          backend.onFormatMismatch?.(error => {
+            if (this.backend === backend) this.refuseStore(error)
+          })
         }
       },
       getExposed: (namespace: string) => {
@@ -310,6 +318,7 @@ export class Exyron {
     }
 
     await this.backend.connect()
+    this.formatMismatch = undefined
     if (signal.aborted) return
     if (!this.stopPromise) {
       for (const gate of this.gates.values()) gate.setStopping(false)
@@ -490,10 +499,25 @@ export class Exyron {
     let gate = this.gates.get(queue)
     if (!gate) {
       gate = new QueueGate()
-      gate.setStopping(this.stopPromise !== null)
+      gate.setStopping(this.stopPromise !== null || this.formatMismatch !== undefined)
       this.gates.set(queue, gate)
     }
     return gate
+  }
+
+  /**
+   * The open store holds another major version of the storage format. Claim nothing more and hand
+   * back what has not started. Running jobs finish, and the process goes on.
+   */
+  private refuseStore(error: Error): void {
+    this.formatMismatch = error
+    if (!this.stopPromise) {
+      for (const [queue, gate] of this.gates) {
+        gate.setStopping(true)
+        void this.returnPausedJobs(queue)
+      }
+    }
+    this.eventBus.emit('storage:format-mismatch', { error })
   }
 
   private returnPausedJobs(queue: string) {
@@ -537,6 +561,7 @@ export class Exyron {
     const ctx = createContext(job, 'enqueue', {
       enqueue: (n, p, o) => this.enqueue(n, p, o),
       updateJob: async (id, updates) => {
+        // The storage takes no update for a job that is not stored yet: it is stored with this one
         await backend.atomic([{ type: 'update', jobId: id, updates }])
         Object.assign(job, updates)
       },
@@ -587,6 +612,7 @@ export class Exyron {
    */
   async processNext(queue: string): Promise<boolean> {
     const backend = this.getBackend()
+    if (this.formatMismatch) throw this.formatMismatch
     const gate = this.queueGate(queue)
     if (gate.pausedInStorage) await this.checkPause(queue, backend)
     const run = await this.inlineJobs.fetch(queue, gate, () => backend.dequeue(queue, 1),
@@ -624,7 +650,7 @@ export class Exyron {
       signal: run.signal,
       updateJob: async (id, updates) => {
         run.assertHeld()
-        await backend.atomic([{ type: 'update', jobId: id, updates, completionToken }])
+        await applyUpdate(backend, id, updates, completionToken)
         run.assertHeld()
       },
     })
@@ -682,7 +708,11 @@ export class Exyron {
         return true
       }
 
-      await backend.ack(job.id, completionToken, resultJson)
+      const ackResult = await backend.ack(job.id, completionToken, resultJson)
+      if (ackResult?.alreadyCompleted) {
+        reportRefusedCompletion(this.eventBus, job)
+        return true
+      }
       this.eventBus.emit('job:completed', {
         jobId: job.id,
         completionToken,
@@ -774,6 +804,7 @@ export class Exyron {
    * Uses blocking reads (BRPOPLPUSH) for Redis, polling for other backends.
    */
   startWorker(queue: string, opts: WorkerOpts = {}): void {
+    checkQueue(queue)
     if (this.stopPromise) {
       throw new ExyronError('STOPPED', `Cannot start a worker for queue "${queue}" after stop(); call start() first`)
     }

@@ -15,7 +15,12 @@ function tempDb() {
 
 async function openStorage() {
   const db = tempDb()
-  return { plugin: () => sqlite({ path: db.path }), close: async () => db.remove() }
+  const spoil = async (id: string) => {
+    const raw = new Database(db.path)
+    raw.prepare("UPDATE jobs SET payload = '{broken' WHERE id = ?").run(id)
+    raw.close()
+  }
+  return { plugin: () => sqlite({ path: db.path }), spoil, close: async () => db.remove() }
 }
 
 describeLifecycle('SQLite', openStorage)
@@ -60,7 +65,7 @@ it('does not report replaying a job deleted after the retry reads it', async () 
   try {
     const backend = backendOf(q)
     const id = await q.enqueue('work', {})
-    await backend.nack(id, { deadLetter: true })
+    await backend.nack(id, { deadLetter: true, fromStatuses: ['pending'] })
     const replayed = vi.fn()
     q.events.on('job:replayed', replayed)
     const nack = backend.nack.bind(backend)

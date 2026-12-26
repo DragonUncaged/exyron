@@ -132,7 +132,7 @@ describe('Backpressure Plugin Integration', () => {
 
     q.use(sqlite({ path: ':memory:' }))
     q.use(plugin)
-    q.handle('job', async () => ({}))
+    q.handle('task', async () => ({}))
     await q.start()
 
     q.events.on('backpressure:pressure', () => events.push('pressure'))
@@ -143,7 +143,7 @@ describe('Backpressure Plugin Integration', () => {
     expect(events).toContain('pressure')
 
     // Enqueue a job — guard should fire the pressure event again
-    const id = await q.enqueue('job', {})
+    const id = await q.enqueue('task', {})
     expect(id).toBeTruthy()
   })
 
@@ -160,7 +160,7 @@ describe('Backpressure Plugin Integration', () => {
 
     q.use(sqlite({ path: ':memory:' }))
     q.use(plugin)
-    q.handle('job', async () => ({}))
+    q.handle('task', async () => ({}))
     await q.start()
 
     q.events.on('backpressure:critical', () => events.push('critical'))
@@ -181,7 +181,7 @@ describe('Backpressure Plugin Integration', () => {
 
     q.use(sqlite({ path: ':memory:' }))
     q.use(plugin)
-    q.handle('job', async () => ({}))
+    q.handle('task', async () => ({}))
     await q.start()
 
     q.events.on('backpressure:healthy', () => events.push('healthy'))
@@ -204,7 +204,7 @@ describe('Backpressure Plugin Integration', () => {
 
     q.use(sqlite({ path: ':memory:' }))
     q.use(plugin)
-    q.handle('job', async () => ({}))
+    q.handle('task', async () => ({}))
     await q.start()
 
     await plugin.updateMetrics({ queueDepth: 10 })
@@ -223,7 +223,7 @@ describe('Backpressure Plugin Integration', () => {
 
     q.use(sqlite({ path: ':memory:' }))
     q.use(plugin)
-    q.handle('job', async () => ({}))
+    q.handle('task', async () => ({}))
     await q.start()
 
     await plugin.updateMetrics({ queueDepth: 25 })
@@ -249,7 +249,7 @@ describe('Backpressure Plugin Integration', () => {
 
     q.use(sqlite({ path: ':memory:' }))
     q.use(plugin)
-    q.handle('job', async () => ({}))
+    q.handle('task', async () => ({}))
     await q.start()
 
     await plugin.updateMetrics({ queueDepth: 10 })
@@ -268,7 +268,7 @@ describe('Backpressure Plugin Integration', () => {
 
     q.use(sqlite({ path: ':memory:' }))
     q.use(plugin)
-    q.handle('job', async () => ({}))
+    q.handle('task', async () => ({}))
     await q.start()
 
     await plugin.updateMetrics({ queueDepth: 10 }) // PRESSURE → concurrency = 1

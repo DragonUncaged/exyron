@@ -362,6 +362,26 @@ See [`examples/18-graceful-shutdown`](../examples/18-graceful-shutdown/index.ts)
 
 ---
 
+## Storage Format Mismatch
+
+Every store says which version of the [storage format](../spec/FORMAT.md) it holds. If the major version is not the one your version of Exyron uses, `q.start()` fails with the code `FORMAT_MISMATCH` and changes nothing the store holds:
+
+```
+[FORMAT_MISMATCH] The store holds format 2.0, and this version of Exyron uses format 1.0
+```
+
+A running process looks again every 20 seconds. If the store has been upgraded meanwhile, the process keeps running and emits `storage:format-mismatch` once. Its workers start no more jobs, the jobs that run finish and are stored, and `enqueue` fails with the same code. A call already under way at that moment may still finish. A repeating cron job that finishes then cannot store its next run.
+
+What to do:
+
+- **The store holds the higher version.** Run a version of Exyron that uses that format, and restart every process that shares the store.
+- **The store holds the lower version.** Do not start this version on it yet: run the version that filled the store, or use an empty store.
+- **The marker cannot be read.** Something other than Exyron wrote to it. Check that the address, database, schema and key prefix are the ones you mean before you touch it. The marker is the key `<prefix>:format` on Redis and the table `exyron_meta` on Postgres and SQLite.
+
+Do not edit or delete the marker to get past the error: an older program would then write to data it does not understand.
+
+---
+
 ## Environment Variables
 
 | Variable | Description | Default |

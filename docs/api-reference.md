@@ -179,7 +179,7 @@ const jobId = await q.enqueue('email.send', {
 
 #### `q.enqueueBulk(items): Promise<string[]>`
 
-Bulk enqueue jobs atomically via the backend. Events are emitted for each job.
+Bulk enqueue jobs in one storage call. Events are emitted for each job. If the storage refuses a job, for example because its ID is taken, the call throws the error for that job: Postgres and SQLite then store none of the jobs, and Redis stores the others.
 
 ```typescript
 const ids = await q.enqueueBulk([
@@ -517,7 +517,7 @@ interface BackendAdapter {
   acquireLock(key: string, ttlMs: number, token: string): Promise<boolean>
   releaseLock(key: string, token: string): Promise<void>
 
-  atomic(ops: AtomicOp[]): Promise<void>
+  atomic(ops: AtomicOp[]): Promise<boolean[] | void>
 
   // --- Optional methods for high-performance backends ---
 
@@ -551,8 +551,13 @@ interface BackendAdapter {
   // Optional: what the storage holds, found without reading the jobs. Implement both or neither
   listQueues?(): Promise<string[]>
   countJobs?(queue: string): Promise<JobCounts>
+
+  // Optional: report that the open store turned out to hold another major version of the storage format
+  onFormatMismatch?(listener: (error: Error) => void): void
 }
 ```
+
+After a storage calls the `onFormatMismatch` listener, the kernel claims nothing more from it, hands back jobs that have not started, lets running jobs finish and emits `storage:format-mismatch`. A custom storage that keeps no [format marker](../spec/FORMAT.md#the-format-marker) leaves the method out.
 
 `listQueues` returns the names of the queues that hold jobs, in no particular order; a storage may go on listing a queue after its last job is gone. `countJobs` returns how many jobs of a queue are in each state, as `Partial<Record<JobStatus, number>>`: a state the storage can count is always present, as 0 when the queue has no such job, and a state it cannot count without reading the jobs is left out. SQLite and Postgres count all six states. Redis counts `pending`, `active` and `dead`. The kernel does not need either method; the [command-line tool](cli.md#queues) does.
 
@@ -560,13 +565,15 @@ interface BackendAdapter {
 
 The optional methods `blockingDequeue`, `batchDequeue`, `ackBatch` and `ackAndFetch` are used by `startWorker()` when available. The Redis backend implements all of them. SQLite and Postgres backends use standard `dequeue()` with polling.
 
+`ack` completes a job only while it is active under the given `completionToken`. Otherwise it changes nothing and returns `alreadyCompleted: true`, also when the job is waiting for a retry or was handed to another worker. The worker then emits `job:storage-error` with the code `COMPLETION_REFUSED` instead of `job:completed`.
+
 `ack` stores `resultJson`, the handler's return value as JSON, and `getJob` and `listJobs` return it as `result`.
 
-A `nack` that carries the job's `completionToken` returns whether it applied to the active claim under that token. Repeating it, for example after a lost reply, changes nothing once the job is back in its queue or with another worker. A `nack` with `fromStatuses` checks the current status in the same storage operation as the update. It returns `false` for a missing job or a status outside that list. An empty list matches no statuses. When both guards are supplied, both must match. Omitting both keeps `nack` unconditional and returns no result. Manual retries, dashboard retries, dead-letter replays and purges pass a status guard and take only `false` to mean that the write did not apply. A storage that does not implement `fromStatuses` ignores it and returns nothing, so a retry there keeps the earlier behaviour: it reports success, and it is not protected against the job changing state between the check and the write.
+A `nack` that carries the job's `completionToken` returns whether it applied to the active claim under that token. Repeating it, for example after a lost reply, changes nothing once the job is back in its queue or with another worker. A `nack` with `fromStatuses` checks the current status in the same storage operation as the update. It returns `false` for a missing job or a status outside that list. An empty list matches no statuses. When both guards are supplied, both must match. A `nack` with neither is refused, like an `ack` without a token, for a job that was claimed under one. A caller that does not hold the job names the states it acts on with `fromStatuses`. Manual retries, dashboard retries, dead-letter replays and purges pass a status guard and take only `false` to mean that the write did not apply. A storage that does not implement `fromStatuses` ignores it and returns nothing, so a retry there keeps the earlier behaviour: it reports success, and it is not protected against the job changing state between the check and the write.
 
 `acquireLock` takes a lease that nobody else can take until it is released or `ttlMs` has passed. Both `acquireLock` and `releaseLock` require a token. Use a new token for each acquisition. A release ends only the lease taken under that token.
 
-An atomic `update` may include a `completionToken`. SQLite, Redis, and Postgres apply a tokened update only while the job is active and the stored token matches. Omitting the token leaves the update unconditional.
+An atomic `update` may include a `completionToken`. SQLite, Redis, and Postgres apply a tokened update with fields only while the job is active and the stored token matches. Without a token the update applies in any state. An update with fields does not apply if the job does not exist. `atomic` returns, for each operation, whether it applied. An update without fields changes nothing and counts as applied without checking the job. `ctx.updateJob` throws `UPDATE_REFUSED` when its update did not apply. Both `atomic` on the built-in stores and `ctx.updateJob` reject updates naming `id`, `queue` or `status` with `INVALID_UPDATE`. A new `priority` also moves a waiting job to its new place.
 
 All three backends implement `returnJobs` and the pause methods. While a queue is paused, an adapter's `dequeue`, `batchDequeue`, `blockingDequeue` and `ackAndFetch` must not hand out jobs from it. Without `returnJobs`, shutdown returns jobs through `nack` and `atomic`, and passes the completion token to both.
 
@@ -687,13 +694,25 @@ All errors extend `ExyronError` which has a `code` property.
 | `SchemaError` | `SCHEMA_MISMATCH` | Payload does not match expected schema |
 | `PayloadValidationError` | `INVALID_PAYLOAD` | Payload rejected at enqueue by its job definition. Has `jobName`, `issues` (`path` and `received` kind) and, from `enqueueBulk`, `itemIndex` |
 
+The storage backends throw an `ExyronError` with one of these codes, and store nothing for that job:
+
+| Code | When |
+|------|------|
+| `JOB_EXISTS` | A job with this ID is stored already, in any state |
+| `INVALID_JOB` | The job has an empty ID, no payload or a negative `maxRetries` |
+| `INVALID_QUEUE` | The queue is named `job` or `lock`. Its keys on Redis would be those of a job or a lock |
+| `INVALID_UPDATE` | An atomic `update` or `ctx.updateJob` names `id`, `queue` or `status` |
+| `FORMAT_MISMATCH` | The store holds [another major version of the storage format](deployment.md#storage-format-mismatch), or a format marker that cannot be read. `q.start()` throws it, and so do adding and fetching jobs if the version changes later |
+
+A stored job that can no longer be read goes to the dead letters when it is claimed, with the reason, and the other jobs of that claim are processed.
+
 Record and map keys can appear in issue paths.
 
 ```typescript
 import { ExyronError, RateLimitError } from '@exyron/core'
 
 try {
-  await q.enqueue('job', payload)
+  await q.enqueue('email.send', payload)
 } catch (err) {
   if (err instanceof RateLimitError) {
     console.log(`Rate limited. Retry after ${err.retryAfter}ms`)

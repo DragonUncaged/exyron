@@ -1,4 +1,5 @@
 import type {
+  AckResult,
   BackendAdapter,
   DequeuedJob,
   Job,
@@ -15,6 +16,8 @@ import type { MiddlewarePipeline } from './middleware-pipeline.js'
 import { createContext } from './context.js'
 import {
   RunningJobs,
+  applyUpdate,
+  reportRefusedCompletion,
   sleepUntilAborted,
   stopLimit,
   toError,
@@ -355,7 +358,7 @@ export class WorkerPool {
       signal: run.signal,
       updateJob: async (id, updates) => {
         run.assertHeld()
-        await backend.atomic([{ type: 'update', jobId: id, updates, completionToken }])
+        await applyUpdate(backend, id, updates, completionToken)
         run.assertHeld()
       },
     })
@@ -415,15 +418,21 @@ export class WorkerPool {
 
       // Use ackAndFetch when available to fuse ack + dequeue in one call
       let issued = false
+      let ackResult: AckResult | undefined
       if (backend.ackAndFetch) {
         // A pause can invalidate the next claim, but this job must still be acknowledged.
         await this.jobs.fetch(this.queue, this.gate, async () => {
           issued = true
-          const { nextJob } = await backend.ackAndFetch!(job.id, completionToken, job.queue, resultJson)
-          return nextJob ? [nextJob] : []
+          const fetched = await backend.ackAndFetch!(job.id, completionToken, job.queue, resultJson)
+          ackResult = fetched.ackResult
+          return fetched.nextJob ? [fetched.nextJob] : []
         }, jobs => this.jobBuffer.push(...jobs))
       }
-      if (!issued) await backend.ack(job.id, completionToken, resultJson)
+      if (!issued) ackResult = await backend.ack(job.id, completionToken, resultJson)
+      if (ackResult?.alreadyCompleted) {
+        reportRefusedCompletion(this.eventBus, job)
+        return
+      }
       this.eventBus.emit('job:completed', {
         jobId: job.id,
         completionToken,

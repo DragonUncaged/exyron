@@ -31,7 +31,7 @@ describe.skipIf(!REDIS_URL)('Redis: every key is inside the prefix', () => {
 
     const [first] = await adapter.dequeue('work', 1)
     const { nextJob } = await adapter.ackAndFetch(first!.id, first!.completionToken, 'work', '{"ok":true}')
-    await adapter.nack(nextJob!.id, { deadLetter: true, reason: 'gave up' })
+    await adapter.nack(nextJob!.id, { deadLetter: true, reason: 'gave up', completionToken: nextJob!.completionToken })
     expect(await adapter.recoverStaleJobs('work', 60_000)).toEqual([])
     await adapter.releaseLock('leader', 'lease')
   }

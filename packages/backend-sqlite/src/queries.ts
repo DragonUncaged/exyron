@@ -35,18 +35,15 @@ SET status = 'active', started_at = ?, completion_token = ?
 WHERE id = ?
 `
 
-export const ACK_WITH_TOKEN = `
+// Only while the job is active under this token, or under none if the token is NULL
+export const ACK = `
 UPDATE jobs SET status = 'completed', completed_at = ?, result = COALESCE(?, result)
-WHERE id = ? AND completion_token = ?
+WHERE id = ? AND status = 'active' AND completion_token IS ?
 `
 
-export const ACK_WITHOUT_TOKEN = `
-UPDATE jobs SET status = 'completed', completed_at = ?, result = COALESCE(?, result)
-WHERE id = ?
-`
-
-// With a token, only the claim held under it; without one, the job in any state
-const NACKED = `id = @id AND (@token IS NULL OR (status = 'active' AND completion_token = @token))
+// A caller without a token that names the states it acts on needs no claim
+const NACKED = `id = @id
+  AND ((@token IS NULL AND @from_statuses IS NOT NULL) OR (status = 'active' AND completion_token IS @token))
   AND (@from_statuses IS NULL OR status IN (SELECT value FROM json_each(@from_statuses)))`
 
 export const NACK_DEAD = `

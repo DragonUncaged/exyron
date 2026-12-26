@@ -14,6 +14,8 @@ export interface TestStore {
   plugin(): ExyronPlugin
   remove(): Promise<void>
   schemaObjects?(): Promise<unknown[]>
+  /** Say in the store that it holds another version of the storage format */
+  setFormat(major: number, minor: number): Promise<void>
 }
 
 export interface StoreKind {
@@ -33,10 +35,18 @@ function driverOf<T>(storagePackage: string, driver: string): T {
   return createRequire(new URL(`../../../${storagePackage}/package.json`, import.meta.url))(driver) as T
 }
 
-interface RedisClient {
+export interface RedisClient {
+  call(command: string, ...args: string[]): Promise<unknown>
+  set(key: string, value: string): Promise<unknown>
   keys(pattern: string): Promise<string[]>
   del(...keys: string[]): Promise<number>
   quit(): Promise<unknown>
+}
+
+/** A client of its own on the server under test. */
+export function redisClient(): RedisClient {
+  const { Redis } = driverOf<{ Redis: new (url: string) => RedisClient }>('backend-redis', 'ioredis')
+  return new Redis(REDIS_URL!)
 }
 
 interface PgPool {
@@ -59,6 +69,12 @@ export const KINDS: StoreKind[] = [
         store: path,
         options: [],
         plugin: () => sqlite({ path }),
+        setFormat: async (major, minor) => {
+          const Database = driverOf<new (path: string) => { exec(sql: string): void; close(): void }>('backend-sqlite', 'better-sqlite3')
+          const db = new Database(path)
+          db.exec(`UPDATE exyron_meta SET major = ${major}, minor = ${minor}`)
+          db.close()
+        },
         remove: async () => { rmSync(directory, { recursive: true, force: true }) },
       }
     },
@@ -69,14 +85,18 @@ export const KINDS: StoreKind[] = [
     counts: ['pending', 'active', 'dead'],
     async open() {
       const { redis } = await import('@exyron/backend-redis')
-      const { Redis } = driverOf<{ Redis: new (url: string) => RedisClient }>('backend-redis', 'ioredis')
       const keyPrefix = `cli-${randomUUID()}`
       return {
         store: REDIS_URL!,
         options: ['--prefix', keyPrefix],
         plugin: () => redis({ url: REDIS_URL!, keyPrefix }),
+        setFormat: async (major, minor) => {
+          const client = redisClient()
+          await client.set(`${keyPrefix}:format`, JSON.stringify({ major, minor }))
+          await client.quit()
+        },
         remove: async () => {
-          const client = new Redis(REDIS_URL!)
+          const client = redisClient()
           const keys = await client.keys(`${keyPrefix}*`)
           if (keys.length > 0) await client.del(...keys)
           await client.quit()
@@ -102,6 +122,9 @@ export const KINDS: StoreKind[] = [
         store: connectionString,
         options: [],
         plugin: () => postgres({ connectionString, max: 2 }),
+        setFormat: async (major, minor) => {
+          await admin.query(`UPDATE ${schema}.exyron_meta SET major = ${major}, minor = ${minor}`)
+        },
         schemaObjects: async () => (await admin.query(
           'SELECT relname FROM pg_class WHERE relnamespace = $1::regnamespace',
           [schema],

@@ -105,10 +105,28 @@ describe('createContext', () => {
       const internals = makeInternals()
       const ctx = createContext(job, 'process', internals)
 
-      await ctx.updateJob({ status: 'active', attempt: 2 })
+      await ctx.updateJob({ priority: 5, attempt: 2 })
 
-      expect(job.status).toBe('active')
+      expect(job.priority).toBe(5)
       expect(job.attempt).toBe(2)
+    })
+
+    it('uses the original fields when the caller mutates the update during storage', async () => {
+      const job = makeJob()
+      const updates: Partial<Job> = { priority: 5 }
+      const stored = vi.fn()
+      const updateJob = async (id: string, fields: Partial<Job>) => {
+        await Promise.resolve()
+        stored(id, { ...fields })
+      }
+      const ctx = createContext(job, 'process', { ...makeInternals(), updateJob })
+
+      const updating = ctx.updateJob(updates)
+      Object.assign(updates, { id: 'other', queue: 'other', priority: 10 })
+      await updating
+
+      expect(stored).toHaveBeenCalledWith('job-123', { priority: 5 })
+      expect(job).toMatchObject({ id: 'job-123', queue: 'default', priority: 5 })
     })
   })
 

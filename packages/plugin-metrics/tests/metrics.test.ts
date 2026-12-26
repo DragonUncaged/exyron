@@ -134,14 +134,14 @@ describe('metrics plugin', () => {
     const customQ = new Exyron()
     customQ.use(sqlite({ path: ':memory:' }))
     customQ.use(metrics({ prefix: 'myapp', registry: customRegistry }))
-    customQ.handle('job', async () => 'ok')
+    customQ.handle('task', async () => 'ok')
     await customQ.start()
 
-    await customQ.enqueue('job', {})
+    await customQ.enqueue('task', {})
 
     const value = await getMetricValue(customRegistry, 'myapp_jobs_enqueued_total', {
-      queue: 'job',
-      name: 'job',
+      queue: 'task',
+      name: 'task',
     })
     expect(value).toBe(1)
 
