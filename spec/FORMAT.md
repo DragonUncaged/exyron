@@ -75,7 +75,7 @@ Some programs notice too late for that. Stop them before the upgrade:
 
 - One that was suspended or cut off all that time. It can write until its next turn after it is back.
 - One whose calls wait in line for longer than a turn, for example because the store is very slow. The marker is read over the same connections as the jobs, so its turn comes late as well, and the store does not show it.
-- One that may not run `CLIENT LIST` or `CLIENT UNBLOCK` on Redis. Its blocking wait ends only at its own time limit.
+- One that may not run `CLIENT LIST` or `CLIENT UNBLOCK` on Redis: the current wait can run to its timeout, and subsequent blocking waits are capped at one second each after Redis refuses either command. With several queues taking turns on the blocking connection, those waits can add up to a few seconds.
 
 ## The job
 
@@ -97,7 +97,7 @@ A job has the same fields in every store. The name is that of the SQL column. On
 | `backoff_jitter` | True or false | absent: true applies |
 | `timeout` | Milliseconds a handler may run. 0 means no limit | 30000 |
 | `workflow_id`, `step_id`, `parent_job_id`, `trace_id`, `span_id` | Text | absent |
-| `run_at` | Due time for a scheduled job or delayed retry. Its effect on claims depends on the store | absent |
+| `run_at` | Due time for a scheduled job or delayed retry. No store hands the job out before it. On Postgres and SQLite the claim checks it; on Redis the job is in `scheduled` until then | absent |
 | `cron` | Cron expression, text | absent |
 | `deadline` | Time | absent |
 | `result` | JSON. `null` is a result; no result is something else | absent |
@@ -168,8 +168,8 @@ The scripts keep a job in the one index that its status asks for:
 
 | Status | Index |
 |--------|-------|
-| `pending` | One of `ready`, `priority` and `processing` of its queue; `scheduled` while a retry waits for its delay, and then the record has `_scheduled_member` |
-| `scheduled` | `scheduled`, with `_scheduled_member`. In `ready` or `priority` after an ordinary add with a future `run_at`, a [known fault](#known-format-faults) |
+| `pending` | One of `ready`, `priority` and `processing` of its queue; `scheduled` while a job waits for its time, such as a retry for its delay, and then the record has `_scheduled_member` |
+| `scheduled` | `scheduled`, with `_scheduled_member` |
 | `active` | `active` of its queue |
 | `dead` | `dead` of its queue |
 | `completed`, `failed` | None |
@@ -184,8 +184,9 @@ In the table, **arrive** means assign a new `_arrival` from the queue's `seq`, t
 |--------|-----------------------|-------------------|---------|--------------|
 | [enqueueJob](#enqueuejob) | The job key must not exist. Checks the chosen waiting key type. No pause check | Writes supplied fields, including supplied status, and arrives | `ready` or `priority` in the supplied queue | Nothing |
 | [enqueueJobs](#enqueuejobs) | Checks both supplied waiting key types before reserving arrivals. Each job key must not exist. No pause check | Writes supplied fields and consecutive arrivals | `ready` or `priority` in the supplied queue | Nothing. A refused job changes nothing but uses up its arrival number, unless it is one of a first call that [stores no job](#enqueuejobs) |
-| [scheduleJob](#schedulejob) | The job key must not exist. No pause check | Writes supplied fields (Node supplies `scheduled`), millisecond `run_at` and new `_scheduled_member` from `scheduled-seq` | `scheduled` | Nothing |
+| [scheduleJob](#schedulejob) | The job key must not exist. No pause check | Writes supplied fields, including supplied status, millisecond `run_at` and new `_scheduled_member` from `scheduled-seq` | `scheduled` | Nothing |
 | [promoteJobs](#promotejobs) | Takes delayed scores at most the supplied cutoff, up to the limit. Moves a job only if its record has a queue and names this very member in `_scheduled_member`, and checks that queue's two waiting key types. No pause check | Arrives, sets `pending` and deletes `_scheduled_member`. Keeps `run_at` | `ready` or `priority` in the hash's queue | Each selected delayed member, also one that no record names |
+| [lookForJobs](#lookforjobs) | As `promoteJobs` for the delayed jobs. Then reads whether the waiting keys of the supplied queues exist | As `promoteJobs` | As `promoteJobs` | As `promoteJobs` |
 | [claimJobs](#claimjobs) | Checks the supplied queue is unpaused and the selected hash has an `id`. Checks neither its queue, status, token nor `run_at` | Claim fields | `active` in the supplied queue | Selected `ready` or `priority` entry, and unusable candidates encountered on the way |
 | [activateJob](#activatejob) | Checks parked id is in `processing`. If its arrival is missing, checks the hash exists. Checks supplied queue pause and whether `priority` should go first. A competing priority hash must have an `id`, and that branch prechecks the active key type. No stored queue, claim status, token or due-time check | Claim fields on the parked job or winning priority job. If paused or a priority job wins, puts back the parked hash if it has a status | `active` for the job claimed, `priority` for a parked job put back | Parked id from `processing` on handling it, including a missing hash. Consumes winning or unusable priority members. A failed put-back or a claim error can leave the parked id in `processing`, where recovery finds it |
 | [ackJob](#ackjob) | Requires `active` and the exact token. An empty token stands for a record without one. No pause check. Active and stream commands require their respective key types | Completion fields | Nothing | `active` in the stored queue. On a thrown error it tries to restore a missing active lease if the hash still says `active` |
@@ -236,7 +237,6 @@ A replayed job keeps counting. A job that died on run 3 of 3 becomes attempt 4, 
 
 A later format version will close these faults. Callers must avoid relying on them.
 
-- **Redis can run a job before its due time.** Ordinary enqueue puts a job with a future `run_at` in a ready index even though its hash says `scheduled`. Only explicit scheduling and a positive retry delay add it to the delayed set. Redis claims read the ready indexes without a due-time guard. After a failed handler with a retry delay over one second, `processNext` immediately asks for one promotion with a cutoff of caller time plus the delay plus 100 ms. This can promote any delayed member due by that cutoff, including jobs stored as `scheduled`, before its actual due time. SQL claims still apply their own time guard after promotion.
 - **Redis cannot always recognize a retry that was sent twice.** The [rule](#commands-sent-twice) needs the token in the record. A later claim can replace that token, and a status-only call cannot prove that its first try applied. If the job is in one of the named statuses again when the status-only call is resent, it applies twice, which can take another worker's claim and count one attempt too many. The library itself names only `dead` and `failed`. A writer that names `active` or `pending` should disable automatic resends for those calls.
 - **Redis key names can still collide.** The key of a job is `<p>:job:<id>`, so a queue whose name starts with `job:` or `lock:` can share a key with a job or lock. For example, `<p>:job:a:ready` is both the ready list of the queue `job:a` and the hash of the job `a:ready`.
 - **A job key that is not a hash stops a Redis claim.** The claim that reaches such an id fails with `WRONGTYPE`. No script makes such a key.
@@ -353,7 +353,7 @@ Each enqueue, retry without a delay and promotion gives a job a new arrival numb
 
 ## Redis scripts
 
-14 scripts, for Redis 6.0.6 or later. "Prefix" is `<p>:` and "job prefix" is `<p>:job:`; other names stand for the keys above. `KEYS` and `ARGV` are in order, and arguments are text.
+15 scripts, for Redis 6.0.6 or later. "Prefix" is `<p>:` and "job prefix" is `<p>:job:`; other names stand for the keys above. `KEYS` and `ARGV` are in order, and arguments are text.
 
 A wrong key type can produce a `WRONGTYPE` error, a per-item refusal in bulk enqueue or a deferred recovery attempt. The [state table](#redis-state-changes) identifies the explicit checks. Redis does not roll back writes already made by a script that errors.
 
@@ -361,7 +361,7 @@ A wrong key type can produce a `WRONGTYPE` error, a per-item refusal in bulk enq
 
 ### enqueueJob
 
-Stores one job with its supplied status and adds it to a waiting index. The ordinary add call can supply `scheduled` when `run_at` is in the future. See [known format faults](#known-format-faults).
+Stores one job with its supplied status and adds it to a waiting index. Claims do not check `run_at`, so a job whose time has not come must go through [scheduleJob](#schedulejob) instead, also one of a bulk add.
 
 - KEYS: job hash, `seq`, `ready`, `priority`, `queues`
 - ARGV: id, priority, then field and value of each hash field except `_arrival`
@@ -369,7 +369,7 @@ Stores one job with its supplied status and adds it to a waiting index. The ordi
 
 ### enqueueJobs
 
-Stores jobs of one queue in one call. Node sends at most 512 in a call.
+Stores jobs of one queue in one call, none of them with a time that has not come. Node sends at most 512 in a call.
 
 - KEYS: job prefix, `seq`, `ready`, `priority`, `queues`
 - ARGV: number of fields, the field names, then for each job: id, priority and the values in the order of the names
@@ -382,7 +382,7 @@ All jobs get consecutive arrival numbers in the order given. A job that is refus
 Stores one delayed job.
 
 - KEYS: job hash, `scheduled`, `scheduled-seq`, `queues`
-- ARGV: due time in milliseconds, id, the queue's name or an empty text, then field and value of each hash field. The adapter supplies status `scheduled` and includes the same due time as time text in `_ext`
+- ARGV: due time in milliseconds, id, the queue's name or an empty text, then field and value of each hash field. The adapter supplies the job's own status, which is `scheduled` for a job made with a future time, and includes the same due time as time text in `_ext`
 - Returns 1, or 0 without a change if the id is taken
 
 ### promoteJobs
@@ -394,6 +394,18 @@ Moves delayed jobs that are due to the end of their queues, in the order of thei
 - Returns the ids that were moved
 
 It serves all queues at once, including paused queues, following the score and hash checks in the [Redis state table](#redis-state-changes).
+
+The cutoff must not be in the future: a promoted job can be claimed at once.
+
+### lookForJobs
+
+What a worker asks for while it [waits for a job](#redis-commands-outside-the-scripts). Moves due jobs as `promoteJobs` does, then tells which queues have a job.
+
+- KEYS: `scheduled`, job prefix, prefix, `paused`
+- ARGV: now in milliseconds, the most to move, a queue whose pause is asked for or an empty text, then the names of the queues that are waited for
+- Returns 1 if the queue asked for is paused or 0, the number of entries removed from `scheduled`, then the names of those queues that have an entry in `ready` or `priority`
+
+An error while moving jobs sets the removal count to 0 and the script still checks for waiting jobs.
 
 ### claimJobs
 
@@ -498,7 +510,7 @@ Gives up a lock.
 
 | Purpose | Command |
 |---------|---------|
-| Wait for a job | `BRPOPLPUSH ready processing <seconds>` on a connection of its own, then `activateJob`. Only the `ready` list supplies a job to the blocking command. Try `claimJobs` before waiting and again after a timeout |
+| Wait for a job | `BRPOPLPUSH ready processing <seconds>` on a connection of its own, then `activateJob`. Only the `ready` list supplies a job to the blocking command, so it sees neither `priority` nor `scheduled`. While any queue waits, call [lookForJobs](#lookforjobs) about once a second for all of them, and end the wait of each queue it names. Try `claimJobs` before waiting and again after a wait without a job |
 | Pause, resume, ask | `SADD`, `SREM`, `SISMEMBER` on `<p>:paused` |
 | List queues | `SMEMBERS <p>:queues` |
 | Read and write the [format marker](#the-format-marker) | `GET <p>:format`, and `SET <p>:format <marker> NX` if there is none |
@@ -522,7 +534,8 @@ With timely polls, a lease becomes recoverable 60 seconds after its last confirm
 
 | What | Value |
 |------|-------|
-| A worker checks promotion for all queues | roughly once a second in its run loop, 20 at most per call. A blocking wait puts it off, by up to 5 seconds unless set otherwise |
+| A worker checks promotion for all queues | roughly once a second in its run loop, 20 at most per call, and again at once if there were 20. A blocking wait on Redis puts this off, and `lookForJobs` takes its place |
+| A process with a blocking wait on Redis calls `lookForJobs` | about once a second for all its queues together, 100 at most per call, and again at once if it removed 100 |
 | The scheduler plugin does the same | once a second, 100 at most |
 | A worker watches for a storage pause | once a second by default |
 | Length of the event stream | 500, trimmed roughly (`MAXLEN ~`) |

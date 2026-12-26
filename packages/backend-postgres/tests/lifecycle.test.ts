@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { Pool } from 'pg'
 import { describe, expect, it } from 'vitest'
 import { describeLifecycle, until } from '../../core/tests/support/lifecycle-suite.js'
+import { describeAccepted } from '../../core/tests/support/accepted-suite.js'
 import { describeStorage } from '../../core/tests/support/storage-suite.js'
 import { PostgresBackendAdapter, postgres } from '../src/index.js'
 
@@ -37,6 +38,7 @@ async function openStorage() {
 }
 
 describeLifecycle('Postgres', openStorage, { skip: !POSTGRES_URL })
+describeAccepted('Postgres', openStorage, { skip: !POSTGRES_URL, polling: true })
 describeStorage('Postgres', openStorage, {
   skip: !POSTGRES_URL,
   counts: ['pending', 'scheduled', 'active', 'completed', 'failed', 'dead'],

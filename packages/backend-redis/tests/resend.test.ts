@@ -103,6 +103,8 @@ describe.skipIf(!REDIS_URL)('Redis: a call that is sent again after its reply wa
     ['enqueue', job => backend.enqueue(job)],
     ['enqueueBulk', job => backend.enqueueBulk([makeJob(), job, makeJob({ queue: 'other', priority: 2 })])],
     ['scheduleAt', job => backend.scheduleAt(job, later())],
+    ['enqueue with a time', job => backend.enqueue({ ...job, runAt: later() })],
+    ['enqueueBulk with a time', job => backend.enqueueBulk([makeJob(), { ...job, runAt: later() }, makeJob({ queue: 'other', priority: 2 })])],
   ] as Array<[string, (job: ReturnType<typeof makeJob>) => Promise<unknown>]>
 
   it.each(adds)('%s is accepted when the record is this very job', async (_way, add) => {

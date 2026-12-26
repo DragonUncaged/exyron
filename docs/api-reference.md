@@ -512,7 +512,7 @@ interface BackendAdapter {
   listJobs(filter: JobFilter): Promise<PaginatedResult<Job>>
 
   scheduleAt(job: Job, runAt: Date): Promise<string>
-  pollScheduled(now: Date, limit: number): Promise<Job[]>
+  pollScheduled(now: Date, limit: number): Promise<Job[]>  // now must not be in the future
 
   acquireLock(key: string, ttlMs: number, token: string): Promise<boolean>
   releaseLock(key: string, token: string): Promise<void>
@@ -693,6 +693,8 @@ All errors extend `ExyronError` which has a `code` property.
 | `DuplicateJobError` | `DUPLICATE_JOB` | Job with same idempotency key exists |
 | `SchemaError` | `SCHEMA_MISMATCH` | Payload does not match expected schema |
 | `PayloadValidationError` | `INVALID_PAYLOAD` | Payload rejected at enqueue by its job definition. Has `jobName`, `issues` (`path` and `received` kind) and, from `enqueueBulk`, `itemIndex` |
+
+`q.enqueue()` and `q.enqueueBulk()` throw an `ExyronError` with the code `NOT_STARTED` before `q.start()` is called or once shutdown stops admitting new enqueues, or `NO_BACKEND` if no storage plugin is registered. During shutdown, enqueues are accepted while workers finish their jobs. New enqueues are refused while `stop()` waits for earlier enqueues and after it finishes. While `start()` is on its way they wait until the storage is connected, and fail with its error if it fails. An ID is returned and `job:enqueued` is sent only for a job the storage has taken, unless a plugin takes over enqueue by skipping `next()`, as job fusion and workflows do. In that case, the ID is the one documented by the plugin.
 
 The storage backends throw an `ExyronError` with one of these codes, and store nothing for that job:
 

@@ -5,6 +5,7 @@ import Database from 'better-sqlite3'
 import { describe, expect, it, vi } from 'vitest'
 import { Exyron } from '../../core/src/index.js'
 import { backendOf, describeLifecycle } from '../../core/tests/support/lifecycle-suite.js'
+import { describeAccepted } from '../../core/tests/support/accepted-suite.js'
 import { describeStorage } from '../../core/tests/support/storage-suite.js'
 import { SQLiteBackendAdapter, sqlite } from '../src/index.js'
 
@@ -24,6 +25,7 @@ async function openStorage() {
 }
 
 describeLifecycle('SQLite', openStorage)
+describeAccepted('SQLite', openStorage, { polling: true })
 describeStorage('SQLite', openStorage, {
   counts: ['pending', 'scheduled', 'active', 'completed', 'failed', 'dead'],
   countsWaitingRetries: true,
