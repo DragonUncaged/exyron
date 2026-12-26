@@ -13,6 +13,7 @@ import type {
   StopResult,
 } from './types.js'
 import type { MiddlewarePipeline } from './middleware-pipeline.js'
+import type { JobDefinition } from './define-job.js'
 import { createContext } from './context.js'
 import {
   RunningJobs,
@@ -34,7 +35,7 @@ interface RegisteredHandler {
 interface WorkerInternals {
   failedReturns: FailedReturns
   checkPause: () => Promise<void>
-  enqueue: (name: string, payload: unknown, opts?: EnqueueOpts) => Promise<string>
+  enqueue: (job: string | JobDefinition, payload: unknown, opts?: EnqueueOpts) => Promise<string>
   classifyError: (error: Error) => 'transient' | 'validation' | 'rate-limit' | 'fatal' | 'unknown'
   calculateBackoff: (job: Job) => number
 }
@@ -228,22 +229,25 @@ export class WorkerPool {
     let queueWasEmpty = false
     let lastStaleCheck = Date.now()
     let lastScheduledPoll = Date.now()
+    let moreScheduled = false
 
     while (!this.stopping) {
       try {
         // Periodically poll scheduled set for due jobs (every 1 second)
         // This is a safety net — if no scheduler plugin is registered,
         // delayed retries still get promoted to the ready queue.
-        if (Date.now() - lastScheduledPoll > 1000) {
+        if (moreScheduled || Date.now() - lastScheduledPoll > 1000) {
+          lastScheduledPoll = Date.now()
+          moreScheduled = false
           try {
             const due = await this.backend.pollScheduled(new Date(), 20)
             if (due.length > 0) {
               this.eventBus.emit('job:scheduled-promoted', { queue: this.queue, count: due.length })
             }
+            moreScheduled = due.length === 20
           } catch {
             // Best-effort — scheduler plugin handles this if registered
           }
-          lastScheduledPoll = Date.now()
         }
 
         // Every 30 seconds, take back the jobs of workers that are gone: the storage
@@ -287,7 +291,7 @@ export class WorkerPool {
           return jobs.length
         }
 
-        if (this.backend.supportsBlocking && this.backend.blockingDequeue) {
+        if (this.backend.supportsBlocking && this.backend.blockingDequeue && !moreScheduled) {
           if (!queueWasEmpty && this.backend.batchDequeue) {
             queueWasEmpty = !await this.jobs.fetch(this.queue, this.gate,
               () => this.backend.batchDequeue!(this.queue, this.fetchSize), buffer)
@@ -311,10 +315,11 @@ export class WorkerPool {
             }
           }
         } else {
-          const count = Math.max(1, this.freeSlots)
-          if (!await this.jobs.fetch(this.queue, this.gate, () => this.backend.dequeue(this.queue, count), buffer)) {
-            await this.sleep(this.opts.pollInterval ?? 50)
-          }
+          const count = this.backend.supportsBlocking && this.backend.blockingDequeue ? Math.min(this.fetchSize, this.freeSlots) : Math.max(1, this.freeSlots)
+          const fetched = await this.jobs.fetch(this.queue, this.gate, () => this.backend.dequeue(this.queue, count), buffer)
+          queueWasEmpty = false
+          if (moreScheduled) this.dispatchFromBuffer()
+          else if (!fetched) await this.sleep(this.opts.pollInterval ?? 50)
         }
       } catch (err) {
         this.reportFetchError(err)

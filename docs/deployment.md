@@ -332,6 +332,8 @@ q.handle('report.build', async (ctx) => {
 
 Each plugin's `stop` and `destroy` hook gets five seconds. If a hook takes longer, `stop()` records a `PLUGIN_STOP_TIMEOUT` error and moves on, and the storage may disconnect before that plugin is done. A plugin that has to flush for longer should flush as it goes, or start on the `kernel:stopping` event.
 
+The queue accepts enqueues while workers finish their jobs. Once `stop()` begins waiting for admitted enqueues, it refuses new ones with `NOT_STARTED`. It gives earlier enqueues up to five seconds to finish, including payload validation, before disconnecting storage. If that wait expires, `stop()` reports `STORAGE_TIMEOUT` in `errors` and proceeds to disconnect. An admitted enqueue that reaches storage after this timeout fails while the queue is stopped, or stores the job and returns its ID if the same queue instance has started again.
+
 During the drain, HTTP and gRPC fetches return an empty job list. `stop()` does not wait for jobs held by HTTP or gRPC workers. The server may refuse their acknowledgements and negative acknowledgements after the plugins stop. Outside a drain, job storage failures emit `job:storage-error` with `jobId`, `queue`, and `error`. A worker that cannot fetch jobs, for example because its database user lacks a permission, emits `queue:fetch-error` with `queue` and `error` for each failed attempt and tries again after a second.
 
 To handle shutdown signals, register a callback.

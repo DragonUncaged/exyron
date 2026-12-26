@@ -180,6 +180,7 @@ export interface BackendAdapter {
   listJobs(filter: JobFilter): Promise<PaginatedResult<Job>>
 
   scheduleAt(job: Job, runAt: Date): Promise<string>
+  /** Promotes jobs due by `now`. The cutoff must not be in the future. */
   pollScheduled(now: Date, limit: number): Promise<Job[]>
 
   /**
@@ -354,6 +355,7 @@ export interface Kernel {
 export interface ExyronPlugin {
   name: string
   version: string
+  /** Storage plugins must declare `provides: 'backend'` so `stop()` can drain admitted enqueues before the plugin disconnects storage. */
   provides?: string | string[]
   depends?: string[]
   init(kernel: Kernel): void

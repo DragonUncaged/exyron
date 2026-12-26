@@ -171,6 +171,14 @@ export function computePendingScore(priority: number, arrival: number | Date): n
   return (-priority * 1e13) + Number(arrival)
 }
 
+/**
+ * Whether a new job waits for its time in the delayed set. Claims do not look at the time, so a
+ * job whose time has not come must not reach a ready index.
+ */
+function isDelayed(job: Job): boolean {
+  return job.runAt != null && (job.status === 'scheduled' || job.runAt.getTime() > Date.now())
+}
+
 /** The scripts of the storage format, which are edited in spec/src, and how many keys each takes. */
 const REDIS_SCRIPTS = {
   enqueueJob: { lua: SCRIPTS.enqueueJob, numberOfKeys: 5 },
@@ -183,6 +191,7 @@ const REDIS_SCRIPTS = {
   returnHeldJobs: { lua: SCRIPTS.returnHeldJobs, numberOfKeys: 4 },
   scheduleJob: { lua: SCRIPTS.scheduleJob, numberOfKeys: 4 },
   promoteJobs: { lua: SCRIPTS.promoteJobs, numberOfKeys: 3 },
+  lookForJobs: { lua: SCRIPTS.lookForJobs, numberOfKeys: 4 },
   releaseOwnedLock: { lua: SCRIPTS.releaseOwnedLock, numberOfKeys: 1 },
   updateJob: { lua: SCRIPTS.updateJob, numberOfKeys: 2 },
   recoverJobs: { lua: SCRIPTS.recoverJobs, numberOfKeys: 5 },
@@ -199,6 +208,23 @@ const DISCONNECT_TIMEOUT = 3000
  */
 const ROUND_INTERVAL = 20_000
 
+/** How often an adapter looks for what its blocking waits cannot see, while any is under way */
+const LOOK_INTERVAL = 1000
+const LOOK_BATCH_SIZE = 100
+
+interface BlockingConnection {
+  client: RedisClient
+  ready: Promise<void>
+  /** Settles once the last wait in line for the connection is over */
+  line: Promise<void>
+}
+
+/** A blocking wait under way: on the connection, or in line for it. */
+interface Wait {
+  queue: string
+  end: () => void
+}
+
 export class RedisBackendAdapter implements BackendAdapter {
   readonly name = 'redis'
   readonly type = 'redis'
@@ -211,9 +237,10 @@ export class RedisBackendAdapter implements BackendAdapter {
    */
   private drops = 0
   /** Single blocking client -- created once, reused for all BRPOPLPUSH calls */
-  private blockingClient: { client: RedisClient; ready: Promise<void> } | null = null
+  private blockingClient: BlockingConnection | null = null
   /** Lets the command connection find the blocking one and interrupt its wait */
   private readonly blockingName = `exyron-blocking-${randomUUID()}`
+  private canInterruptBlocking = true
   /** Jobs handed out through this adapter and not yet acked, nacked or returned */
   private readonly held = new Map<string, { queue: string; token: string }>()
   private roundTimer: ReturnType<typeof setInterval> | undefined
@@ -221,8 +248,10 @@ export class RedisBackendAdapter implements BackendAdapter {
   private readonly format = new FormatGuard(FORMAT)
   /** Set until the store has been checked. No other call may reach it before. */
   private connecting: Promise<void> | undefined
-  /** Each ends one blocking wait under way */
-  private readonly waits = new Set<() => void>()
+  private readonly waits = new Set<Wait>()
+  private lookTimer: ReturnType<typeof setTimeout> | undefined
+  private lookedAt = 0
+  private looking = false
   /** Queues whose name this connection has had stored while scheduling a job */
   private readonly listed = new Set<string>()
   private readonly opts: RedisAdapterOpts
@@ -231,7 +260,7 @@ export class RedisBackendAdapter implements BackendAdapter {
   constructor(opts: RedisAdapterOpts = {}) {
     this.opts = opts
     this.prefix = opts.keyPrefix ?? 'exyron'
-    this.format.onMismatch(() => { for (const interrupt of this.waits) interrupt() })
+    this.format.onMismatch(() => { for (const wait of this.waits) wait.end() })
   }
 
   private keyPrefix(): string {
@@ -398,6 +427,8 @@ export class RedisBackendAdapter implements BackendAdapter {
     // Whatever is still active under this adapter is recovered once it goes unconfirmed
     clearInterval(this.roundTimer)
     this.roundTimer = undefined
+    clearTimeout(this.lookTimer)
+    this.lookTimer = undefined
     this.held.clear()
     this.listed.clear()
 
@@ -437,6 +468,7 @@ export class RedisBackendAdapter implements BackendAdapter {
   }
 
   async enqueue(job: Job): Promise<string> {
+    if (isDelayed(job)) return this.addDelayed(job)
     const client = this.getClient()
     this.format.assertUsable()
     const hash = serializeJobToHash(job)
@@ -485,18 +517,25 @@ export class RedisBackendAdapter implements BackendAdapter {
       else byQueue.set(job.queue, [job])
     }
 
-    const pipeline = this.getClient().pipeline()
+    const client = this.getClient()
+    const pipeline = client.pipeline()
     const chunks: Job[][] = []
     for (const queue of byQueue.values()) {
-      for (let offset = 0; offset < queue.length; offset += ENQUEUE_CHUNK_SIZE) {
-        const chunk = queue.slice(offset, offset + ENQUEUE_CHUNK_SIZE)
+      const delayed: Job[] = []
+      const ready = queue.filter(job => !isDelayed(job) || !delayed.push(job))
+      for (let offset = 0; offset < ready.length; offset += ENQUEUE_CHUNK_SIZE) {
+        const chunk = ready.slice(offset, offset + ENQUEUE_CHUNK_SIZE)
         pipeline.enqueueJobs(...this.enqueueArgs(chunk))
         chunks.push(chunk)
+      }
+      for (const job of delayed) {
+        pipeline.scheduleJob(...this.scheduleArgs(job))
+        chunks.push([job])
       }
     }
 
     const drops = this.drops
-    const replies = await pipeline.exec() as [Error | null, (number | string)[]][] | null
+    const replies = await pipeline.exec() as [Error | null, (number | string)[] | number][] | null
     const refused: Job[] = []
     const seen = this.drops !== drops ? new Set<string>() : undefined
     let firstDuplicate: Job | undefined
@@ -504,8 +543,11 @@ export class RedisBackendAdapter implements BackendAdapter {
       const reply = replies?.[index]
       const jobId = chunk[0]!.id
       if (!reply) throw new Error(`Failed to enqueue job "${jobId}": Redis did not return a reply`)
-      const [error, failed] = reply
+      const [error, result] = reply
       if (error) throw new Error(`Failed to enqueue job "${jobId}": ${error.message}`, { cause: error })
+      if (result === 1 && this.client === client) this.listed.add(chunk[0]!.queue)
+      // scheduleJob takes one job and answers 0 if its id is taken
+      const failed = typeof result !== 'number' ? result : result === 0 ? [1, 'EXISTS'] : []
       const duplicates = seen && chunk.map(job => {
         const duplicate = seen.has(job.id)
         seen.add(job.id)
@@ -707,7 +749,12 @@ export class RedisBackendAdapter implements BackendAdapter {
   }
 
   async isQueuePaused(queue: string): Promise<boolean> {
-    return await this.getClient().sismember(this.pausedKey(), queue) === 1
+    const client = this.getClient()
+    // Workers ask this about once a second. While one waits for jobs, the same call looks for them,
+    // so that the look costs an idle process no command of its own.
+    const looks = this.waits.size > 0 && !this.looking && !this.format.refused
+    if (looks && Date.now() - this.lookedAt >= LOOK_INTERVAL / 2) return this.look(queue)
+    return await client.sismember(this.pausedKey(), queue) === 1
   }
 
   async listQueues(): Promise<string[]> {
@@ -831,30 +878,31 @@ export class RedisBackendAdapter implements BackendAdapter {
   }
 
   async scheduleAt(job: Job, runAt: Date): Promise<string> {
+    return this.addDelayed({ ...job, status: 'scheduled', runAt })
+  }
+
+  private async addDelayed(job: Job): Promise<string> {
     const client = this.getClient()
     this.format.assertUsable()
-    const scheduled = {
-      ...job,
-      status: 'scheduled' as const,
-      runAt,
-    }
-
-    const unlisted = !this.listed.has(job.queue)
     const drops = this.drops
-    const added = await client.scheduleJob(
+    const added = await client.scheduleJob(...this.scheduleArgs(job))
+    if (added === 0) await this.settleRefused([job], drops)
+    if (added === 1 && this.client === client) this.listed.add(job.queue)
+
+    return job.id
+  }
+
+  private scheduleArgs(job: Job): string[] {
+    return [
       this.jobKey(job.id),
       this.scheduledKey(),
       `${this.prefix}:scheduled-seq`,
       this.queuesKey(),
-      String(runAt.getTime()),
+      String(job.runAt!.getTime()),
       job.id,
-      unlisted ? job.queue : '',
-      ...Object.entries(serializeJobToHash(scheduled)).flat(),
-    )
-    if (added === 0) await this.settleRefused([job], drops)
-    if (unlisted && this.client === client) this.listed.add(job.queue)
-
-    return job.id
+      this.listed.has(job.queue) ? '' : job.queue,
+      ...Object.entries(serializeJobToHash(job)).flat(),
+    ]
   }
 
   async pollScheduled(now: Date, limit: number): Promise<Job[]> {
@@ -959,27 +1007,50 @@ export class RedisBackendAdapter implements BackendAdapter {
     const blockingClient = connection.client
     const timeoutSec = Math.max(1, Math.ceil(timeoutMs / 1000))
 
-    let waiting = true
-    const interrupt = () => { void this.interruptBlocking(commandClient, () => waiting) }
-    signal?.addEventListener('abort', interrupt)
-    this.waits.add(interrupt)
+    // The queues take turns on the one connection
+    const turn = connection.line
+    let leave!: () => void
+    const left = new Promise<void>(resolve => { leave = resolve })
+    connection.line = turn.then(() => left)
+
+    let blocked = false
+    let ended = false
+    let endTurn!: () => void
+    const cut = new Promise<void>(resolve => { endTurn = resolve })
+    const wait: Wait = {
+      queue,
+      end: () => {
+        if (ended) return
+        ended = true
+        endTurn()
+        if (blocked && this.canInterruptBlocking) void this.interruptBlocking(commandClient, () => blocked)
+      },
+    }
+    signal?.addEventListener('abort', wait.end)
+    this.waits.add(wait)
+    if (!this.lookTimer && !this.looking) this.scheduleLook()
 
     let jobId: string | null = null
     try {
-      // BRPOPLPUSH: pop from ready list, push to processing list
-      // Returns the job ID string (the value that was in the list), or null on timeout
-      jobId = await blockingClient.brpoplpush(
-        this.readyKey(queue),
-        this.processingKey(queue),
-        timeoutSec,
-      )
+      await Promise.race([turn, cut])
+      if (!ended && this.blockingClient === connection) {
+        blocked = true
+        // BRPOPLPUSH: pop from ready list, push to processing list
+        // Returns the job ID string (the value that was in the list), or null on timeout
+        jobId = await blockingClient.brpoplpush(
+          this.readyKey(queue),
+          this.processingKey(queue),
+          this.canInterruptBlocking ? timeoutSec : 1,
+        )
+      }
     } catch (err) {
       if (signal?.aborted || this.blockingClient !== connection) return [] // cut off by our own shutdown
       throw err
     } finally {
-      waiting = false
-      signal?.removeEventListener('abort', interrupt)
-      this.waits.delete(interrupt)
+      blocked = false
+      signal?.removeEventListener('abort', wait.end)
+      this.waits.delete(wait)
+      leave()
     }
 
     if (!jobId) return signal?.aborted || this.blockingClient !== connection || this.format.refused ? [] : claim()
@@ -1003,9 +1074,46 @@ export class RedisBackendAdapter implements BackendAdapter {
   }
 
   /**
+   * Look for what BRPOPLPUSH cannot see: delayed jobs that are due, jobs in the priority index, and
+   * the jobs of queues in line for the connection. End the waits of the queues that have a job.
+   * Returns whether the queue `asked` is paused.
+   */
+  private async look(asked = ''): Promise<boolean> {
+    clearTimeout(this.lookTimer)
+    this.lookTimer = undefined
+    this.looking = true
+    this.lookedAt = Date.now()
+    let removed = 0
+    try {
+      const queues = new Set([...this.waits].map(wait => wait.queue))
+      const [paused, count, ...found] = await this.getClient().lookForJobs(
+        this.scheduledKey(), this.jobHashPrefix(), this.keyPrefix(), this.pausedKey(),
+        String(this.lookedAt), String(LOOK_BATCH_SIZE), asked, ...queues,
+      ) as [number, number, ...string[]]
+      removed = count
+      const ready = new Set(found)
+      for (const wait of this.waits) if (ready.has(wait.queue)) wait.end()
+      return paused === 1
+    } finally {
+      this.looking = false
+      if (this.client) this.scheduleLook(removed === LOOK_BATCH_SIZE)
+    }
+  }
+
+  /** The next look, unless a worker's question about a pause brings one first. */
+  private scheduleLook(immediate = false): void {
+    clearTimeout(this.lookTimer)
+    this.lookTimer = setTimeout(() => {
+      this.lookTimer = undefined
+      if (this.waits.size > 0 && !this.looking && !this.format.refused) void this.look().catch(() => {}) // the next one tries again
+    }, immediate ? 0 : Math.max(0, this.lookedAt + LOOK_INTERVAL + 100 - Date.now()))
+    this.lookTimer.unref?.()
+  }
+
+  /**
    * End the BRPOPLPUSH under way as if it had timed out. Closing the connection
-   * instead could lose a job Redis had just popped. Several queues can be waiting in
-   * line on the one connection, so repeat until this caller's wait is over.
+   * instead could lose a job Redis had just popped. The call can get ahead of the
+   * BRPOPLPUSH, which is sent on the other connection, so repeat until the wait is over.
    */
   private async interruptBlocking(commandClient: any, isWaiting: () => boolean): Promise<void> {
     try {
@@ -1015,8 +1123,10 @@ export class RedisBackendAdapter implements BackendAdapter {
         if (id && isWaiting()) await commandClient.client('UNBLOCK', id, 'TIMEOUT')
         if (isWaiting()) await new Promise(r => setTimeout(r, 20))
       }
-    } catch {
-      // Not allowed or not supported here: the wait ends by itself after its timeout
+    } catch (error) {
+      if (error instanceof Error && /^(NOPERM|ERR unknown (command|subcommand))/i.test(error.message)) {
+        this.canInterruptBlocking = false
+      }
     }
   }
 
@@ -1103,7 +1213,7 @@ export class RedisBackendAdapter implements BackendAdapter {
     }
   }
 
-  private createBlockingClient(): { client: RedisClient; ready: Promise<void> } {
+  private createBlockingClient(): BlockingConnection {
     const options = { connectionName: this.blockingName, lazyConnect: true }
     const client = this.opts.url
       ? new Redis(this.opts.url, options)
@@ -1115,7 +1225,7 @@ export class RedisBackendAdapter implements BackendAdapter {
           ...options,
         })
 
-    const connection = { client, ready: client.connect() }
+    const connection = { client, ready: client.connect(), line: Promise.resolve() }
     void connection.ready.catch(() => {
       if (this.blockingClient === connection) this.blockingClient = null
       client.disconnect()

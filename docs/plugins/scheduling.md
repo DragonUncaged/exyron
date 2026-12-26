@@ -46,7 +46,7 @@ await q.enqueue('meeting.reminder', { meetingId: '123' }, {
 })
 ```
 
-The scheduler intercepts enqueue calls for jobs with a `runAt` and routes them through `backend.scheduleAt()`. A poller periodically checks for due jobs and promotes them to `pending`.
+The scheduler intercepts enqueue calls for jobs with a `runAt` and routes them through `backend.scheduleAt()`. A poller periodically checks for due jobs and promotes them to `pending`. Without the plugin, a job with a `runAt` waits for its time too: workers, `q.processNext()` and the HTTP and gRPC worker plugins look for due jobs themselves. After an empty fetch, `q.processNext()` and remote worker fetches try again if the look promoted a job.
 
 ### Cron Jobs
 
