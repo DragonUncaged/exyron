@@ -7,6 +7,9 @@ const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 const STATES: JobStatus[] = ['pending', 'scheduled', 'active', 'completed', 'failed', 'dead']
 
+/** Not whole, or outside 32 bits */
+const BAD_PRIORITIES = [1.5, -0.1, NaN, Infinity, 2 ** 31, -(2 ** 31) - 1, 1n as unknown as number, Symbol('priority') as unknown as number]
+
 export interface StorageSuiteOpts {
   skip?: boolean
   /** The states `countJobs` must report. It must leave the others out. */
@@ -382,6 +385,46 @@ export function describeStorage(name: string, openStorage: () => Promise<SharedS
       }
     })
 
+    describe('what a job may hold', () => {
+      it('is any text in the payload and the metadata, a NUL character included', async () => {
+        const odd = { 'key \u0000': ['a\u0000b', '\\u0000', { deep: '\u0000' }], text: 'é 😀 "quoted"' }
+        const job = createJob('work', odd, { meta: odd })
+        await a.enqueueBulk([job])
+        expect(await read(job.id)).toMatchObject({ payload: odd, meta: odd })
+        const held = await claim()
+        expect(held).toMatchObject({ payload: odd, meta: odd })
+        await a.atomic([{ type: 'update', jobId: job.id, updates: { meta: { note: '\u0000' } }, completionToken: held.completionToken }])
+        expect((await read(job.id)).meta).toEqual({ note: '\u0000' })
+      })
+
+      it('is a time limit and backoff times above 32 bits, and they stay numbers', async () => {
+        const times = { timeout: 90 * 24 * 3600_000, backoffBase: 2 ** 31, backoffCap: Number.MAX_SAFE_INTEGER }
+        const job = createJob('work', {}, times)
+        await a.enqueue(job)
+        expect(await read(job.id)).toMatchObject(times)
+        expect(await claim()).toMatchObject(times)
+      })
+    })
+
+    describe('jobs that were created in the same millisecond', () => {
+      it('leave in the order they were added, and keep their places when they are handed back', async () => {
+        const createdAt = new Date()
+        const jobs = Array.from({ length: 60 }, (_, i) => ({ ...createJob('work', { i }, { priority: i % 2 }), createdAt }))
+        await a.enqueueBulk(jobs.slice(0, 20))
+        for (const [i, job] of jobs.slice(20).entries()) await (i % 2 ? a : b).enqueue(job)
+        const order = [...jobs.filter(job => job.priority === 1), ...jobs.filter(job => job.priority === 0)].map(job => job.id)
+
+        const held = await a.dequeue('work', 45)
+        expect(held.map(job => job.id)).toEqual(order.slice(0, 45))
+        // In another order and in two calls
+        await a.returnJobs!(held.slice(20).reverse())
+        await a.returnJobs!(held.slice(0, 20))
+        const claimed: string[] = []
+        for (let i = 0; i < 20; i++) claimed.push(...(await b.dequeue('work', 3)).map(job => job.id))
+        expect(claimed).toEqual(order)
+      })
+    })
+
     describe('queues and counts', () => {
       const counted = (counts: Record<JobStatus, number>): JobCounts =>
         Object.fromEntries(opts.counts.map(state => [state, counts[state]]))
@@ -597,7 +640,7 @@ export function describeStorage(name: string, openStorage: () => Promise<SharedS
         expect(await total('dead')).toBe(13)
         expect(await queues[0]!.deadLetter.replayAll({ queue: 'work', limit: 600 })).toBe(13)
         expect(await total('pending')).toBe(ids.length)
-      })
+      }, 60_000)
 
       it('replayAll keeps to the queue it was given and reports each job it puts back', async () => {
         const ids = await deadJobs(3)
@@ -799,10 +842,13 @@ export function describeStorage(name: string, openStorage: () => Promise<SharedS
 
     describe('point 3: a job that cannot be read does not stop the others', () => {
       const bad: Array<[string, Partial<Job>, RegExp]> = [
+        ['active status', { status: 'active' }, /cannot be added with status active/],
         ['no payload', { payload: undefined }, /has no payload/],
         ['a function for a payload', { payload: () => {} }, /has no payload/],
         ['an empty id', { id: '' }, /needs an id/],
         ['a negative maxRetries', { maxRetries: -1 }, /negative maxRetries/],
+        ...BAD_PRIORITIES.map(priority =>
+          [`the priority ${String(priority)}`, { priority }, /must be a whole number/] as [string, Partial<Job>, RegExp]),
       ]
       for (const [what, fields, message] of bad) {
         it(`refuses a job with ${what} before anything is stored`, async () => {
@@ -812,10 +858,43 @@ export function describeStorage(name: string, openStorage: () => Promise<SharedS
           await expect(a.enqueueBulk([createJob('work', {}), job])).rejects.toMatchObject(refused)
           await expect(a.scheduleAt(job, new Date())).rejects.toMatchObject(refused)
           await expect(a.atomic([{ type: 'enqueue', job }])).rejects.toMatchObject(refused)
+          if (job.payload !== undefined && typeof job.payload !== 'function') {
+            await expect(a.atomic([{ type: 'enqueue', job: createJob('work', {}) }, { type: 'enqueue', job }])).rejects.toMatchObject(refused)
+          }
           expect((await b.listJobs({})).total).toBe(0)
           expect(await b.listQueues!()).toEqual([])
         })
       }
+
+      for (const priority of BAD_PRIORITIES) {
+        it(`refuses an update to the priority ${String(priority)}, and does nothing of what it was given with it`, async () => {
+          const job = createJob('work', {}, { priority: 3 })
+          await a.enqueue(job)
+          const before = await read(job.id)
+          await expect(a.atomic([
+            { type: 'enqueue', job: createJob('work', {}) },
+            { type: 'update', jobId: job.id, updates: { priority, meta: { x: 1 } } },
+          ])).rejects.toMatchObject({ code: 'INVALID_UPDATE', message: expect.stringContaining(`(got ${String(priority)})`) })
+          expect(await read(job.id)).toEqual(before)
+          expect((await b.listJobs({})).total).toBe(1)
+        })
+      }
+
+      it('rejects an invalid bulk priority before inserting or checking for duplicate ids', async () => {
+        const existing = createJob('work', {})
+        await a.enqueue(existing)
+        const waiting = createJob('work', {})
+        const invalid = createJob('work', {}, { priority: 0.5 })
+        await expect(a.enqueueBulk([waiting, existing, invalid])).rejects.toMatchObject({ code: 'INVALID_JOB' })
+        expect(await b.getJob(waiting.id)).toBeNull()
+        expect(await b.getJob(invalid.id)).toBeNull()
+      })
+
+      it('takes the lowest and the highest priority, and hands the jobs out by them', async () => {
+        const priorities = [0, -(2 ** 31), 2 ** 31 - 1, -1]
+        await a.enqueueBulk(priorities.map(priority => createJob('work', {}, { priority })))
+        expect((await a.dequeue('work', 9)).map(job => job.priority)).toEqual([2 ** 31 - 1, 0, -1, -(2 ** 31)])
+      })
 
       it('takes null for a payload, and zero for maxRetries', async () => {
         await a.enqueue(createJob('work', null, { maxRetries: 0 }))

@@ -24,6 +24,7 @@ This folder is the one place where the storage format is written and edited. Pro
 - [Intervals and limits](#intervals-and-limits)
 - [Redis events](#redis-events)
 - [Postgres and SQLite](#postgres-and-sqlite)
+  - [Earlier SQL layouts](#earlier-sql-layouts)
 - [Test vectors](#test-vectors)
 
 ## The files here
@@ -61,7 +62,7 @@ A new major version is one that a program for the old version must not write to.
 - The major version it knows, with any minor version: go on, and leave the marker as it is.
 - Another major version: do not connect. Change nothing the store holds, neither tables nor a setting such as the journal mode of SQLite, and say which version the store holds and which one the program knows. SQLite itself may still move the `-wal` file of a crashed program into the database file when the refused program closes it.
 - A marker that cannot be read counts as another major version: a wrong key type, text that is not JSON, a missing or fractional number, more than one row.
-- No marker, or a table without a row: the store is new, or was filled before there was a marker and holds version 1. Write the marker, unless the program must not change the store. Write it only if there still is none, then go by what the store holds: another program may have been first. On Redis that is `SET ... NX` and a second `GET`, in the SQL stores [one transaction with the tables](#postgres-and-sqlite).
+- No marker, or a table without a row: the store is new, or was filled before there was a marker and holds version 1. Postgres and SQLite can also hold [tables of an earlier layout](#earlier-sql-layouts), which a program refuses. Write the marker, unless the program must not change the store. Write it only if there still is none, then go by what the store holds: another program may have been first. On Redis that is `SET ... NX` and a second `GET`, in the SQL stores [one transaction with the tables](#postgres-and-sqlite).
 
 **While the store is open**, the program reads the marker again every 20 seconds:
 
@@ -87,7 +88,7 @@ A job has the same fields in every store. The name is that of the SQL column. On
 | `queue`, `name` | Text. The queue is named after the job unless the caller says otherwise. No queue may be named `job` or `lock`: [its Redis keys](#redis-keys) would be those of a job or a lock | always set |
 | `payload` | JSON, including `null` | always set |
 | `status` | `pending`, `scheduled`, `active`, `completed`, `failed` or `dead` | always set |
-| `priority` | Number. The highest leaves first; may be negative | 0 |
+| `priority` | Whole number from -2147483648 to 2147483647. The highest leaves first | 0 |
 | `tenant_id`, `idempotency_key` | Text | absent |
 | `schema_version` | [Number](#numbers-in-the-job-record), the version of the payload | absent |
 | `max_retries` | **Runs allowed in total**, the first included. 3 means three runs, not three retries. Not negative; 0 allows one run, like 1 | 3 |
@@ -112,7 +113,7 @@ Text that is set but empty (`""`) is kept and differs from text that is not set.
 
 **`error`** has `message` (text) and `retryable` (true or false), and may have `code`, `category` (`transient`, `validation`, `rate-limit`, `fatal` or `unknown`) and `stack`, all text. A failed run stores only `message`, which is the reason, and `retryable`, which is true when the job goes back to its queue and false when it does not. The other keys appear only when a caller stores an error of its own, with the job or by an update.
 
-**What a writer refuses.** Before it stores anything: an empty id, a job without a payload, a negative `max_retries`, and a queue named `job` or `lock`, which it also refuses to claim from, pause or recover. Redis checks the destination of `ackAndFetch` before completing the held job. An update may name neither `id`, `queue` nor `status`. The writer enforces these rules because the scripts and schemas do not check them.
+**What a writer refuses.** Before it stores anything: an empty id, a job without a payload, a negative `max_retries`, a job supplied with status `active` (`INVALID_JOB`), a `priority` that is a fraction, not a number or outside 32 bits, and a queue named `job` or `lock`, which it also refuses to claim from, pause or recover. Redis checks the destination of `ackAndFetch` before completing the held job. An update may name neither `id`, `queue` nor `status`, and the same rule holds for its `priority`. In a bulk add or a group of operations, one such priority refuses the whole. The writer enforces these rules because the scripts and schemas do not check them.
 
 **What a reader does with a broken record.** A claimed job with invalid JSON goes to the dead letters with the reason, and the other jobs of the claim are handed out. The Redis adapter also dead-letters a claimed hash with no `payload` field or an `id` that differs from its index id. It uses the index id and the token of the claim. Reading a job without claiming it gives a broken JSON field as not set.
 
@@ -131,26 +132,27 @@ A result is written only when there is one. A completion without a result leaves
 | Arrival number | 19 digits with zeros in front, so that text order is number order. Taken from a counter in Redis |
 | Whole numbers, priority | See [numbers in the job record](#numbers-in-the-job-record) |
 | Numbers in JSON | Node reads them as 64-bit floating point, so whole numbers are exact up to 2^53 - 1. Send larger ones as text |
-| JSON text | UTF-8. Key order and spacing carry no meaning: Postgres changes both in `payload` and `meta` |
+| JSON text | UTF-8. Key order and spacing carry no meaning |
 
 Which clock writes a time matters when machines disagree:
 
 | Clock | Times |
 |-------|-------|
-| The program | `created_at`, `started_at`, `completed_at`, `run_at`, the score of `dead`, the cutoff for promotion, the SQLite claim time and `paused_at`, and the SQL lock expiration |
+| The program | `created_at`, `started_at`, `completed_at`, `run_at`, the score of `dead`, the cutoff for promotion, the SQL lock expiration, and on SQLite the claim time, `paused_at`, `confirmed_at` and the age that recovery checks |
 | The Redis server | The score of `active`, script-generated claim tokens, the age that recovery checks, `ts` and the expiry of Redis locks |
-| The Postgres server | The check in a claim that `run_at` has passed, `paused_at` and `acquired_at` |
+| The Postgres server | The check in a claim that `run_at` has passed, `confirmed_at`, the age that recovery checks, `paused_at` and `acquired_at` |
 
 ### Numbers in the job record
 
-- Whole numbers are the only values that all three stores take. Redis and SQLite also take a fraction, and a fractional `priority` orders jobs there; Postgres refuses it. A program that writes jobs for more than one kind of store should use whole numbers. In Postgres the largest is 2147483647, which is about 24.8 days in milliseconds.
+- `priority` is a whole number within 32 bits on every store, and a writer refuses any other. A Redis store that was filled before this rule can still hold fractions, which order its jobs.
+- For the other fields, whole numbers are the only values that all three stores take. Redis and SQLite also take a fraction; Postgres refuses it. A program that writes jobs for more than one kind of store should use whole numbers.
+- In Postgres, `attempt`, `max_retries` and `schema_version` go up to 2147483647. `timeout`, `backoff_base` and `backoff_cap` have 64 bits. The Node driver gives those as text, and the package makes numbers of them, exact up to 2^53 - 1.
 - A reader accepts everything that the table says a store can give back.
 
-What happens to a fraction:
+What happens to a fraction in the other fields:
 
 | Field | Redis | SQLite | Postgres |
 |-------|-------|--------|----------|
-| `priority` | Kept and given back | Kept and given back | Refused |
 | `attempt` | Kept, and read as a whole number | Kept and given back | Refused |
 | `max_retries` | Kept, and read as a whole number | Kept and given back | Refused |
 | `schema_version` | Kept and given back | Kept and given back | Refused |
@@ -200,17 +202,19 @@ In the table, **arrive** means assign a new `_arrival` from the queue's `seq`, t
 
 ### SQL state changes
 
-These rules apply to both Postgres and SQLite. An update by id must check its conditions in the same atomic operation as its write. For claim and promotion, the Postgres adapter selects with `FOR UPDATE SKIP LOCKED` and updates in the same transaction. SQLite selects and updates in one transaction. An equivalent implementation must prevent a stale selection from overwriting a competing transition.
+These rules apply to both Postgres and SQLite. An update by id must check its conditions in the same atomic operation as its write. For claim and promotion, the Postgres adapter selects with `FOR UPDATE SKIP LOCKED` and updates in the same transaction. SQLite selects and updates in one transaction that begins as a write (`BEGIN IMMEDIATE`), and so does every other transaction that reads and then writes: one that begins as a read fails if another process writes in between. An equivalent implementation must prevent a stale selection from overwriting a competing transition.
 
 | Step | Condition | Writes | What must be atomic |
 |------|-----------|--------|---------------------|
 | Add | Id must be new, or the add is refused. Ordinary enqueue uses the supplied status. The job constructor supplies `scheduled` for a future time and `pending` otherwise | Whole row, with NULL completion token. Explicit scheduling forces `scheduled` and sets `run_at` | Uniqueness check and insert. Bulk add uses one transaction |
-| Claim | Queue matches and is unpaused. Status `pending`, with `run_at` NULL or at most the claim time. Select by `priority DESC, created_at ASC` up to the limit | `active`, caller's `started_at`, new UUID token | Pause check, selection and claim writes in one transaction |
+| Claim | Queue matches and is unpaused. Status `pending`, with `run_at` NULL or at most the claim time. Select by `priority DESC, created_at ASC, seq ASC` up to the limit | `active`, caller's `started_at`, `confirmed_at` as now, new UUID token | Pause check, selection and claim writes in one transaction |
 | Complete | By id, status `active` and matching token. Without a token, only a row whose token is NULL | `completed`, caller's `completed_at`, and result if supplied | Guard and update |
 | Fail, retry mode | By id. Status `active` and matching token as for complete, unless the caller supplies no token but the allowed statuses. If allowed statuses are supplied, must match one | `pending`, increments `attempt`, `run_at` is caller time plus delay or NULL without a delay. Replaces error only when a reason was supplied | Guards, increment and update |
 | Fail, dead-letter mode | Same guards as retry | `dead`, error JSON from reason or NULL | Guards and update |
 | Fail, terminal mode | Same guards as retry. Purge uses the allowed status `dead` and omits the token | `failed`, error JSON from reason or NULL | Guards and update |
-| Put back | By id, status `active` and matching token | `pending`, clears `started_at` and token to NULL, optionally increments `attempt`. Keeps `run_at` | Guard and update for each job. Postgres uses one batch update, SQLite one transaction |
+| Put back | By id, status `active` and matching token | `pending`, clears `started_at`, `confirmed_at` and token to NULL, optionally increments `attempt`. Keeps `run_at`, `created_at` and `seq`, so the job has its old place | Guard and update for each job. Postgres uses one batch update, SQLite one transaction |
+| Confirm | By id, status `active` and matching token, for all jobs that the process holds in one statement | `confirmed_at` as now | Guard and update. Never wait for a row that another transaction has locked: Postgres skips it (`FOR UPDATE SKIP LOCKED`), it still counts as held, and the next turn confirms it. A job that is no longer active under its token is not held: stop confirming it |
+| Recover | Queue matches, status `active`, `confirmed_at` at least the given age old. No pause check | As put back, without an attempt | Guard and update in one statement. Postgres skips rows that another transaction has locked |
 | Promote | Status `scheduled` with `run_at` at most the caller's cutoff. Select by ascending `run_at` up to the limit, including paused queues | `pending`. Keeps `run_at` | Selection and update in one transaction |
 | Replay | By id, from allowed source statuses (`dead` or `failed` according to the caller), with no token | Retry without delay or reason. Sets `pending`, increments attempt and clears `run_at`, keeping the old error | Source status check, increment and update |
 | Update | By id. If a token is supplied, requires `active` and matching token. A missing row is reported and not created. An update naming `id`, `queue` or `status` is refused before anything is written | Supplied `priority`, `attempt`, `result`, `error` and `meta` | Guard and write. SQL adapters run a group of atomic operations in one transaction |
@@ -525,12 +529,12 @@ These must be the same in every program that shares a queue. The first three bel
 
 | What | Value |
 |------|-------|
-| A process confirms the jobs it holds, from claim until it completes, nacks or returns them | every 20 seconds |
-| A worker calls `recoverJobs` for its queue | every 30 seconds |
+| A process confirms the jobs it holds, from claim until it completes, nacks or returns them, on every store | every 20 seconds |
+| A worker recovers the jobs of its queue: `recoverJobs` on Redis, the [Recover step](#sql-state-changes) on Postgres and SQLite | every 30 seconds |
 | Longest time unconfirmed that it passes | 60000 ms |
-| A program reads the [format marker](#the-format-marker) of an open store again, on Postgres and SQLite too | every 20 seconds |
+| A program reads the [format marker](#the-format-marker) of an open store again | every 20 seconds |
 
-With timely polls, a lease becomes recoverable 60 seconds after its last confirmation and can wait up to a further 30 seconds for the next recovery pass. How long a job has run plays no part. Jobs that were claimed and wait in the process for a free slot are confirmed too.
+With timely polls, a lease becomes recoverable 60 seconds after its last confirmation and can wait up to a further 30 seconds for the next recovery pass. How long a job has run plays no part. Jobs that were claimed and wait in the process for a free slot are confirmed too. The hold ends when the process tries to store the outcome, even if that write fails. Recovery runs while the queue is paused or every worker slot is busy.
 
 | What | Value |
 |------|-------|
@@ -557,38 +561,53 @@ Successful completion and dead letter write an entry in `<p>:<q>:events:stream` 
 
 The schemas are [`sql/postgres.sql`](sql/postgres.sql) and [`sql/sqlite.sql`](sql/sqlite.sql). Each creates what is missing and changes nothing that exists.
 
-| Table | Postgres | SQLite | Holds |
-|-------|----------|--------|-------|
-| Jobs | `exyron_jobs` | `jobs` | One row for each job, with the fields of [the job](#the-job) as columns |
-| Locks | `exyron_locks` | `locks` | `key`, `expires_at`, `token`; in Postgres also `acquired_at` |
-| Paused queues | `exyron_paused_queues` | `paused_queues` | `queue`, `paused_at` |
-| [Format marker](#the-format-marker) | `exyron_meta` | `exyron_meta` | One row: `id`, `major`, `minor`, all INTEGER |
+| Table | Holds |
+|-------|-------|
+| Jobs | One row for each job, with the fields of [the job](#the-job) as columns, and `confirmed_at` and `seq` |
+| Locks | `key`, `expires_at`, `token`; in Postgres also `acquired_at` |
+| Paused queues | `queue`, `paused_at` |
+| [Format marker](#the-format-marker) | One row: `id`, `major`, `minor`, all INTEGER |
 
 | Columns | Postgres | SQLite |
 |---------|----------|--------|
 | `id`, `queue`, `name`, `status`, `backoff`, `tenant_id`, `idempotency_key`, `workflow_id`, `step_id`, `parent_job_id`, `trace_id`, `span_id`, `cron`, `completion_token` | TEXT | TEXT |
-| `priority`, `schema_version`, `max_retries`, `attempt`, `backoff_base`, `backoff_cap`, `timeout` | INTEGER | INTEGER, which in SQLite also holds [fractions](#numbers-in-the-job-record) |
+| `priority`, `schema_version`, `max_retries`, `attempt` | INTEGER | INTEGER, which in SQLite also holds [fractions](#numbers-in-the-job-record) |
+| `timeout`, `backoff_base`, `backoff_cap` | BIGINT | INTEGER, as above |
+| `seq` | BIGINT, an identity column | INTEGER PRIMARY KEY, the number of the row |
 | `backoff_jitter` | BOOLEAN | INTEGER, 0 or 1 |
-| `payload`, `meta` | JSONB | TEXT with JSON |
+| `payload`, `meta`, `error` | JSON | TEXT with JSON |
 | `result` | TEXT with JSON | TEXT with JSON |
-| `error` | JSON | TEXT with JSON |
-| `run_at`, `deadline`, `created_at`, `started_at`, `completed_at`, and the times in the other tables | TIMESTAMPTZ | TEXT, time text |
+| `run_at`, `deadline`, `created_at`, `started_at`, `completed_at`, `confirmed_at`, and the times in the other tables | TIMESTAMPTZ | TEXT, time text |
 
 What is not set is NULL. A `result` of JSON `null` is the text `null`.
 
-Postgres refuses the character U+0000 in every TEXT column, `id`, `queue` and `name` included, and in JSONB, so in `payload` and `meta`. In `result` and `error` it stands as the six characters `\u0000` of the JSON text, which TEXT and JSON take, so a handler may return or throw anything.
+**`confirmed_at`** counts only while a job is `active`. Every claim sets it, and the holder refreshes it every 20 seconds. Hand-back and recovery clear it. A program that claims without setting it leaves the job unrecoverable if the value is NULL, or eligible for recovery too early if the value is left over from a claim before a retry.
 
-**Setting up.** The [format marker](#the-format-marker) comes first: if it names another major version, nothing below is done.
+**`seq`** counts up with every row that is added. It orders jobs of one priority that were created in the same millisecond, and it never changes.
+
+Postgres refuses the character U+0000 in every TEXT column, `id`, `queue` and `name` included. In `payload`, `meta`, `result` and `error` it stands as the six characters `\u0000` of the JSON text, which TEXT and JSON take, so these may hold anything.
+
+**Setting up.** If the [format marker](#the-format-marker) names another major version, or the store has [tables of an earlier layout](#earlier-sql-layouts), nothing below is done.
 
 - Postgres, in one `READ COMMITTED` transaction: take the advisory lock `hashtext('exyron_schema')`, read the marker, send the file as one query without parameters, and add the marker's row if there is none. `IF NOT EXISTS` does not make concurrent creation safe, so the file takes that lock itself as well. A program that creates the tables another way must take the same lock.
-- SQLite: read the marker. If there is none, begin an `IMMEDIATE` transaction, read it again, and create the tables and the marker's row in it. Then `PRAGMA journal_mode = WAL`, which SQLite can refuse as busy at once, without its usual wait, while another process opens the same new file: try again. Then the file, which adds tables that an older store lacks, and `PRAGMA foreign_keys = ON`.
+- SQLite: begin an `IMMEDIATE` transaction. Check for the earlier layout and read the marker, then create any missing tables and write the marker if absent. After commit, set `PRAGMA journal_mode = WAL` and `PRAGMA foreign_keys = ON`. Retry the journal mode change if SQLite refuses it because another process is opening the file.
 
 See [SQL state changes](#sql-state-changes) for row guards, writes and transaction boundaries.
 
-- Two jobs of one priority that were created in the same millisecond have no fixed order.
 - A queue exists while it has a row. Counts are exact for every status, and a waiting retry counts as pending.
 - Take a lock: delete the row of that key if it has expired, then insert one, which fails while the lock is held. Release it: delete by key and token.
-- No SQL column records when a job was last confirmed. SQL storage alone leaves a dead process’s jobs `active`. On restart, the crash-recovery plugin can recover the process’s own active jobs from its write-ahead log using their logged tokens. It requeues them by default and can be configured to fail or dead-letter them.
+- The jobs of a dead process come back by the Recover step, at the [intervals](#intervals-and-limits) that hold for every store. The crash-recovery plugin acts on the same jobs when the process starts again: it ends the claims in its write-ahead log under their tokens and counts an attempt when it requeues a job. Whichever comes first changes the row, and the other then finds no active job under that token and does nothing.
+
+### Earlier SQL layouts
+
+Before version 1.0 was final, the tables had no `confirmed_at` and no `seq`, and in SQLite they were called `jobs`, `locks` and `paused_queues`. Their marker, if they have one, says 1.0 too. This version neither reads nor converts them. So that no job is forgotten in them, a program looks for them when it connects, before it writes anything, and refuses the store:
+
+- Postgres: the name `exyron_jobs` leads to a table without a column `confirmed_at`, in any schema of the search path. New tables would be made in the first schema, but until they are, programs with that search path use the one that is there.
+- SQLite: there is a table `jobs` with the columns `completion_token`, `parent_job_id` and `backoff_jitter`, even if it is empty. Any other table `jobs` belongs to an application and is left alone.
+
+Let the earlier version finish its jobs, then stop every program of that version before the first program of this version opens the store. Drop the old jobs table or use an empty store.
+
+If the versions run together, on SQLite each uses its own jobs table and cannot see the other's jobs. Once the earlier program creates its table, the next program of this version that connects will refuse the file. On Postgres an earlier program can claim from the new table without setting `confirmed_at`, leaving the job unrecoverable or eligible for recovery too early.
 
 ## Test vectors
 
@@ -603,11 +622,11 @@ Jobs are written with the names of the Node fields: `maxRetries` for `max_retrie
 | `job` | The job before it is stored. `backoff` `custom` stands for a function |
 | `steps` | What was done, on an empty store: `enqueue`; `schedule`, at `runAt`; `promote`, at `runAt`; `claim`, which must hand out the job as it then reads back; `complete`, with `result` as JSON text; `retry`, `dead` and `fail`, with `reason`, and `delay` in milliseconds; `return`, with `countAttempt`; `update`, with `updates` |
 | `stored.redis` | The hash, by field |
-| `stored.postgres` | The row, by column, with times as time text and `payload`, `meta` and `error` as Postgres prints them. `null`: Postgres refuses the job |
+| `stored.postgres` | The row, by column, with times as time text, `payload`, `meta` and `error` as their text, and `timeout`, `backoff_base` and `backoff_cap` as numbers. `null`: Postgres refuses the job |
 | `stored.sqlite` | The row, by column |
 | `read` | The job that every store reads from its stored form |
 
-What no two runs share has a fixed value in `stored` and `read`: the token is `token`, `started_at` is 03:05:00, `completed_at` is 03:06:00 and the `run_at` of a delayed retry is 03:07:00, all on 2026-01-02. Caller-supplied times are compared exactly. Before normalizing a delayed retry time, check that it equals the requested delay added to a moment within the observed retry call. Compare JSON by value. Compare everything else exactly.
+What no two runs share has a fixed value in `stored` and `read`: the token is `token`, `seq` is 1, `started_at` and `confirmed_at` are 03:05:00, `completed_at` is 03:06:00 and the `run_at` of a delayed retry is 03:07:00, all on 2026-01-02. Caller-supplied times are compared exactly. Before normalizing a delayed retry time, check that it equals the requested delay added to a moment within the observed retry call. Compare JSON by value. Compare everything else exactly.
 
 **`backoff.json`**: `backoff`, `attempt`, and `backoffBase` and `backoffCap` where they are set, with the `delay` before the retry, without jitter.
 

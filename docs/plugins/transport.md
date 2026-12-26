@@ -2,7 +2,7 @@
 
 Transport plugins let you distribute job processing to remote workers over the network. The Exyron server manages the queue, while workers connect via gRPC or HTTP to fetch and complete jobs.
 
-A claimed job stays active if its remote worker disappears before reporting back, including when the client disconnects while the server is answering its fetch. With Redis, the server's storage adapter confirms the job every 20 seconds while it is running, and after the server shuts down or is killed, a worker on the same queue in any process checks every 30 seconds and puts the job back once it has gone 60 seconds without confirmation. Postgres and SQLite leave these jobs active even after the server exits because they have no recovery for them.
+A claimed job stays active if its remote worker disappears before reporting back, including when the client disconnects while the server is answering its fetch. On every store, the server's storage adapter confirms the job every 20 seconds while the server is running, so the job stays active for as long as the server lives. After the server shuts down or is killed, a worker on the same queue in any process checks every 30 seconds and puts the job back once it has gone 60 seconds without confirmation. These checks run in processes that called `startWorker()` for the queue, so a queue that only remote workers use needs one of those.
 
 The `@exyron` packages are not published to npm; do not install them from there, and see [building from source](../installation.md#quick-install) first.
 

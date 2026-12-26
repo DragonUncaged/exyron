@@ -1,6 +1,6 @@
 # @exyron/plugin-crash-recovery
 
-> WAL-based crash recovery for Exyron. Automatically requeue orphaned jobs after a process crash.
+> WAL-based crash recovery for Exyron. Requeue orphaned jobs as soon as a crashed process starts again.
 
 ## Installation
 
@@ -32,6 +32,8 @@ q.use(crashRecovery({
 | `shutdownTimeout` | `number` | `30000` | Max shutdown wait time (ms) |
 
 **Depends on:** `backend`
+
+The built-in stores put the jobs of a dead process back by themselves after 60 to 90 seconds. Whichever comes first acts on the job, and the other leaves it alone.
 
 ## Exports
 

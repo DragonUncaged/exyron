@@ -280,7 +280,7 @@ try {
 
 ## Crash Recovery
 
-Write-ahead log (WAL) based recovery of orphaned jobs. If the process crashes mid-execution, jobs are automatically requeued on the next startup.
+Write-ahead log (WAL) based recovery of orphaned jobs. If the process crashes mid-execution, its jobs are requeued on the next startup, unless the storage has already put them back.
 
 ### Installation
 
@@ -319,6 +319,11 @@ q.use(crashRecovery({
 ### Recovery Strategies
 
 A custom callback chooses a recovery action without performing side effects. Recovery calls it for each unfinished claim in the log whose job storage still marks active. If a newer claim holds the job, storage skips the action and recovery excludes that job from its count.
+
+The built-in stores also recover such jobs [by themselves](backends.md#jobs-of-a-dead-process), after 60 to 90 seconds and without the log. Both can act on the same job, and only the first one does:
+
+- **The process starts again before that.** The plugin acts on the job at once, by the strategy below. A requeue by the plugin counts an attempt.
+- **The storage was first**, because the process stayed away for longer. The job is back in its queue or with another worker, no attempt was counted, and the plugin leaves it alone. `'fail'` and a custom function then have no say, so do not rely on them to keep a job from running again.
 
 | Strategy | Behavior |
 |----------|----------|

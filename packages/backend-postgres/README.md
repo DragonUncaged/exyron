@@ -42,9 +42,15 @@ await q.start()
 
 The `result` column holds what the handler returned, as JSON text. Cast it to query inside it: `result::jsonb ->> 'id'`. A cast to `jsonb` fails on text that contains `\u0000`.
 
+`payload`, `meta` and `error` are of the type `json`, which keeps every payload as it was sent. `payload ->> 'id'` works as it is. The operators and indexes of `jsonb`, such as `@>`, need the same cast.
+
+## Jobs of a Dead Process
+
+The adapter confirms the jobs it holds every 20 seconds, in the column `confirmed_at`, and workers put back those that nobody has confirmed for 60 seconds. See [Jobs of a Dead Process](../../docs/plugins/backends.md#jobs-of-a-dead-process).
+
 ## Pausing
 
-Paused queues are kept in the `exyron_paused_queues` table. `q.start()` adds it to existing databases, so the first start after upgrading needs permission to create tables. See [Shutdown and Pausing](../../docs/deployment.md#shutdown-and-pausing).
+Paused queues are kept in the `exyron_paused_queues` table. `q.start()` creates the tables, so the first start needs permission for that. See [Shutdown and Pausing](../../docs/deployment.md#shutdown-and-pausing).
 
 ## When to Use
 

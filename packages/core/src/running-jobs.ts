@@ -92,6 +92,10 @@ export class QueueGate {
     return !this.storedPause && !this.updating && !this.stopping
   }
 
+  get isStopping(): boolean {
+    return this.stopping
+  }
+
   get pausedInStorage(): boolean {
     return this.storedPause
   }

@@ -298,15 +298,15 @@ describe.skipIf(!REDIS_URL)('Redis: jobs of one priority leave in the order they
     ])
   })
 
-  it.each([1000, Number.MAX_VALUE, -Number.MAX_VALUE])('keeps FIFO at priority %s', async priority => {
+  it.each([1000, 2 ** 31 - 1, -(2 ** 31)])('keeps FIFO at priority %s', async priority => {
     const jobs = arrivals(6, { priority })
     await adapter.enqueueBulk(jobs)
     expect(ids(await adapter.dequeue('work', 6))).toEqual(ids(jobs))
   })
 
-  it('orders nearby fractional priorities separately from arrival', async () => {
-    const [first, second] = arrivals(2, { priority: 1.5 })
-    second!.priority += Number.EPSILON
+  it('orders nearby priorities separately from arrival', async () => {
+    const [first, second] = arrivals(2, { priority: 2 ** 31 - 2 })
+    second!.priority += 1
     await adapter.enqueueBulk([first!, second!])
 
     const fetched = await adapter.dequeue('work', 2)
