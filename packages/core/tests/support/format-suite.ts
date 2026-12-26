@@ -356,6 +356,7 @@ export function describeFormat(
       it('once changed, leaves an open store only reads and the outcomes of its own jobs', async () => {
         const adapter = await connect()
         await fill(adapter)
+        await adapter.scheduleAt(createJob('work', {}), new Date(Date.now() - 1000))
         await adapter.enqueueBulk(Array.from({ length: 5 }, (_, i) => createJob('work', i, { priority: 9 })))
         const [acked, fetched, nacked, returned, updated] = await adapter.dequeue('work', 5) as [DequeuedJob, DequeuedJob, DequeuedJob, DequeuedJob, DequeuedJob]
         await adapter.pauseQueue!('paused')
@@ -380,7 +381,7 @@ export function describeFormat(
         ]
         for (const call of refused) await expect(call(), String(call)).rejects.toEqual(mismatch)
         // These are run by timers, which must not see an error: they do nothing
-        expect(await adapter.pollScheduled(new Date(Date.now() + 120_000), 10)).toEqual([])
+        expect(await adapter.pollScheduled(new Date(), 10)).toEqual([])
         expect(await adapter.acquireLock('leader', 1000, 'token')).toBe(false)
         expect(await adapter.recoverStaleJobs!('work', 0)).toEqual([])
         expect(await store.dump()).toEqual(before)

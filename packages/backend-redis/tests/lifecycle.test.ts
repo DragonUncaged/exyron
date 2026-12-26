@@ -45,6 +45,7 @@ describeStorage('Redis', openStorage, {
   skip: !REDIS_URL,
   counts: ['pending', 'active', 'dead'],
   countsWaitingRetries: false,
+  hasClock: true,
 })
 describeRecovery('Redis', openStorage, {
   skip: !REDIS_URL,

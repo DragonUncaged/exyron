@@ -42,7 +42,7 @@ docker run -d -p 6379:6379 redis:7-alpine
 
 ```bash
 pnpm add --workspace @exyron/core @exyron/backend-postgres
-# Requires PostgreSQL running
+# Requires PostgreSQL 13 or later running
 docker run -d -p 5432:5432 -e POSTGRES_PASSWORD=exyron postgres:16-alpine
 ```
 

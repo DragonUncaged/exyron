@@ -32,6 +32,18 @@ describe.skipIf(!REDIS_URL)('Redis: jobs of one priority leave in the order they
       expect(ids(await adapter.dequeue('work', 6))).toEqual(ids(jobs))
     })
 
+    it('after enqueueing due timed and untimed jobs in the same batch', async () => {
+      const jobs = arrivals(4, { priority })
+      const [seconds] = await area.raw.time()
+      const due = new Date(Number(seconds) * 1000 - 1000)
+      jobs[0]!.runAt = due
+      jobs[2]!.runAt = due
+
+      await adapter.enqueueBulk(jobs)
+
+      expect(ids(await adapter.dequeue('work', jobs.length))).toEqual(ids(jobs))
+    })
+
     it('when fetched one at a time', async () => {
       const jobs = arrivals(4, { priority })
       await adapter.enqueueBulk(jobs)
@@ -133,15 +145,12 @@ describe.skipIf(!REDIS_URL)('Redis: jobs of one priority leave in the order they
 
       await adapter.scheduleAt(jobs[0]!, due)
       await adapter.scheduleAt(jobs[1]!, due)
-      const clock = vi.spyOn(Date, 'now').mockReturnValue(due.getTime() - 1000)
-      try {
-        for (const job of held) await adapter.nack(job.id, { delay: 1000, completionToken: job.completionToken })
-      } finally {
-        clock.mockRestore()
-      }
+      for (const job of held) await adapter.nack(job.id, { delay: 1000, completionToken: job.completionToken })
+      const scheduled = `${area.prefix}:scheduled`
+      for (const member of await area.raw.zrange(scheduled, 0, -1)) await area.raw.zadd(scheduled, due.getTime(), member)
 
-      expect(ids(await adapter.pollScheduled(due, 3))).toEqual(ids(jobs.slice(0, 3)))
-      expect(ids(await adapter.pollScheduled(due, 3))).toEqual(ids(jobs.slice(3)))
+      expect(ids(await adapter.pollScheduled(new Date(), 3))).toEqual(ids(jobs.slice(0, 3)))
+      expect(ids(await adapter.pollScheduled(new Date(), 3))).toEqual(ids(jobs.slice(3)))
       expect(ids(await adapter.dequeue('work', 5))).toEqual(ids(jobs))
     })
 

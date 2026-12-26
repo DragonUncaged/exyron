@@ -66,11 +66,8 @@ export async function play(store, { job, steps }) {
 }
 
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
-const TOKEN = {
-  redis: /^.+:\d{11,16}$/,
-  postgres: /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/,
-  sqlite: /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/,
-}
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+const TOKEN = { redis: /^.+:\d{11,16}$/, postgres: UUID, sqlite: UUID }
 const FIXED = {
   completion_token: 'token',
   started_at: '2026-01-02T03:05:00.000Z',
@@ -126,6 +123,10 @@ export function settle(kind, stored, { job, steps }, windows) {
     settled.confirmed_at = FIXED.started_at
   }
   if (settled.seq) settled.seq = 1
+  if (settled._nack) {
+    if (!UUID.test(settled._nack)) throw new Error(`${kind}: _nack has an unexpected form`)
+    settled._nack = 'call'
+  }
   if (settled.completion_token) {
     if (!TOKEN[kind].test(settled.completion_token)) throw new Error(`${kind}: completion_token has an unexpected form`)
     settled.completion_token = FIXED.completion_token

@@ -74,7 +74,7 @@ After a cron job completes, the scheduler automatically computes and schedules t
 ### How It Works
 
 1. **Enqueue intercept** (transform phase): Jobs with `runAt` are stored via `scheduleAt()` instead of the normal enqueue path.
-2. **Polling**: A `DelayedJobPoller` runs every `pollInterval` ms, calling `backend.pollScheduled()` to find and promote due jobs.
+2. **Polling**: A `DelayedJobPoller` runs every `pollInterval` ms, calling `backend.pollScheduled()` to find and promote due jobs. The clock of the Redis or Postgres server decides which are due, so the clocks of the workers do not matter. SQLite goes by the clock of its machine. A `runAt` is taken as it is: one computed with `Date.now()` carries the error of the clock it was computed on.
 3. **Cron scheduling**: On `job:completed`, if the job has a `cron` field, the `CronManager` computes the next run time and schedules it.
 4. **Leader election**: In multi-worker setups, cron scheduling uses `backend.acquireLock()` to ensure only one worker schedules the next occurrence. Each acquisition has its own token, so a leader that stops after its lease ran out does not release the lease of the next one.
 

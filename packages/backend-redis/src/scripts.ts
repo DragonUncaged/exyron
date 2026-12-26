@@ -11,21 +11,19 @@ local function ack_queue(hash_key, token)
   return nil, job[3] == 'completed' and token ~= '' and 2 or 0
 end
 
-local function acknowledge(hash_key, queue_prefix, job_id, completed_at, result_arg, ts, keep_lease)
+local function acknowledge(hash_key, queue_prefix, job_id, completed_at, result, ts, keep_lease)
   local channel = queue_prefix .. ':events'
-  local result_json = result_arg ~= '' and result_arg or (redis.call('HGET', hash_key, 'result') or '')
-  local event = cjson.encode({event='completed', jobId=job_id, result=result_json, ts=ts})
   if not keep_lease then
     local removed = redis.pcall('ZREM', queue_prefix .. ':active', job_id)
     if type(removed) == 'table' then return removed end
   end
-  redis.call('XADD', channel .. ':stream', 'MAXLEN', '~', 500, '*', 'event', 'completed', 'jobId', job_id, 'result', result_json)
-  if result_arg ~= '' then
-    redis.call('HSET', hash_key, 'status', 'completed', 'completed_at', completed_at, 'result', result_arg)
+  local entry = redis.call('XADD', channel .. ':stream', 'MAXLEN', '~', 500, '*', 'event', 'completed', 'jobId', job_id)
+  if result ~= '' then
+    redis.call('HSET', hash_key, 'status', 'completed', 'completed_at', completed_at, 'result', result)
   else
     redis.call('HSET', hash_key, 'status', 'completed', 'completed_at', completed_at)
   end
-  redis.call('PUBLISH', channel, event)
+  redis.call('PUBLISH', channel, cjson.encode({event='completed', jobId=job_id, ts=ts, streamId=entry}))
   return 1
 end
 
@@ -141,21 +139,19 @@ local function ack_queue(hash_key, token)
   return nil, job[3] == 'completed' and token ~= '' and 2 or 0
 end
 
-local function acknowledge(hash_key, queue_prefix, job_id, completed_at, result_arg, ts, keep_lease)
+local function acknowledge(hash_key, queue_prefix, job_id, completed_at, result, ts, keep_lease)
   local channel = queue_prefix .. ':events'
-  local result_json = result_arg ~= '' and result_arg or (redis.call('HGET', hash_key, 'result') or '')
-  local event = cjson.encode({event='completed', jobId=job_id, result=result_json, ts=ts})
   if not keep_lease then
     local removed = redis.pcall('ZREM', queue_prefix .. ':active', job_id)
     if type(removed) == 'table' then return removed end
   end
-  redis.call('XADD', channel .. ':stream', 'MAXLEN', '~', 500, '*', 'event', 'completed', 'jobId', job_id, 'result', result_json)
-  if result_arg ~= '' then
-    redis.call('HSET', hash_key, 'status', 'completed', 'completed_at', completed_at, 'result', result_arg)
+  local entry = redis.call('XADD', channel .. ':stream', 'MAXLEN', '~', 500, '*', 'event', 'completed', 'jobId', job_id)
+  if result ~= '' then
+    redis.call('HSET', hash_key, 'status', 'completed', 'completed_at', completed_at, 'result', result)
   else
     redis.call('HSET', hash_key, 'status', 'completed', 'completed_at', completed_at)
   end
-  redis.call('PUBLISH', channel, event)
+  redis.call('PUBLISH', channel, cjson.encode({event='completed', jobId=job_id, ts=ts, streamId=entry}))
   return 1
 end
 
@@ -600,6 +596,10 @@ return failures
   lookForJobs: `
 
 
+local time = redis.call('TIME')
+local now_ms = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+
+
 
 local function next_arrival(seq_key)
   local next = redis.call('INCRBY', seq_key, 1)
@@ -649,8 +649,8 @@ local function member_id(member)
   return string.sub(member, 21)
 end
 
-local function promote_due(scheduled_key, hash_prefix, prefix, cutoff, limit)
-  local members = redis.call('ZRANGEBYSCORE', scheduled_key, '-inf', cutoff, 'LIMIT', 0, limit)
+local function promote_due(scheduled_key, hash_prefix, prefix, limit)
+  local members = redis.call('ZRANGEBYSCORE', scheduled_key, '-inf', now_ms, 'LIMIT', 0, limit)
   local ids = {}
   for _, member in ipairs(members) do
     local id = member_id(member)
@@ -672,10 +672,10 @@ local function promote_due(scheduled_key, hash_prefix, prefix, cutoff, limit)
   return ids, #members
 end
 
-local moved, _, removed = pcall(promote_due, KEYS[1], KEYS[2], KEYS[3], ARGV[1], ARGV[2])
-local found = {redis.call('SISMEMBER', KEYS[4], ARGV[3]), moved and removed or 0}
+local moved, _, removed = pcall(promote_due, KEYS[1], KEYS[2], KEYS[3], ARGV[1])
+local found = {redis.call('SISMEMBER', KEYS[4], ARGV[2]), moved and removed or 0}
 local indexes = {}
-for i = 4, #ARGV do
+for i = 3, #ARGV do
   table.insert(indexes, KEYS[3] .. ARGV[i] .. ':ready')
   table.insert(indexes, KEYS[3] .. ARGV[i] .. ':priority')
 end
@@ -684,7 +684,7 @@ for first = 1, #indexes, 1000 do
   if redis.call('EXISTS', unpack(indexes, first, last)) > 0 then
     for i = first, last, 2 do
       if redis.call('EXISTS', indexes[i], indexes[i + 1]) > 0 then
-        table.insert(found, ARGV[(i + 7) / 2])
+        table.insert(found, ARGV[(i + 5) / 2])
       end
     end
   end
@@ -698,7 +698,11 @@ local job_id = ARGV[1]
 local mode = ARGV[2]
 local error_json = ARGV[3]
 local delay_ms = tonumber(ARGV[4])
-local now_ms = tonumber(ARGV[5])
+local call_id = ARGV[5]
+
+local time = redis.call('TIME')
+local now_ms = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+
 
 
 local function next_arrival(seq_key)
@@ -746,23 +750,13 @@ end
 
 local run_at = mode == 'requeue' and delay_ms > 0 and string.format('%.0f', now_ms + delay_ms) or ''
 
-local function applied_before(job, token)
-  if token == '' or job[3] ~= token then return false end
-  local stored = redis.call('HMGET', hash_key, 'error', 'run_at')
-  if mode == 'requeue' then
-    return job[2] == 'pending' and stored[2] == run_at and (error_json == '' or stored[1] == error_json)
-  end
-  return job[2] == (mode == 'dead' and 'dead' or 'failed') and stored[1] == error_json
-end
-
-local job = redis.call('HMGET', hash_key, 'queue', 'status', 'completion_token', '_arrival', '_scheduled_member')
+local job = redis.call('HMGET', hash_key, 'queue', 'status', 'completion_token', '_arrival', '_scheduled_member', '_nack')
 if not job[1] then return 0 end
+if job[6] == call_id then return 2 end
 local token = ARGV[7]
 local statuses = ARGV[6]
 if not token and (not statuses or statuses == '') then return 0 end
-if token and (job[2] ~= 'active' or (job[3] or '') ~= token) then
-  return applied_before(job, token) and 2 or 0
-end
+if token and (job[2] ~= 'active' or (job[3] or '') ~= token) then return 0 end
 if statuses and statuses ~= '' then
   local matches = false
   for _, status in ipairs(cjson.decode(statuses)) do
@@ -803,20 +797,18 @@ end
 
 if mode == 'dead' then
   require_type(queue_prefix .. ':events:stream', 'stream')
-  local ts = redis.call('TIME')[1]
-  local event = cjson.encode({event='failed', jobId=job_id, error=error_json, ts=ts})
-  redis.call('XADD', queue_prefix .. ':events:stream', 'MAXLEN', '~', 500, '*', 'event', 'failed', 'jobId', job_id, 'error', error_json)
+  local entry = redis.call('XADD', queue_prefix .. ':events:stream', 'MAXLEN', '~', 500, '*', 'event', 'failed', 'jobId', job_id, 'error', error_json)
   leave_state()
   redis.call('ZADD', dead_key, now_ms, job_id)
-  redis.call('HSET', hash_key, 'status', 'dead', 'error', error_json)
+  redis.call('HSET', hash_key, 'status', 'dead', 'error', error_json, '_nack', call_id)
   redis.call('ZREM', active_key, job_id)
-  redis.call('PUBLISH', queue_prefix .. ':events', event)
+  redis.call('PUBLISH', queue_prefix .. ':events', cjson.encode({event='failed', jobId=job_id, error=error_json, ts=time[1], streamId=entry}))
   return 1
 end
 
 if mode == 'fail' then
   leave_state()
-  redis.call('HSET', hash_key, 'status', 'failed', 'error', error_json)
+  redis.call('HSET', hash_key, 'status', 'failed', 'error', error_json, '_nack', call_id)
   if leaving_dead then redis.call('ZREM', dead_key, job_id) end
   redis.call('ZREM', active_key, job_id)
   return 1
@@ -841,13 +833,17 @@ else
   leave_state()
   arrive(hash_key, ready_key, priority_key, priority, job_id, arrival)
 end
-redis.call('HSET', hash_key, 'status', 'pending', 'attempt', tostring(attempt), 'run_at', run_at)
+redis.call('HSET', hash_key, 'status', 'pending', 'attempt', tostring(attempt), 'run_at', run_at, '_nack', call_id)
 if error_json ~= '' then redis.call('HSET', hash_key, 'error', error_json) end
 if leaving_dead then redis.call('ZREM', dead_key, job_id) end
 redis.call('ZREM', active_key, job_id)
 return 1
 `,
   promoteJobs: `
+
+
+local time = redis.call('TIME')
+local now_ms = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
 
 
 
@@ -899,8 +895,8 @@ local function member_id(member)
   return string.sub(member, 21)
 end
 
-local function promote_due(scheduled_key, hash_prefix, prefix, cutoff, limit)
-  local members = redis.call('ZRANGEBYSCORE', scheduled_key, '-inf', cutoff, 'LIMIT', 0, limit)
+local function promote_due(scheduled_key, hash_prefix, prefix, limit)
+  local members = redis.call('ZRANGEBYSCORE', scheduled_key, '-inf', now_ms, 'LIMIT', 0, limit)
   local ids = {}
   for _, member in ipairs(members) do
     local id = member_id(member)
@@ -922,7 +918,7 @@ local function promote_due(scheduled_key, hash_prefix, prefix, cutoff, limit)
   return ids, #members
 end
 
-return (promote_due(KEYS[1], KEYS[2], KEYS[3], ARGV[1], ARGV[2]))
+return (promote_due(KEYS[1], KEYS[2], KEYS[3], ARGV[1]))
 `,
   recoverJobs: `
 local active_key = KEYS[1]
@@ -1101,6 +1097,11 @@ return returned
 `,
   scheduleJob: `
 
+local time = redis.call('TIME')
+local now_ms = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+
+
+
 local function next_arrival(seq_key)
   local next = redis.call('INCRBY', seq_key, 1)
   if next < 9007199254740992 then return string.format('%019d', next) end
@@ -1112,11 +1113,51 @@ local function ordered_member(arrival, id)
   return arrival .. ':' .. id
 end
 
+
+local function require_type(key, expected)
+  local actual = redis.call('TYPE', key).ok
+  if actual ~= 'none' and actual ~= expected then
+    error('WRONGTYPE ' .. key .. ' must be a ' .. expected)
+  end
+end
+
+local function job_priority(value)
+  local priority = tonumber(value) or 0
+  if priority ~= priority then return 0 end
+  return priority
+end
+
+local function add_ordered(priority_key, priority, arrival, id)
+  redis.call('ZADD', priority_key, string.format('%.17g', -priority), ordered_member(arrival, id))
+end
+
+local function leave_ready(queue_prefix, id, arrival)
+  return redis.call('ZREM', queue_prefix .. ':priority', ordered_member(arrival, id)) > 0
+    or redis.call('LREM', queue_prefix .. ':ready', 0, id) > 0
+end
+
+local function arrive(hash_key, ready_key, priority_key, priority, id, arrival)
+  if priority == 0 then
+    redis.call('LPUSH', ready_key, id)
+  else
+    add_ordered(priority_key, priority, arrival, id)
+  end
+  redis.call('HSET', hash_key, '_arrival', arrival)
+end
+
 if redis.call('HLEN', KEYS[1]) > 0 then return 0 end
 if ARGV[3] ~= '' then redis.call('SADD', KEYS[4], ARGV[3]) end
+if ARGV[4] ~= '' and tonumber(ARGV[1]) <= now_ms then
+  require_type(KEYS[6], 'list')
+  require_type(KEYS[7], 'zset')
+  local arrival = next_arrival(KEYS[5])
+  redis.call('HSET', KEYS[1], unpack(ARGV, 5))
+  arrive(KEYS[1], KEYS[6], KEYS[7], job_priority(ARGV[4]), ARGV[2], arrival)
+  return 1
+end
 local member = ordered_member(next_arrival(KEYS[3]), ARGV[2])
 redis.call('ZADD', KEYS[2], ARGV[1], member)
-redis.call('HSET', KEYS[1], 'run_at', ARGV[1], '_scheduled_member', member, unpack(ARGV, 4))
+redis.call('HSET', KEYS[1], 'run_at', ARGV[1], '_scheduled_member', member, unpack(ARGV, 5))
 return 1
 `,
   updateJob: `

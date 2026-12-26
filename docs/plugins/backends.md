@@ -124,7 +124,7 @@ The Redis backend uses a **hybrid list + sorted-set model** optimized for throug
 - Hot fields (id, queue, name, payload, status, priority, attempt, max_retries, completion_token, created_at, started_at, completed_at, _arrival) stay as individual hash fields for fast Lua script access.
 - Cold fields (backoff settings, workflow IDs, tenant IDs, trace IDs, metadata, etc.) are packed into a single `_ext` JSON blob.
 - A result, an error, a retry time or changed metadata recorded later gets a hash field of its own, and reading a job returns it. A NACK with an explicit completion token applies only to the matching active claim. Administrative operations such as dead-letter replay and purge have no token and name the states they act on. They clear the job's old token.
-- The Redis NACK script requires a token argument or a source status list. A status-only NACK can apply twice after a lost reply if its source status matches again. The library names only `dead` and `failed`. Writers that name `active` or `pending` should disable automatic resends for those calls.
+- The Redis NACK script requires a token argument or a source status list. The job keeps the id of its last NACK, so a NACK that is sent again after a lost reply applies once. Only if another NACK of the job came in between is it taken for a new call.
 - The adapter dead-letters a claimed hash with no payload or a mismatched id, using the index id and claim token and recording the broken field in the reason.
 - Bulk adds report an already-taken id even if a lost reply causes the client to resend a batch containing that id twice. The other jobs can still be stored.
 
@@ -152,13 +152,13 @@ Benchmark: 5,000 jobs, concurrency:10, no-op handler, measured after ack.
 - Hybrid list + sorted set for priority-based dequeue
 - Blocking dequeue (BRPOPLPUSH) for zero-latency job pickup
 - Batch dequeue for reduced round-trips
-- Pub/sub for real-time notifications
+- Pub/sub that tells [other processes](../api-reference.md#queueevents) which jobs ended
 
 ---
 
 ## Postgres Backend
 
-ACID-compliant relational backend using [pg](https://node-postgres.com/). Best for enterprise workloads with audit requirements.
+ACID-compliant relational backend using [pg](https://node-postgres.com/). Best for enterprise workloads with audit requirements. Needs Postgres 13 or later.
 
 ### Installation
 

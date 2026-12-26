@@ -1,6 +1,10 @@
 
 
 
+local time = redis.call('TIME')
+local now_ms = tonumber(time[1]) * 1000 + math.floor(tonumber(time[2]) / 1000)
+
+
 
 local function next_arrival(seq_key)
   local next = redis.call('INCRBY', seq_key, 1)
@@ -50,8 +54,8 @@ local function member_id(member)
   return string.sub(member, 21)
 end
 
-local function promote_due(scheduled_key, hash_prefix, prefix, cutoff, limit)
-  local members = redis.call('ZRANGEBYSCORE', scheduled_key, '-inf', cutoff, 'LIMIT', 0, limit)
+local function promote_due(scheduled_key, hash_prefix, prefix, limit)
+  local members = redis.call('ZRANGEBYSCORE', scheduled_key, '-inf', now_ms, 'LIMIT', 0, limit)
   local ids = {}
   for _, member in ipairs(members) do
     local id = member_id(member)
@@ -73,10 +77,10 @@ local function promote_due(scheduled_key, hash_prefix, prefix, cutoff, limit)
   return ids, #members
 end
 
-local moved, _, removed = pcall(promote_due, KEYS[1], KEYS[2], KEYS[3], ARGV[1], ARGV[2])
-local found = {redis.call('SISMEMBER', KEYS[4], ARGV[3]), moved and removed or 0}
+local moved, _, removed = pcall(promote_due, KEYS[1], KEYS[2], KEYS[3], ARGV[1])
+local found = {redis.call('SISMEMBER', KEYS[4], ARGV[2]), moved and removed or 0}
 local indexes = {}
-for i = 4, #ARGV do
+for i = 3, #ARGV do
   table.insert(indexes, KEYS[3] .. ARGV[i] .. ':ready')
   table.insert(indexes, KEYS[3] .. ARGV[i] .. ':priority')
 end
@@ -85,7 +89,7 @@ for first = 1, #indexes, 1000 do
   if redis.call('EXISTS', unpack(indexes, first, last)) > 0 then
     for i = first, last, 2 do
       if redis.call('EXISTS', indexes[i], indexes[i + 1]) > 0 then
-        table.insert(found, ARGV[(i + 7) / 2])
+        table.insert(found, ARGV[(i + 5) / 2])
       end
     end
   end

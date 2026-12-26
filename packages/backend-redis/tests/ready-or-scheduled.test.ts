@@ -15,11 +15,16 @@ describe.skipIf(!REDIS_URL)('Redis: a job waits to run now or to run later, neve
     await area.close()
   })
 
-  const afterItsDueTime = (): Date => new Date(Date.now() + 3_600_000)
+  /** Let the time of every delayed job come, and promote what is due. */
+  const promoteAll = async () => {
+    const scheduled = `${area.prefix}:scheduled`
+    for (const member of await area.raw.zrange(scheduled, 0, -1)) await area.raw.zadd(scheduled, 1, member)
+    return adapter.pollScheduled(new Date(), 10)
+  }
 
-  /** Promote what is due, then fetch until the queue is empty. */
+  /** Promote everything, then fetch until the queue is empty. */
   const handedOut = async (): Promise<string[]> => {
-    await adapter.pollScheduled(afterItsDueTime(), 10)
+    await promoteAll()
     return [...ids(await adapter.dequeue('work', 5)), ...ids(await adapter.dequeue('work', 5))]
   }
 
@@ -32,7 +37,7 @@ describe.skipIf(!REDIS_URL)('Redis: a job waits to run now or to run later, neve
 
       expect(await adapter.nack(job.id, { fromStatuses: ['pending'] })).toBe(true)
 
-      expect(await adapter.pollScheduled(afterItsDueTime(), 10)).toEqual([])
+      expect(await promoteAll()).toEqual([])
       expect(ids(await adapter.dequeue('work', 5))).toEqual([job.id])
       expect(await adapter.dequeue('work', 5)).toEqual([])
     })
@@ -65,7 +70,7 @@ describe.skipIf(!REDIS_URL)('Redis: a job waits to run now or to run later, neve
       expect(await adapter.dequeue('work', 5)).toEqual([])
       expect(await adapter.nack(job.id, { fromStatuses: ['scheduled'] })).toBe(true)
 
-      expect(await adapter.pollScheduled(afterItsDueTime(), 10)).toEqual([])
+      expect(await promoteAll()).toEqual([])
       expect(ids(await adapter.dequeue('work', 5))).toEqual([job.id])
       expect(await adapter.dequeue('work', 5)).toEqual([])
     })
