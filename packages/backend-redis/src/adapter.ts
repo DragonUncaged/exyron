@@ -16,8 +16,8 @@ import type {
   JobError,
   BackoffStrategy,
 } from '@exyron/core'
-import { checkJob, checkQueue, checkUpdates, isSameJob, jobExists, readJson } from '@exyron/core'
-import { SCRIPTS } from './scripts.js'
+import { FormatGuard, checkJob, checkQueue, checkUpdates, isSameJob, jobExists, readJson } from '@exyron/core'
+import { FORMAT, SCRIPTS } from './scripts.js'
 
 export interface RedisAdapterOpts {
   host?: string
@@ -26,6 +26,8 @@ export interface RedisAdapterOpts {
   db?: number
   url?: string
   keyPrefix?: string
+  /** Read and check the format marker, and never write it. */
+  skipSchemaSetup?: boolean
 }
 
 // Flat string map stored as Redis hash
@@ -191,10 +193,11 @@ const ENQUEUE_CHUNK_SIZE = 512
 const DISCONNECT_TIMEOUT = 3000
 
 /**
- * How often an adapter confirms the jobs it holds. The worker recovers jobs that went
- * unconfirmed for 60 seconds, so two rounds in a row may fail before a job is at risk.
+ * How often an adapter confirms the jobs it holds and reads the format marker again. The worker
+ * recovers jobs that went unconfirmed for 60 seconds, so two rounds in a row may fail before a
+ * job is at risk. The format fixes this interval for both.
  */
-const CONFIRM_HELD_INTERVAL = 20_000
+const ROUND_INTERVAL = 20_000
 
 export class RedisBackendAdapter implements BackendAdapter {
   readonly name = 'redis'
@@ -213,8 +216,13 @@ export class RedisBackendAdapter implements BackendAdapter {
   private readonly blockingName = `exyron-blocking-${randomUUID()}`
   /** Jobs handed out through this adapter and not yet acked, nacked or returned */
   private readonly held = new Map<string, { queue: string; token: string }>()
-  private confirmTimer: ReturnType<typeof setInterval> | undefined
+  private roundTimer: ReturnType<typeof setInterval> | undefined
   private confirming = false
+  private readonly format = new FormatGuard(FORMAT)
+  /** Set until the store has been checked. No other call may reach it before. */
+  private connecting: Promise<void> | undefined
+  /** Each ends one blocking wait under way */
+  private readonly waits = new Set<() => void>()
   /** Queues whose name this connection has had stored while scheduling a job */
   private readonly listed = new Set<string>()
   private readonly opts: RedisAdapterOpts
@@ -223,6 +231,7 @@ export class RedisBackendAdapter implements BackendAdapter {
   constructor(opts: RedisAdapterOpts = {}) {
     this.opts = opts
     this.prefix = opts.keyPrefix ?? 'exyron'
+    this.format.onMismatch(() => { for (const interrupt of this.waits) interrupt() })
   }
 
   private keyPrefix(): string {
@@ -287,6 +296,11 @@ export class RedisBackendAdapter implements BackendAdapter {
     return `${this.prefix}:paused`
   }
 
+  /** The format marker. Like the two sets above, no queue, job or lock name can produce this key. */
+  private formatKey(): string {
+    return `${this.prefix}:format`
+  }
+
   private lockKey(key: string): string {
     return `${this.prefix}:lock:${key}`
   }
@@ -296,43 +310,94 @@ export class RedisBackendAdapter implements BackendAdapter {
   }
 
   async connect(): Promise<void> {
-    if (this.client) return
+    if (this.connecting) return this.connecting
+    if (this.client) return this.format.assertUsable()
 
-    if (this.opts.url) {
-      this.client = new Redis(this.opts.url)
-    } else {
-      this.client = new Redis({
-        host: this.opts.host ?? 'localhost',
-        port: this.opts.port ?? 6379,
-        password: this.opts.password,
-        db: this.opts.db ?? 0,
-      })
+    const connecting = this.connecting = this.open()
+    try {
+      await connecting
+    } finally {
+      if (this.connecting === connecting) this.connecting = undefined
     }
+  }
 
-    this.client.on('close', () => { this.drops++ })
-    for (const [name, script] of Object.entries(REDIS_SCRIPTS)) this.client.defineCommand(name, script)
+  private async open(): Promise<void> {
+    const client = this.client = this.opts.url
+      ? new Redis(this.opts.url)
+      : new Redis({
+          host: this.opts.host ?? 'localhost',
+          port: this.opts.port ?? 6379,
+          password: this.opts.password,
+          db: this.opts.db ?? 0,
+        })
 
-    // Wait for ready
-    await new Promise<void>((resolve, reject) => {
-      const client = this.client!
-      const onReady = () => { client.off('error', onError); resolve() }
-      const onError = (err: Error) => { client.off('ready', onReady); reject(err) }
-      client.once('ready', onReady)
-      client.once('error', onError)
-      if (client.status === 'ready') resolve()
-    })
+    client.on('close', () => { this.drops++ })
+    for (const [name, script] of Object.entries(REDIS_SCRIPTS)) client.defineCommand(name, script)
 
-    this.confirmTimer = setInterval(() => { void this.confirmHeld() }, CONFIRM_HELD_INTERVAL)
-    this.confirmTimer.unref?.()
+    try {
+      // Wait for ready
+      await new Promise<void>((resolve, reject) => {
+        const onReady = () => { client.off('error', onError); resolve() }
+        const onError = (err: Error) => { client.off('ready', onReady); reject(err) }
+        client.once('ready', onReady)
+        client.once('error', onError)
+        if (client.status === 'ready') resolve()
+      })
+      await this.checkFormat(client)
+    } catch (error) {
+      // Unconnected again: a client left behind would come back later and write without a check
+      if (this.client === client) this.client = null
+      client.disconnect()
+      throw error
+    }
+    if (this.client !== client) return // disconnected in the meantime
+
+    this.format.accept()
+    this.roundTimer = setInterval(() => {
+      void this.confirmHeld()
+      void this.format.recheck(() => this.checkFormat(client))
+    }, ROUND_INTERVAL)
+    this.roundTimer.unref?.()
+  }
+
+  /** Throw if the format marker names another major version, and write it if there is none. */
+  private async checkFormat(client: any): Promise<void> {
+    const read = async (): Promise<unknown> => {
+      let text: string | null
+      try {
+        text = await client.get(this.formatKey())
+      } catch (error) {
+        // A key of another type is a marker that cannot be read, not a read that failed
+        if ((error as Error).message.startsWith('WRONGTYPE')) return (error as Error).message
+        throw error
+      }
+      if (text === null) return undefined
+      try {
+        return JSON.parse(text)
+      } catch {
+        return text
+      }
+    }
+    let marker = await read()
+    if (marker === undefined && !this.opts.skipSchemaSetup) {
+      await client.set(this.formatKey(), JSON.stringify(this.format.version), 'NX')
+      marker = await read() // another process may have been first
+    }
+    this.format.check(marker)
+  }
+
+  onFormatMismatch(listener: (error: Error) => void): void {
+    this.format.onMismatch(listener)
   }
 
   async disconnect(): Promise<void> {
     const { client, blockingClient } = this
     this.client = null
+    this.connecting = undefined
     this.blockingClient = null
     // Whatever is still active under this adapter is recovered once it goes unconfirmed
-    clearInterval(this.confirmTimer)
-    this.confirmTimer = undefined
+    clearInterval(this.roundTimer)
+    this.roundTimer = undefined
     this.held.clear()
     this.listed.clear()
 
@@ -373,6 +438,7 @@ export class RedisBackendAdapter implements BackendAdapter {
 
   async enqueue(job: Job): Promise<string> {
     const client = this.getClient()
+    this.format.assertUsable()
     const hash = serializeJobToHash(job)
     const args = [job.id, hash['priority']!]
     for (const field in hash) args.push(field, hash[field]!)
@@ -411,6 +477,7 @@ export class RedisBackendAdapter implements BackendAdapter {
 
   async enqueueBulk(jobs: Job[]): Promise<string[]> {
     if (jobs.length === 0) return []
+    this.format.assertUsable()
     const byQueue = new Map<string, Job[]>()
     for (const job of jobs) {
       const queue = byQueue.get(job.queue)
@@ -461,6 +528,7 @@ export class RedisBackendAdapter implements BackendAdapter {
   async dequeue(queue: string, count: number): Promise<DequeuedJob[]> {
     checkQueue(queue)
     const client = this.getClient()
+    this.format.assertUsable()
     const startedAt = new Date().toISOString()
 
     const results = await client.claimJobs(
@@ -533,6 +601,7 @@ export class RedisBackendAdapter implements BackendAdapter {
 
   async ackAndFetch(jobId: string, completionToken: string | undefined, queue: string, resultJson?: string): Promise<{ ackResult: AckResult; nextJob: DequeuedJob | null }> {
     checkQueue(queue)
+    if (this.format.refused) return { ackResult: await this.ack(jobId, completionToken, resultJson), nextJob: null }
     const client = this.getClient()
     const completedAt = new Date().toISOString()
     this.letGo(jobId, completionToken)
@@ -571,6 +640,7 @@ export class RedisBackendAdapter implements BackendAdapter {
 
   async nack(jobId: string, opts?: NackOpts): Promise<boolean> {
     const client = this.getClient()
+    this.format.assertNack(opts)
 
     // Single Lua call handles all nack variants: requeue, dead-letter, or fail
     const mode = opts?.deadLetter ? 'dead' : (opts?.requeue === false ? 'fail' : 'requeue')
@@ -627,10 +697,12 @@ export class RedisBackendAdapter implements BackendAdapter {
 
   async pauseQueue(queue: string): Promise<boolean> {
     checkQueue(queue)
+    this.format.assertUsable()
     return await this.getClient().sadd(this.pausedKey(), queue) === 1
   }
 
   async resumeQueue(queue: string): Promise<boolean> {
+    this.format.assertUsable()
     return await this.getClient().srem(this.pausedKey(), queue) === 1
   }
 
@@ -760,6 +832,7 @@ export class RedisBackendAdapter implements BackendAdapter {
 
   async scheduleAt(job: Job, runAt: Date): Promise<string> {
     const client = this.getClient()
+    this.format.assertUsable()
     const scheduled = {
       ...job,
       status: 'scheduled' as const,
@@ -790,6 +863,7 @@ export class RedisBackendAdapter implements BackendAdapter {
 
   private async _pollScheduledImpl(now: Date, limit: number): Promise<Job[]> {
     const client = this.getClient()
+    if (this.format.refused) return []
 
     const ids = await client.promoteJobs(
       this.scheduledKey(),
@@ -815,6 +889,7 @@ export class RedisBackendAdapter implements BackendAdapter {
   async acquireLock(key: string, ttlMs: number, token: string): Promise<boolean> {
     if (typeof token !== 'string' || !token) throw new Error('Lock token must be a nonempty string')
     const client = this.getClient()
+    if (this.format.refused) return false
     const result = await client.set(this.lockKey(key), token, 'NX', 'PX', ttlMs)
     return result === 'OK'
   }
@@ -823,11 +898,13 @@ export class RedisBackendAdapter implements BackendAdapter {
   async releaseLock(key: string, token: string): Promise<void> {
     if (typeof token !== 'string' || !token) throw new Error('Lock token must be a nonempty string')
     const client = this.getClient()
+    if (this.format.refused) return
     await client.releaseOwnedLock(this.lockKey(key), token)
   }
 
   async atomic(ops: AtomicOp[]): Promise<boolean[]> {
     checkUpdates(ops)
+    this.format.assertOps(ops)
     const applied: boolean[] = []
     // Process ops sequentially — Redis pipelines don't support conditional logic
     // For true atomicity across complex ops, Lua scripts would be needed per use case
@@ -878,13 +955,14 @@ export class RedisBackendAdapter implements BackendAdapter {
 
     const connection = this.blockingClient ??= this.createBlockingClient()
     await connection.ready
-    if (signal?.aborted || this.blockingClient !== connection) return []
+    if (signal?.aborted || this.blockingClient !== connection || this.format.refused) return []
     const blockingClient = connection.client
     const timeoutSec = Math.max(1, Math.ceil(timeoutMs / 1000))
 
     let waiting = true
     const interrupt = () => { void this.interruptBlocking(commandClient, () => waiting) }
     signal?.addEventListener('abort', interrupt)
+    this.waits.add(interrupt)
 
     let jobId: string | null = null
     try {
@@ -901,10 +979,12 @@ export class RedisBackendAdapter implements BackendAdapter {
     } finally {
       waiting = false
       signal?.removeEventListener('abort', interrupt)
+      this.waits.delete(interrupt)
     }
 
-    if (!jobId) return signal?.aborted || this.blockingClient !== connection ? [] : claim()
+    if (!jobId) return signal?.aborted || this.blockingClient !== connection || this.format.refused ? [] : claim()
 
+    // Also once the store is refused: left in the processing list, the job would be lost to a conversion
     onClaim?.()
     const results = await commandClient.activateJob(
       this.activeKey(queue),
@@ -975,6 +1055,7 @@ export class RedisBackendAdapter implements BackendAdapter {
   async recoverStaleJobs(queue: string, maxAgeMs: number): Promise<string[]> {
     checkQueue(queue)
     const client = this.getClient()
+    if (this.format.refused) return []
 
     const recovered = await client.recoverJobs(
       this.activeKey(queue),
@@ -1043,7 +1124,7 @@ export class RedisBackendAdapter implements BackendAdapter {
   }
 
   private getClient(): any {
-    if (!this.client) {
+    if (!this.client || this.connecting) {
       throw new Error('Redis backend not connected. Call connect() first.')
     }
     return this.client

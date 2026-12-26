@@ -13,8 +13,8 @@ import type {
   JobError,
   BackoffStrategy,
 } from '@exyron/core'
-import { checkJob, checkQueue, checkUpdates, jobExists, readJson } from '@exyron/core'
-import { SCHEMA_SQL } from './schema.js'
+import { FORMAT_CHECK_INTERVAL, FormatGuard, checkJob, checkQueue, checkUpdates, jobExists, readJson } from '@exyron/core'
+import { FORMAT, SCHEMA_SQL } from './schema.js'
 import {
   INSERT_JOB,
   SELECT_JOB_BY_ID,
@@ -164,6 +164,30 @@ function deserializeJob(row: JobRow, lenient = false): Job {
   }
 }
 
+/**
+ * SQLite refuses this switch at once, without its usual wait for a lock, while another process
+ * opens the same new file. So try again for as long as that wait lasts.
+ */
+function useWal(db: Database.Database): void {
+  const deadline = Date.now() + 5000
+  for (;;) {
+    try {
+      db.pragma('journal_mode = WAL')
+      return
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'SQLITE_BUSY' || Date.now() > deadline) throw error
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5)
+    }
+  }
+}
+
+/** The format marker, undefined if there is none. One that has not exactly one row comes back as it is. */
+function readMarker(db: Database.Database): unknown {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'exyron_meta'").get()) return undefined
+  const rows = db.prepare('SELECT * FROM exyron_meta LIMIT 2').all()
+  return rows.length > 1 ? rows : rows[0]
+}
+
 function deserializeDequeuedJob(row: JobRow): DequeuedJob {
   const job = deserializeJob(row)
   return {
@@ -181,15 +205,18 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   private select!: Database.Statement
   private ackJob!: Database.Statement
   private readonly opts: SQLiteAdapterOpts
+  private readonly format = new FormatGuard(FORMAT)
+  private formatTimer: ReturnType<typeof setInterval> | undefined
 
   constructor(opts: SQLiteAdapterOpts) {
     this.opts = opts
   }
 
   async connect(): Promise<void> {
-    if (this.db) return // already connected — idempotent
+    if (this.db) return this.format.assertUsable() // already connected — idempotent
     const db = new Database(this.opts.path, { fileMustExist: this.opts.skipSchemaSetup ?? false })
     try {
+      this.checkFormat(db)
       if (this.opts.skipSchemaSetup) {
         const { total } = db.prepare(
           "SELECT COUNT(*) AS total FROM sqlite_schema WHERE type = 'table' AND name IN ('jobs', 'locks', 'paused_queues')",
@@ -198,10 +225,10 @@ export class SQLiteBackendAdapter implements BackendAdapter {
           throw new Error('The store holds no Exyron tables. The library creates them on its first connection.')
         }
       } else {
-        db.pragma('journal_mode = WAL')
+        useWal(db)
+        db.exec(SCHEMA_SQL)
       }
       db.pragma('foreign_keys = ON')
-      if (!this.opts.skipSchemaSetup) db.exec(SCHEMA_SQL)
       this.select = db.prepare(SELECT_FOR_DEQUEUE)
       this.ackJob = db.prepare(ACK)
       this.db = db
@@ -209,10 +236,36 @@ export class SQLiteBackendAdapter implements BackendAdapter {
       db.close()
       throw error
     }
+
+    this.format.accept()
+    this.formatTimer = setInterval(() => { void this.format.recheck(async () => this.checkFormat(db)) }, FORMAT_CHECK_INTERVAL)
+    this.formatTimer.unref?.()
+  }
+
+  /**
+   * Throw if the format marker names another major version. If there is none, write it, and with
+   * it the tables, in one transaction that begins as a write: no other process gets in between.
+   */
+  private checkFormat(db: Database.Database): void {
+    const marker = readMarker(db)
+    this.format.check(marker)
+    if (marker !== undefined || this.opts.skipSchemaSetup) return
+    db.transaction(() => {
+      const written = readMarker(db)
+      this.format.check(written)
+      if (written !== undefined) return
+      db.exec(SCHEMA_SQL)
+      db.prepare('INSERT INTO exyron_meta (id, major, minor) VALUES (1, @major, @minor)').run(this.format.version)
+    }).immediate()
+  }
+
+  onFormatMismatch(listener: (error: Error) => void): void {
+    this.format.onMismatch(listener)
   }
 
   async disconnect(): Promise<void> {
     if (this.db) {
+      clearInterval(this.formatTimer)
       this.db.close()
       this.db = null
     }
@@ -229,12 +282,14 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   }
 
   async enqueue(job: Job): Promise<string> {
+    this.format.assertUsable()
     insertJob(this.getDb().prepare(INSERT_JOB), job)
     return job.id
   }
 
   async enqueueBulk(jobs: Job[]): Promise<string[]> {
     const db = this.getDb()
+    this.format.assertUsable()
     const stmt = db.prepare(INSERT_JOB)
     const insertAll = db.transaction((jobsToInsert: Job[]) => {
       const ids: string[] = []
@@ -250,6 +305,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   async dequeue(queue: string, count: number): Promise<DequeuedJob[]> {
     checkQueue(queue)
     const db = this.getDb()
+    this.format.assertUsable()
     const now = new Date().toISOString()
 
     const dequeueTransaction = db.transaction((q: string, c: number) => {
@@ -290,6 +346,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   }
 
   async nack(jobId: string, opts?: NackOpts): Promise<boolean> {
+    this.format.assertNack(opts)
     return this.applyNack(jobId, opts)
   }
 
@@ -316,10 +373,12 @@ export class SQLiteBackendAdapter implements BackendAdapter {
 
   async pauseQueue(queue: string): Promise<boolean> {
     checkQueue(queue)
+    this.format.assertUsable()
     return this.getDb().prepare(PAUSE_QUEUE).run(queue, new Date().toISOString()).changes > 0
   }
 
   async resumeQueue(queue: string): Promise<boolean> {
+    this.format.assertUsable()
     return this.getDb().prepare(RESUME_QUEUE).run(queue).changes > 0
   }
 
@@ -368,6 +427,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   }
 
   async scheduleAt(job: Job, runAt: Date): Promise<string> {
+    this.format.assertUsable()
     const scheduled = {
       ...job,
       status: 'scheduled' as const,
@@ -379,6 +439,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
 
   async pollScheduled(now: Date, limit: number): Promise<Job[]> {
     const db = this.getDb()
+    if (this.format.refused) return []
     const nowStr = now.toISOString()
 
     const pollTransaction = db.transaction((n: string, l: number) => {
@@ -404,6 +465,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   async acquireLock(key: string, ttlMs: number, token: string): Promise<boolean> {
     if (typeof token !== 'string' || !token) throw new Error('Lock token must be a nonempty string')
     const db = this.getDb()
+    if (this.format.refused) return false
     const now = new Date().toISOString()
     const expiresAt = new Date(Date.now() + ttlMs).toISOString()
 
@@ -418,11 +480,13 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   async releaseLock(key: string, token: string): Promise<void> {
     if (typeof token !== 'string' || !token) throw new Error('Lock token must be a nonempty string')
     const db = this.getDb()
+    if (this.format.refused) return
     db.prepare(RELEASE_LOCK).run(key, token)
   }
 
   async atomic(ops: AtomicOp[]): Promise<boolean[]> {
     checkUpdates(ops)
+    this.format.assertOps(ops)
     const db = this.getDb()
 
     const runAtomic = db.transaction((operations: AtomicOp[]) => {

@@ -551,8 +551,13 @@ interface BackendAdapter {
   // Optional: what the storage holds, found without reading the jobs. Implement both or neither
   listQueues?(): Promise<string[]>
   countJobs?(queue: string): Promise<JobCounts>
+
+  // Optional: report that the open store turned out to hold another major version of the storage format
+  onFormatMismatch?(listener: (error: Error) => void): void
 }
 ```
+
+After a storage calls the `onFormatMismatch` listener, the kernel claims nothing more from it, hands back jobs that have not started, lets running jobs finish and emits `storage:format-mismatch`. A custom storage that keeps no [format marker](../spec/FORMAT.md#the-format-marker) leaves the method out.
 
 `listQueues` returns the names of the queues that hold jobs, in no particular order; a storage may go on listing a queue after its last job is gone. `countJobs` returns how many jobs of a queue are in each state, as `Partial<Record<JobStatus, number>>`: a state the storage can count is always present, as 0 when the queue has no such job, and a state it cannot count without reading the jobs is left out. SQLite and Postgres count all six states. Redis counts `pending`, `active` and `dead`. The kernel does not need either method; the [command-line tool](cli.md#queues) does.
 
@@ -697,6 +702,7 @@ The storage backends throw an `ExyronError` with one of these codes, and store n
 | `INVALID_JOB` | The job has an empty ID, no payload or a negative `maxRetries` |
 | `INVALID_QUEUE` | The queue is named `job` or `lock`. Its keys on Redis would be those of a job or a lock |
 | `INVALID_UPDATE` | An atomic `update` or `ctx.updateJob` names `id`, `queue` or `status` |
+| `FORMAT_MISMATCH` | The store holds [another major version of the storage format](deployment.md#storage-format-mismatch), or a format marker that cannot be read. `q.start()` throws it, and so do adding and fetching jobs if the version changes later |
 
 A stored job that can no longer be read goes to the dead letters when it is claimed, with the reason, and the other jobs of that claim are processed.
 

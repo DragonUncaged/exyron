@@ -1,4 +1,6 @@
 // Made by spec/build.mjs from spec/src. Do not edit it here: edit the source and run `pnpm spec`.
+/** The version of the storage format this package reads and writes, from spec/VERSION. */
+export const FORMAT = { major: 1, minor: 0 }
 export const SCRIPTS = {
   ackAndClaim: `
 
@@ -545,17 +547,7 @@ local fields = {'_arrival', ''}
 for j = 1, field_count do fields[2 * j + 1] = ARGV[j + 1] end
 require_type(ready_key, 'list')
 require_type(priority_key, 'zset')
-if redis.call('INCRBY', seq_key, count) == count then
-  for j = 1, field_count do
-    if ARGV[j + 1] == 'queue' then
-      local registration = redis.pcall('SADD', queues_key, ARGV[field_count + j + 3])
-      if type(registration) == 'table' and registration.err then
-        redis.call('INCRBY', seq_key, -count)
-        return registration
-      end
-    end
-  end
-end
+local unlisted = redis.call('INCRBY', seq_key, count) == count
 local last = redis.call('GET', seq_key)
 local high = tonumber(string.sub(last, 1, -10)) or 0
 local low = tonumber(string.sub(last, -9)) - count
@@ -580,7 +572,17 @@ for i = field_count + 2, #ARGV, stride do
     table.insert(failures, kind == 'hash' and 'EXISTS' or 'WRONGTYPE ' .. key .. ' must be a hash')
   else
     fields[2] = arrival
-    for j = 1, field_count do fields[2 * j + 2] = ARGV[i + j + 1] end
+    for j = 1, field_count do
+      fields[2 * j + 2] = ARGV[i + j + 1]
+      if unlisted and ARGV[j + 1] == 'queue' then
+        local registration = redis.pcall('SADD', queues_key, ARGV[i + j + 1])
+        if type(registration) == 'table' and registration.err then
+          redis.call('INCRBY', seq_key, -count)
+          return registration
+        end
+      end
+    end
+    unlisted = false
     redis.call('HSET', key, unpack(fields))
     if priority == 0 then
       table.insert(ready, id)
@@ -590,6 +592,7 @@ for i = field_count + 2, #ARGV, stride do
     end
   end
 end
+if unlisted then redis.call('INCRBY', seq_key, -count) end
 if #ready > 0 then redis.call('LPUSH', ready_key, unpack(ready)) end
 if #ordered > 0 then redis.call('ZADD', priority_key, unpack(ordered)) end
 return failures
@@ -694,7 +697,8 @@ if waiting then
   require_type(processing_key, 'list')
 end
 
-local function leave_waiting()
+local function leave_state()
+  if not token then redis.call('HSET', hash_key, 'completion_token', '') end
   if job[5] then
     redis.call('ZREM', scheduled_key, job[5])
     redis.call('HDEL', hash_key, '_scheduled_member')
@@ -708,7 +712,7 @@ if mode == 'dead' then
   local ts = redis.call('TIME')[1]
   local event = cjson.encode({event='failed', jobId=job_id, error=error_json, ts=ts})
   redis.call('XADD', queue_prefix .. ':events:stream', 'MAXLEN', '~', 500, '*', 'event', 'failed', 'jobId', job_id, 'error', error_json)
-  leave_waiting()
+  leave_state()
   redis.call('ZADD', dead_key, now_ms, job_id)
   redis.call('HSET', hash_key, 'status', 'dead', 'error', error_json)
   redis.call('ZREM', active_key, job_id)
@@ -717,7 +721,7 @@ if mode == 'dead' then
 end
 
 if mode == 'fail' then
-  leave_waiting()
+  leave_state()
   redis.call('HSET', hash_key, 'status', 'failed', 'error', error_json)
   if leaving_dead then redis.call('ZREM', dead_key, job_id) end
   redis.call('ZREM', active_key, job_id)
@@ -731,7 +735,7 @@ if delay_ms > 0 then
   require_type(scheduled_key, 'zset')
   require_type(seq_key, 'string')
   local member = ordered_member(next_arrival(seq_key), job_id)
-  leave_waiting()
+  leave_state()
   redis.call('ZADD', scheduled_key, run_at, member)
   redis.call('HSET', hash_key, '_scheduled_member', member)
 else
@@ -740,7 +744,7 @@ else
   require_type(ready_key, 'list')
   require_type(priority_key, 'zset')
   local arrival = next_arrival(seq_key)
-  leave_waiting()
+  leave_state()
   arrive(hash_key, ready_key, priority_key, priority, job_id, arrival)
 end
 redis.call('HSET', hash_key, 'status', 'pending', 'attempt', tostring(attempt), 'run_at', run_at)

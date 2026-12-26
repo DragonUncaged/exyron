@@ -28,12 +28,13 @@ Every command takes the store from `--store`, or from the environment variable `
 | Postgres | `postgres://...` or `postgresql://...` | `@exyron/backend-postgres` |
 | SQLite | The path of the database file, or `sqlite:<path>` | `@exyron/backend-sqlite` |
 
-Redis options in a query string are unsupported. Percent-encode special characters in the username or password.
+Redis options in a query string are unsupported. Percent-encode special characters in the username or password. Give a Redis host name in ASCII: write an internationalized name in its `xn--` form.
 
 - `--prefix <prefix>` is the Redis key prefix, the `keyPrefix` your application gives to `redis()`. Leave it out when the application uses the default. It is taken as it is written: `*`, `?` and `[` in it stand for themselves.
 - A Postgres schema is chosen in the URL, as it is for the library: `postgres://host/db?options=-c%20search_path%3Dreporting`.
 - The tool loads the storage package of the store you name and no other.
 - A SQLite file that does not exist is an error. The tool does not create it.
+- The tool stops if the store holds [another major version of the storage format](deployment.md#storage-format-mismatch). On Postgres it needs the right to read the table `exyron_meta`.
 - For Postgres and SQLite, use a store the library has already initialized. The library creates the Exyron tables on its first connection. The tool exits with code 1 if those tables are missing.
 
 Whenever the tool prints the store, the password is replaced by `***`. Set `EXYRON_STORE` to keep the password out of your shell history as well. Here the store cannot be reached:
@@ -347,7 +348,7 @@ error: canceling statement due to lock timeout
 | Code | Meaning |
 |------|---------|
 | 0 | The command did what it was asked |
-| 1 | The operation failed: the store cannot be reached, there is no such job, or a job was refused |
+| 1 | The operation failed: the store cannot be reached or holds another major version of the storage format, there is no such job, or a job was refused |
 | 2 | The command line is wrong: an unknown command or option, a missing or invalid value, or no store named |
 
 Errors go to stderr as one line that starts with `error:`. Add `--verbose` for the stack.

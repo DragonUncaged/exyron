@@ -141,12 +141,19 @@ export function withoutSecrets(text: string, target: Pick<StoreTarget, 'location
   if (!redis && target.secrets.length === 0) return text
   let clean = text.replaceAll(target.location, () => target.shown)
   // Longest first, so that one secret inside another leaves nothing behind
-  for (const secret of [...target.secrets].sort((a, b) => b.length - a.length)) {
-    clean = redis
-      ? clean.replaceAll(secret, HIDDEN)
-      : clean.replaceAll(`:${secret}@`, `:${HIDDEN}@`).replaceAll(`=${secret}`, `=${HIDDEN}`)
+  const secrets = [...target.secrets].sort((a, b) => b.length - a.length)
+  for (const secret of secrets) {
+    clean = clean.replaceAll(`:${secret}@`, `:${HIDDEN}@`).replaceAll(`=${secret}`, `=${HIDDEN}`)
   }
-  return clean
+  if (!redis || secrets.length === 0) return clean
+  // Anywhere else too, except in the name of the host, which is printed anyway: it may contain the password
+  const literal = (part: string) => part.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')
+  const host = new URL(target.location).hostname.replace(/^\[|\]$/g, '')
+  const longer = secrets.filter(secret => secret.length > host.length).map(literal)
+  const shorter = secrets.filter(secret => secret.length <= host.length).map(literal)
+  // At one place in the text the first part that fits is taken, so the longest comes first
+  const parts = new RegExp([...longer, `(?<![\\w.-])(${literal(host)})(?![\\w-]|\\.\\w)`, ...shorter].join('|'), 'g')
+  return clean.replace(parts, (_part, name?: string) => name ?? HIDDEN)
 }
 
 export interface OpenStore {
@@ -180,7 +187,9 @@ export async function openStore(target: StoreTarget, limit = CONNECT_LIMIT): Pro
   } catch (error) {
     // Not awaited: a client that never got through may take its time to give up
     void close().catch(() => {})
-    throw new CliError(`cannot connect to ${target.shown}: ${withoutSecrets(reasonOf(error), target)}`, { cause: error })
+    // The library puts the code in front of what it says; the sentence is clear without it
+    const reason = withoutSecrets(reasonOf(error), target).replace('[FORMAT_MISMATCH] ', '')
+    throw new CliError(`cannot connect to ${target.shown}: ${reason}`, { cause: error })
   } finally {
     clearTimeout(timer)
   }
@@ -193,7 +202,7 @@ async function storagePlugin(target: StoreTarget): Promise<ExyronPlugin> {
     switch (target.kind) {
       case 'redis': {
         const { redis } = await import('@exyron/backend-redis')
-        return redis({ url: target.location, ...(target.prefix === undefined ? {} : { keyPrefix: target.prefix }) })
+        return redis({ url: target.location, skipSchemaSetup: true, ...(target.prefix === undefined ? {} : { keyPrefix: target.prefix }) })
       }
       case 'postgres': {
         const { postgres } = await import('@exyron/backend-postgres')

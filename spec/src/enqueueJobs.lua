@@ -1,5 +1,5 @@
---- Store a chunk of new jobs and append them to the ready indexes. The first jobs of a queue also
---- put the queue's name, which is one of the fields of each job, in the set of queue names.
+--- Store a chunk of new jobs and append them to the ready indexes. The first job stored in a queue also
+--- puts the queue's name, which is one of the fields of each job, in the set of queue names.
 --- KEYS: job hash prefix, arrival counter, ready list, priority sorted set, set of queue names
 --- ARGV: hash field count and names, then repeated job ID, priority and hash values
 --- Returns: one-based position and message, in turn, of each job that was refused. The message is EXISTS if the
@@ -14,17 +14,7 @@ local fields = {'_arrival', ''}
 for j = 1, field_count do fields[2 * j + 1] = ARGV[j + 1] end
 require_type(ready_key, 'list')
 require_type(priority_key, 'zset')
-if redis.call('INCRBY', seq_key, count) == count then
-  for j = 1, field_count do
-    if ARGV[j + 1] == 'queue' then
-      local registration = redis.pcall('SADD', queues_key, ARGV[field_count + j + 3])
-      if type(registration) == 'table' and registration.err then
-        redis.call('INCRBY', seq_key, -count)
-        return registration
-      end
-    end
-  end
-end
+local unlisted = redis.call('INCRBY', seq_key, count) == count
 local last = redis.call('GET', seq_key)
 local high = tonumber(string.sub(last, 1, -10)) or 0
 local low = tonumber(string.sub(last, -9)) - count
@@ -49,7 +39,17 @@ for i = field_count + 2, #ARGV, stride do
     table.insert(failures, kind == 'hash' and 'EXISTS' or 'WRONGTYPE ' .. key .. ' must be a hash')
   else
     fields[2] = arrival
-    for j = 1, field_count do fields[2 * j + 2] = ARGV[i + j + 1] end
+    for j = 1, field_count do
+      fields[2 * j + 2] = ARGV[i + j + 1]
+      if unlisted and ARGV[j + 1] == 'queue' then
+        local registration = redis.pcall('SADD', queues_key, ARGV[i + j + 1])
+        if type(registration) == 'table' and registration.err then
+          redis.call('INCRBY', seq_key, -count)
+          return registration
+        end
+      end
+    end
+    unlisted = false
     redis.call('HSET', key, unpack(fields))
     if priority == 0 then
       table.insert(ready, id)
@@ -59,6 +59,8 @@ for i = field_count + 2, #ARGV, stride do
     end
   end
 end
+--- Nothing was stored: the next call is the one that lists the queue
+if unlisted then redis.call('INCRBY', seq_key, -count) end
 if #ready > 0 then redis.call('LPUSH', ready_key, unpack(ready)) end
 if #ordered > 0 then redis.call('ZADD', priority_key, unpack(ordered)) end
 return failures

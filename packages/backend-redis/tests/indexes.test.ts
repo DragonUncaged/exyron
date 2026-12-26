@@ -105,4 +105,20 @@ describe.skipIf(!REDIS_URL)('Redis: the indexes agree with the records', () => {
     for (const job of others) expect(await backend.getJob(job.id)).toMatchObject({ status: 'pending' })
     expect(await disagreements(area.raw, area.prefix)).toEqual([])
   })
+
+  it('lists a queue with the first job that a bulk add stores in it, and not before', async () => {
+    const taken = [makeJob(), makeJob()]
+    await backend.enqueueBulk(taken)
+    const elsewhere = taken.map(job => makeJob({ id: job.id, queue: 'new' }))
+    for (let i = 0; i < 2; i++) {
+      await expect(backend.enqueueBulk(elsewhere)).rejects.toMatchObject({ code: 'JOB_EXISTS' })
+      expect(await backend.listQueues()).toEqual(['work'])
+    }
+
+    const stored = [makeJob({ queue: 'new' }), makeJob({ queue: 'new', priority: 2 })]
+    await expect(backend.enqueueBulk([...elsewhere, ...stored])).rejects.toMatchObject({ code: 'JOB_EXISTS' })
+    expect((await backend.listQueues()).sort()).toEqual(['new', 'work'])
+    expect(await backend.countJobs('new')).toMatchObject({ pending: 2 })
+    expect(await disagreements(area.raw, area.prefix)).toEqual([])
+  })
 })

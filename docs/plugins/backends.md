@@ -91,6 +91,7 @@ q.use(redis({
 | `db` | `number` | `0` | Redis database number |
 | `url` | `string` | - | Full Redis connection URL. Overrides host/port/password/db. |
 | `keyPrefix` | `string` | `'exyron'` | Redis namespace prefix |
+| `skipSchemaSetup` | `boolean` | `false` | Read and check the [format marker](../../spec/FORMAT.md#the-format-marker) and never write it. For a program that only looks at a store. |
 
 Every key and Pub/Sub channel starts with `<prefix>:`. A Redis ACL user restricted by pattern needs the keys `<prefix>:*` and the channels `<prefix>:*`, and nothing else. The [storage format](../../spec/FORMAT.md#redis-keys) lists the keys.
 
@@ -117,7 +118,7 @@ The Redis backend uses a **hybrid list + sorted-set model** optimized for throug
 - Each job is stored as a Redis hash with 14 fields instead of about 30 when it is enqueued.
 - Hot fields (id, queue, name, payload, status, priority, attempt, max_retries, completion_token, created_at, started_at, completed_at, _arrival) stay as individual hash fields for fast Lua script access.
 - Cold fields (backoff settings, workflow IDs, tenant IDs, trace IDs, metadata, etc.) are packed into a single `_ext` JSON blob.
-- A result, an error, a retry time or changed metadata recorded later gets a hash field of its own, and reading a job returns it. A NACK with an explicit completion token applies only to the matching active claim. Administrative operations such as dead-letter replay and purge have no token and name the states they act on.
+- A result, an error, a retry time or changed metadata recorded later gets a hash field of its own, and reading a job returns it. A NACK with an explicit completion token applies only to the matching active claim. Administrative operations such as dead-letter replay and purge have no token and name the states they act on. They clear the job's old token.
 - The Redis NACK script requires a token argument or a source status list. A status-only NACK can apply twice after a lost reply if its source status matches again. The library names only `dead` and `failed`. Writers that name `active` or `pending` should disable automatic resends for those calls.
 - The adapter dead-letters a claimed hash with no payload or a mismatched id, using the index id and claim token and recording the broken field in the reason.
 - Bulk adds report an already-taken id even if a lost reply causes the client to resend a batch containing that id twice. The other jobs can still be stored.

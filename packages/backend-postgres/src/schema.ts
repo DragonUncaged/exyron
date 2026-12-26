@@ -1,4 +1,6 @@
 // Made by spec/build.mjs from spec/sql/postgres.sql. Do not edit it here: edit the source and run `pnpm spec`.
+/** The version of the storage format this package reads and writes, from spec/VERSION. */
+export const FORMAT = { major: 1, minor: 0 }
 export const SCHEMA_SQL = `
 SELECT pg_advisory_xact_lock(hashtext('exyron_schema'));
 
@@ -69,5 +71,12 @@ CREATE TABLE IF NOT EXISTS exyron_locks (
 CREATE TABLE IF NOT EXISTS exyron_paused_queues (
   queue TEXT PRIMARY KEY,
   paused_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+-- The format marker: one row, written by the program that sets up the store
+CREATE TABLE IF NOT EXISTS exyron_meta (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  major INTEGER NOT NULL,
+  minor INTEGER NOT NULL
 );
 `

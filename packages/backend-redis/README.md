@@ -43,6 +43,7 @@ await q.enqueue('email.send', { to: 'alice@example.com', subject: 'Hello' })
 | `db` | `number` | `0` | Redis database number |
 | `url` | `string` | - | Full Redis connection URL |
 | `keyPrefix` | `string` | `'exyron'` | Redis namespace prefix |
+| `skipSchemaSetup` | `boolean` | `false` | Read and check the [format marker](../../spec/FORMAT.md#the-format-marker) and never write it. For a program that only looks at a store. |
 
 Every key and Pub/Sub channel starts with `<prefix>:`. A Redis ACL user restricted by pattern needs the keys `<prefix>:*` and the channels `<prefix>:*`, and nothing else. The [storage format](../../spec/FORMAT.md#redis-keys) lists them.
 

@@ -192,6 +192,7 @@ The event bus provides decoupled communication between the kernel, plugins, and 
 | `queue:paused` | `{ queue }` | Queue paused, here or noticed by a worker here |
 | `queue:resumed` | `{ queue }` | Queue resumed, here or noticed by a worker here |
 | `queue:fetch-error` | `{ queue, error }` | A worker could not fetch jobs. It tries again after a second |
+| `storage:format-mismatch` | `{ error }` | The open store now holds [another major version of the storage format](deployment.md#storage-format-mismatch). Nothing more is added or claimed |
 | `job:enqueued` | `{ jobId, queue, name }` | Job persisted |
 | `job:started` | `{ jobId, queue, name }` | Job dequeued, about to process |
 | `job:storage-error` | `{ jobId, queue, error }` | Job storage operation failed outside shutdown, or the storage refused the completion because the job is no longer active under this claim (error code `COMPLETION_REFUSED`) |
