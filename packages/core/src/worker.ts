@@ -61,6 +61,8 @@ export class WorkerPool {
   private readonly jobs: RunningJobs
   private stopPromise: Promise<StopResult> | null = null
 
+  private recoveryTimer: ReturnType<typeof setInterval> | undefined
+  private recoveryInProgress = false
   private pauseTimer: ReturnType<typeof setTimeout> | undefined
   private readonly sleepers = new Set<() => void>()
 
@@ -82,6 +84,10 @@ export class WorkerPool {
     this.stopping = false
     this.stopPromise = null
     this.jobs.reset()
+    if (this.backend.recoverStaleJobs) {
+      this.recoveryTimer = setInterval(() => void this.recover(), 30_000)
+      this.recoveryTimer.unref?.()
+    }
     void this.watchPause()
     this.loopPromise = this.dequeueLoop()
   }
@@ -91,12 +97,13 @@ export class WorkerPool {
    * until the time limit. Repeated calls share the first call's result.
    */
   async stop(opts?: StopOpts): Promise<StopResult> {
+    this.stopping = true
+    clearInterval(this.recoveryTimer)
     this.jobs.shortenDrain(Date.now() + stopLimit(opts))
     return (this.stopPromise ??= Promise.resolve().then(() => this.shutdown()))
   }
 
   private async shutdown(): Promise<StopResult> {
-    this.stopping = true
     clearTimeout(this.pauseTimer)
     const draining = this.jobs.drain(this.jobBuffer.splice(0), this.loopPromise)
     this.wake()
@@ -117,6 +124,21 @@ export class WorkerPool {
     await this.internals.checkPause()
     if (this.stopping) return
     this.pauseTimer = setTimeout(() => void this.watchPause(), this.pauseCheckInterval)
+  }
+
+  private async recover(): Promise<void> {
+    if (this.stopping || this.gate.isStopping || this.recoveryInProgress) return
+    this.recoveryInProgress = true
+    try {
+      const recovered = await this.backend.recoverStaleJobs!(this.queue, 60_000)
+      if (recovered.length > 0) {
+        this.eventBus.emit('job:recovered', { queue: this.queue, count: recovered.length, jobIds: recovered })
+      }
+    } catch {
+      // Stale recovery is best-effort, don't crash the loop
+    } finally {
+      this.recoveryInProgress = false
+    }
   }
 
   private get blockTimeout(): number {
@@ -227,7 +249,6 @@ export class WorkerPool {
    */
   private async dequeueLoop(): Promise<void> {
     let queueWasEmpty = false
-    let lastStaleCheck = Date.now()
     let lastScheduledPoll = Date.now()
     let moreScheduled = false
 
@@ -248,22 +269,6 @@ export class WorkerPool {
           } catch {
             // Best-effort — scheduler plugin handles this if registered
           }
-        }
-
-        // Every 30 seconds, take back the jobs of workers that are gone: the storage
-        // decides by who still confirms holding a job, not by how long the job has run
-        if (Date.now() - lastStaleCheck > 30_000) {
-          if (this.backend.recoverStaleJobs) {
-            try {
-              const recovered = await this.backend.recoverStaleJobs(this.queue, 60_000)
-              if (recovered.length > 0) {
-                this.eventBus.emit('job:recovered', { queue: this.queue, count: recovered.length, jobIds: recovered })
-              }
-            } catch {
-              // Stale recovery is best-effort, don't crash the loop
-            }
-          }
-          lastStaleCheck = Date.now()
         }
 
         if (!this.gate.open) {

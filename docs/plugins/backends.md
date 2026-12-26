@@ -8,7 +8,7 @@ The `@exyron` packages are not published to npm; do not install them from there,
 
 | Backend | Best For | Tradeoffs |
 |---------|----------|-----------|
-| **SQLite** | Development, prototyping, single-process apps, edge/embedded | No network setup. Not suited for multi-process workers. |
+| **SQLite** | Development, prototyping, single-process apps, edge/embedded | No network setup. Processes on one machine can share a file, one writing at a time. |
 | **Redis** | High-throughput production, multi-worker setups | Requires Redis server. No ACID transactions across jobs. |
 | **Postgres** | Enterprise, audit requirements, ACID compliance, complex queries | Slightly higher latency than Redis. Requires Postgres server. |
 
@@ -50,6 +50,11 @@ q.use(sqlite({
 - Single-writer: only one process can write at a time
 - Not suitable for horizontally-scaled worker pools
 - Data lives on a single machine
+
+### Sharing the File
+
+- The tables are called `exyron_jobs`, `exyron_locks`, `exyron_paused_queues` and `exyron_meta`, and the indexes start with `idx_exyron_`, so the file can also hold the tables of your application.
+- Several processes can work one file. A write waits up to five seconds for the write of another process, and a fetch does not fail because another process wrote in between.
 
 ---
 
@@ -206,7 +211,22 @@ q.use(postgres({
 - ACID transactions for atomic operations
 - `SELECT ... FOR UPDATE SKIP LOCKED` for safe concurrent dequeue
 - Auto-creates schema on first connect
+- Jobs of one priority leave in the order in which they were created, and those of the same millisecond in the order in which they were added
 - Connection pooling via `pg.Pool`
+
+---
+
+## Jobs of a Dead Process
+
+On every built-in store, a job whose process died goes back to its queue. Each process confirms the jobs it holds every 20 seconds, those that wait in it for a free slot included. Every 30 seconds each worker puts back the jobs of its queue that nobody has confirmed for 60 seconds. So such a job is waiting again within 90 seconds, with the attempt count it had and in its old place, and an outcome that still arrives from the old holder is refused. How long a handler runs plays no part.
+
+What this cannot tell apart:
+
+- A process whose event loop is blocked for more than about 40 seconds, or that cannot reach the store for that long, looks dead, so its jobs may run a second time.
+- A job fetched by an [HTTP or gRPC worker](transport.md) is confirmed by the server that fetched it, for as long as the server lives.
+- The check runs in workers, per queue. A queue without a running worker has nothing recovered until one starts.
+
+Postgres uses the clock of the database server on both sides, so the clocks of the workers do not matter. On SQLite, where all processes run on one machine, it is the clock of that machine.
 
 ---
 

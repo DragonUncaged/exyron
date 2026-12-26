@@ -382,7 +382,7 @@ export function describeFormat(
         // These are run by timers, which must not see an error: they do nothing
         expect(await adapter.pollScheduled(new Date(Date.now() + 120_000), 10)).toEqual([])
         expect(await adapter.acquireLock('leader', 1000, 'token')).toBe(false)
-        if (adapter.recoverStaleJobs) expect(await adapter.recoverStaleJobs('work', 0)).toEqual([])
+        expect(await adapter.recoverStaleJobs!('work', 0)).toEqual([])
         expect(await store.dump()).toEqual(before)
 
         expect(await adapter.ack(acked.id, acked.completionToken)).toEqual({ alreadyCompleted: false })
@@ -394,6 +394,22 @@ export function describeFormat(
         expect(await adapter.nack(nacked.id, { reason: 'no', completionToken: nacked.completionToken })).toBe(true)
         expect(await adapter.returnJobs!([returned])).toEqual([returned.id])
         expect(await adapter.atomic([{ type: 'nack', jobId: updated.id, opts: { deadLetter: true, completionToken: updated.completionToken } }])).toEqual([true])
+      })
+
+      it('once changed, still lets it confirm the jobs it holds', async () => {
+        const adapter = await connect()
+        await adapter.enqueueBulk([createJob('work', {}), createJob('work', {})])
+        const held = await adapter.dequeue('work', 2)
+        await store.setMarker(other)
+        await turn(adapter)
+        await new Promise(resolve => setTimeout(resolve, 600))
+        vi.advanceTimersByTime(FORMAT_CHECK_INTERVAL)
+        await new Promise(resolve => setTimeout(resolve, 100))
+
+        await store.setMarker(version)
+        const later = await connect()
+        expect(await later.recoverStaleJobs!('work', 500)).toEqual([])
+        expect((await later.recoverStaleJobs!('work', 0)).sort()).toEqual(held.map(job => job.id).sort())
       })
 
       it('counts as another version when it can no longer be read', async () => {

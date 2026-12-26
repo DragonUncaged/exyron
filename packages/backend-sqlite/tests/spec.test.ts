@@ -28,7 +28,7 @@ describe('SQLite: the storage format in spec/', () => {
 
   it.each(vectors)('reads: $name', async ({ stored, read }) => {
     const columns = Object.keys(stored.sqlite)
-    db.prepare(`INSERT INTO jobs (${columns.join(', ')}) VALUES (${columns.map(column => `@${column}`).join(', ')})`).run(stored.sqlite)
+    db.prepare(`INSERT INTO exyron_jobs (${columns.join(', ')}) VALUES (${columns.map(column => `@${column}`).join(', ')})`).run(stored.sqlite)
     expect(toVector(await adapter.getJob(read.id))).toEqual(read)
   })
 

@@ -76,7 +76,7 @@ await q.stop()
 | Circuit Breaker | `@exyron/plugin-circuit-breaker` | Protect downstream services |
 | Backpressure | `@exyron/plugin-backpressure` | Adaptive load shedding |
 | Exactly-Once | `@exyron/plugin-exactly-once` | Idempotency key deduplication |
-| Crash Recovery | `@exyron/plugin-crash-recovery` | WAL-based recovery of orphaned jobs |
+| Crash Recovery | `@exyron/plugin-crash-recovery` | Recovery of orphaned jobs from a log as soon as the process restarts. Without it, the storage puts them back within 90 seconds |
 | OTel Tracing | `@exyron/plugin-otel-tracing` | OpenTelemetry distributed tracing |
 | Metrics | `@exyron/plugin-metrics` | Prometheus metrics (prom-client) |
 | Audit Log | `@exyron/plugin-audit-log` | Tamper-evident hash-chained audit trail |

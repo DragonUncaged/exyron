@@ -878,6 +878,7 @@ export class RedisBackendAdapter implements BackendAdapter {
   }
 
   async scheduleAt(job: Job, runAt: Date): Promise<string> {
+    checkJob(job, '')
     return this.addDelayed({ ...job, status: 'scheduled', runAt })
   }
 

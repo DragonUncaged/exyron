@@ -18,7 +18,7 @@
 | **Circuit breaker** | Plugin | N/A | N/A | N/A (use activity timeouts) | N/A |
 | **Backpressure** | Plugin (adaptive) | Concurrency limits | Prefetch limits | Built-in | N/A |
 | **Exactly-once** | Plugin (idempotency keys) | Job dedup by ID | N/A | Built-in | Singleton jobs |
-| **Crash recovery** | Plugin (WAL) | Redis persistence | Ack-based | Built-in | Postgres ACID |
+| **Crash recovery** | Built-in, faster on restart with a plugin (WAL) | Redis persistence | Ack-based | Built-in | Postgres ACID |
 | **Distributed tracing** | Plugin (OTel) | N/A (manual) | Built-in (limited) | Built-in | N/A |
 | **Prometheus metrics** | Plugin | Built-in events | Built-in | Built-in | N/A |
 | **Audit log** | Plugin (hash-chained) | N/A | N/A | Event history | N/A |

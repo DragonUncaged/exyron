@@ -86,6 +86,23 @@ describe('crash recovery: what the log says about a job', () => {
     })
   }
 
+  it.each(['plugin', 'storage'])('puts a job back once when the %s comes first', async (first) => {
+    const crashed = await start()
+    const started = gate()
+    crashed.handle('work', () => { started.open(); return new Promise(() => {}) })
+    const id = await crashed.enqueue('work', {})
+    void crashed.processNext('work')
+    await started.opened
+    const recover = (q: Exyron, maxAgeMs: number) =>
+      (q.getExposed('backend') as unknown as BackendAdapter).recoverStaleJobs!('work', maxAgeMs)
+    if (first === 'storage') expect(await recover(crashed, 0)).toEqual([id])
+
+    const next = await start()
+    // The plugin counts the attempt and the storage does not
+    expect(await getJob(next, id)).toMatchObject({ status: 'pending', attempt: first === 'plugin' ? 2 : 1 })
+    expect(await recover(next, 0)).toEqual([])
+  })
+
   it('leaves a newer claim active when only the previous claim was logged', async () => {
     const q = await start()
     const backend = q.getExposed('backend') as unknown as BackendAdapter

@@ -95,6 +95,92 @@ describe('WorkerPool (mock backend)', () => {
     await q.stop()
   })
 
+  it('recovers stale jobs even when every worker slot is occupied', async () => {
+    const recover = vi.fn(async () => [])
+    backend.recoverStaleJobs = recover
+    const started = vi.fn()
+    let finish!: () => void
+    const handler = new Promise<void>(resolve => { finish = resolve })
+    q.handle('test', async () => {
+      started()
+      await handler
+    })
+    await q.enqueue('test', {}, { timeout: 0 })
+    await q.enqueue('test', {}, { timeout: 0 })
+
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      q.startWorker('test', { concurrency: 2, batchSize: 2 })
+      await waitUntil(() => started.mock.calls.length === 2)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(recover).toHaveBeenCalledWith('test', 60_000)
+      expect(recover).toHaveBeenCalledTimes(1)
+      expect(backend.ack).not.toHaveBeenCalled()
+    } finally {
+      finish()
+      await q.stop()
+      vi.useRealTimers()
+    }
+  })
+
+  it('runs one recovery at a time while paused and can stop during recovery', async () => {
+    backend.pauseQueue = async () => true
+    backend.resumeQueue = async () => true
+    backend.isQueuePaused = async () => true
+    let failRecovery!: (error: Error) => void
+    const recovery = new Promise<string[]>((_, reject) => { failRecovery = reject })
+    const recover = vi.fn(() => recovery)
+    backend.recoverStaleJobs = recover
+    await q.pause('test')
+
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      q.startWorker('test', { pauseCheckInterval: 1_000 })
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(recover).toHaveBeenCalledWith('test', 60_000)
+      expect(recover).toHaveBeenCalledTimes(1)
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(recover).toHaveBeenCalledTimes(1)
+      expect(backend.dequeue).not.toHaveBeenCalled()
+      expect((await q.stop({ timeout: 0 })).errors).toEqual([])
+      expect(backend.disconnect).toHaveBeenCalledTimes(1)
+
+      failRecovery(new Error('Connection closed'))
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(recover).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports a successful recovery that finishes during shutdown', async () => {
+    let finishRecovery!: (ids: string[]) => void
+    const recovery = new Promise<string[]>(resolve => { finishRecovery = resolve })
+    const recover = vi.fn(() => recovery)
+    backend.recoverStaleJobs = recover
+    const reported = vi.fn()
+    q.events.on('job:recovered', reported)
+    vi.mocked(backend.disconnect).mockImplementation(async () => {
+      finishRecovery(['recovered-job'])
+    })
+
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    try {
+      q.startWorker('test')
+      await vi.advanceTimersByTimeAsync(30_000)
+      expect(recover).toHaveBeenCalledTimes(1)
+      expect(reported).not.toHaveBeenCalled()
+
+      await q.stop({ timeout: 0 })
+      expect(reported).toHaveBeenCalledWith(expect.objectContaining({
+        data: { queue: 'test', count: 1, jobIds: ['recovered-job'] },
+      }))
+      expect(reported).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('processes jobs automatically when started', async () => {
     const results: unknown[] = []
     q.handle('test', async (ctx) => {

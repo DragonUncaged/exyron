@@ -102,7 +102,7 @@ reports        1          -       0          -       -     0  yes
 
 On Redis, a retry that is waiting out its backoff delay sits with the delayed jobs, so it is not among the pending jobs counted here. It is counted again once the delay has passed.
 
-The queues listed are those that hold or have held a job. SQLite and Postgres read the names from the jobs table. Redis keeps them in the set `<prefix>:queues`, which a queue joins with its first job; see the [storage format](../spec/FORMAT.md#redis-keys). A queue that is paused but has never held a job is not listed.
+The queues listed are those that hold or have held a job. SQLite and Postgres read the names from the table `exyron_jobs`. Redis keeps them in the set `<prefix>:queues`, which a queue joins with its first job; see the [storage format](../spec/FORMAT.md#redis-keys). A queue that is paused but has never held a job is not listed.
 
 ### jobs list
 

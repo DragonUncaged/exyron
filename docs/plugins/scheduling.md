@@ -177,6 +177,8 @@ q.use(deadlinePriority({
 }))
 ```
 
+Return a whole number: no store takes a fraction as a job's priority.
+
 ### Events
 
 | Event | Data | When |

@@ -273,7 +273,7 @@ The scheduler plugin polls for due jobs and moves them from `scheduled` to `pend
 
 ## Adding Priority
 
-Jobs have a default priority of `0`. Higher values are dequeued first.
+Jobs have a default priority of `0`. Higher values are dequeued first. A priority is a whole number from -2147483648 to 2147483647; any other is refused with `INVALID_JOB`.
 
 ```typescript
 // High-priority job

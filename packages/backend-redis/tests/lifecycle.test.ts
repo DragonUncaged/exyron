@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Exyron } from '../../core/src/index.js'
 import { backendOf, describeLifecycle, gate, until } from '../../core/tests/support/lifecycle-suite.js'
 import { describeAccepted } from '../../core/tests/support/accepted-suite.js'
+import { describeRecovery } from '../../core/tests/support/recovery-suite.js'
 import { describeStorage } from '../../core/tests/support/storage-suite.js'
 import { redis } from '../src/index.js'
 
@@ -30,7 +31,10 @@ async function openStorage() {
     await client.hset(`${area.keyPrefix}:job:${id}`, 'payload', '{broken')
     await client.quit()
   }
-  return { plugin: () => redis({ url: REDIS_URL!, keyPrefix: area.keyPrefix }), spoil, close: area.remove }
+  const options = { url: REDIS_URL!, keyPrefix: area.keyPrefix }
+  return {
+    plugin: () => redis(options), spoil, close: area.remove,
+  }
 }
 
 describeLifecycle('Redis', openStorage, { skip: !REDIS_URL })
@@ -41,6 +45,12 @@ describeStorage('Redis', openStorage, {
   skip: !REDIS_URL,
   counts: ['pending', 'active', 'dead'],
   countsWaitingRetries: false,
+})
+describeRecovery('Redis', openStorage, {
+  skip: !REDIS_URL,
+  failNextOutcome: adapter => {
+    vi.spyOn((adapter as any).client, 'ackJob').mockImplementationOnce(async () => { throw new Error('connection lost') })
+  },
 })
 
 describe.skipIf(!REDIS_URL)('Redis: fetching ahead', () => {
