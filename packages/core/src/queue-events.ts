@@ -165,7 +165,7 @@ export class QueueEvents {
       const settle = (data: Pick<QueueEventData, 'event' | 'result' | 'error'>) => {
         cleanup()
         if (data.event === 'completed') resolve(data.result)
-        else reject(new Error(data.error ?? 'Job failed'))
+        else reject(new Error(data.error || 'Job failed'))
       }
       const cleanup = () => {
         clearTimeout(timer)

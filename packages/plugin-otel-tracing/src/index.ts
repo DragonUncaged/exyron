@@ -1,4 +1,4 @@
-import type { ExyronPlugin, Kernel, Job } from '@exyron/core'
+import { errorMessage, type ExyronPlugin, type Kernel, type Job } from '@exyron/core'
 import {
   trace,
   SpanStatusCode,
@@ -98,10 +98,7 @@ export function otelTracing(opts: OtelTracingOpts): OtelTracingPlugin {
               await next()
               span.setStatus({ code: SpanStatusCode.OK })
             } catch (err) {
-              span.setStatus({
-                code: SpanStatusCode.ERROR,
-                message: err instanceof Error ? err.message : String(err),
-              })
+              span.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage(err) })
               throw err
             } finally {
               span.end()
@@ -160,10 +157,7 @@ export function otelTracing(opts: OtelTracingOpts): OtelTracingPlugin {
               await next()
               span.setStatus({ code: SpanStatusCode.OK })
             } catch (err) {
-              span.setStatus({
-                code: SpanStatusCode.ERROR,
-                message: err instanceof Error ? err.message : String(err),
-              })
+              span.setStatus({ code: SpanStatusCode.ERROR, message: errorMessage(err) })
               throw err
             } finally {
               span.end()

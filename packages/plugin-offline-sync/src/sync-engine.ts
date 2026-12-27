@@ -1,5 +1,5 @@
 import Database from 'better-sqlite3'
-import { checkJob, isSameJob } from '@exyron/core'
+import { checkJob, errorMessage, isSameJob } from '@exyron/core'
 import type { BackendAdapter, Job } from '@exyron/core'
 
 const REFUSALS = ['JOB_EXISTS', 'INVALID_JOB', 'INVALID_QUEUE']
@@ -146,7 +146,7 @@ export class SyncEngine {
         synced++
         this.onEvent?.('offline:synced', { jobId: row.id })
       } catch (_err) {
-        this.onEvent?.('offline:sync-error', { jobId: row.id, error: _err instanceof Error ? _err.message : String(_err) })
+        this.onEvent?.('offline:sync-error', { jobId: row.id, error: errorMessage(_err) })
         // A refused job stays in the buffer and must not hold up the others
         if (refusalCode(_err)) continue
         // Remote still unavailable for this job, stop syncing

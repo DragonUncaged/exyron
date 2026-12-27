@@ -210,4 +210,20 @@ describe('Offline Sync Plugin Integration', () => {
 
     expect(processed).toBe(true)
   })
+
+  it('says why the storage did not take a job', async () => {
+    q.use(sqlite({ path: ':memory:' }))
+    q.use(offlineSync({ localPath }))
+    await q.start()
+    const backend = q.getExposed('backend') as unknown as BackendAdapter
+    backend.enqueue = () => Promise.reject(new AggregateError([new Error('connect ECONNREFUSED ::1:1'), new Error('connect ECONNREFUSED 127.0.0.1:1')]))
+    const errors: Record<string, unknown> = {}
+    q.events.on('offline:*', event => { errors[event.type] = (event.data as { error?: string }).error })
+
+    await q.enqueue('a-job', {})
+    await (q.getExposed('offline-sync') as { push: () => Promise<number> }).push()
+
+    const text = 'connect ECONNREFUSED ::1:1; connect ECONNREFUSED 127.0.0.1:1'
+    expect(errors).toMatchObject({ 'offline:fallback': text, 'offline:sync-error': text })
+  })
 })

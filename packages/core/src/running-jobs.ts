@@ -1,5 +1,5 @@
 import type { BackendAdapter, DequeuedJob, EventBusInterface, Job, StopOpts, StopResult } from './types.js'
-import { ExyronError } from './errors.js'
+import { ExyronError, toError } from './errors.js'
 
 /** Below the 30 seconds Kubernetes and most platforms allow between SIGTERM and SIGKILL. */
 export const DEFAULT_STOP_TIMEOUT = 25_000
@@ -46,10 +46,6 @@ export async function applyUpdate(backend: BackendAdapter, jobId: string, update
   if (applied?.[0] === false) {
     throw new ExyronError('UPDATE_REFUSED', `Job "${jobId}" was not updated: it does not exist or is no longer active under this claim`)
   }
-}
-
-export function toError(err: unknown): Error {
-  return err instanceof Error ? err : new Error(String(err))
 }
 
 /** Reject if `work` has not settled after `ms`. The work itself is not cancelled. */

@@ -389,4 +389,26 @@ describe('gRPC Workers Plugin', () => {
       client.close()
     }
   })
+
+  it.each([
+    ['a refused connection', new AggregateError([new Error('connect ECONNREFUSED ::1:1'), new Error('connect ECONNREFUSED 127.0.0.1:1')]), 'connect ECONNREFUSED ::1:1; connect ECONNREFUSED 127.0.0.1:1'],
+    ['an ordinary error', new Error('disk full'), 'disk full'],
+  ])('says why a call failed for %s', async (_what, error, text) => {
+    q = new Exyron()
+    q.use(sqlite({ path: ':memory:' }))
+    const backend = { dequeue: vi.fn().mockRejectedValue(error), ack: vi.fn().mockRejectedValue(error), nack: vi.fn().mockRejectedValue(error) }
+    q.use(grpcWorkers({ port }))
+    await q.start()
+    Object.assign(q.getExposed('backend')!, backend)
+
+    const client = createClient(port)
+    try {
+      const job = { job_id: 'some-id', completion_token: 't' }
+      for (const [method, request] of [[client.FetchJobs, { queue: 'work' }], [client.Ack, job], [client.Nack, job]] as const) {
+        await expect(callWithMeta(method.bind(client), request)).rejects.toMatchObject({ code: grpc.status.INTERNAL, details: text })
+      }
+    } finally {
+      client.close()
+    }
+  })
 })

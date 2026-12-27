@@ -15,13 +15,13 @@ import type {
 import type { MiddlewarePipeline } from './middleware-pipeline.js'
 import type { JobDefinition } from './define-job.js'
 import { createContext } from './context.js'
+import { errorMessage, toError } from './errors.js'
 import {
   RunningJobs,
   applyUpdate,
   reportRefusedCompletion,
   sleepUntilAborted,
   stopLimit,
-  toError,
   type FailedReturns,
   type JobRun,
   type QueueGate,
@@ -36,7 +36,7 @@ interface WorkerInternals {
   failedReturns: FailedReturns
   checkPause: () => Promise<void>
   enqueue: (job: string | JobDefinition, payload: unknown, opts?: EnqueueOpts) => Promise<string>
-  classifyError: (error: Error) => 'transient' | 'validation' | 'rate-limit' | 'fatal' | 'unknown'
+  classifyError: (thrown: unknown) => 'transient' | 'validation' | 'rate-limit' | 'fatal' | 'unknown'
   calculateBackoff: (job: Job) => number
 }
 
@@ -455,23 +455,18 @@ export class WorkerPool {
       if (!run.end()) return
 
       // Failure path
-      const error = err instanceof Error ? err : new Error(String(err))
+      const message = errorMessage(err)
 
       // Classify error
-      const category = this.internals.classifyError(error)
+      const category = this.internals.classifyError(err)
       const retryable = category !== 'fatal' && category !== 'validation'
 
-      const jobError = {
-        message: error.message,
-        stack: error.stack,
-        category,
-        retryable,
-      }
+      const jobError = { message, stack: toError(err).stack, category, retryable }
 
       // Check retries
       if (retryable && job.attempt < job.maxRetries) {
         const delay = this.internals.calculateBackoff(job)
-        const retry = { requeue: true, reason: error.message, completionToken }
+        const retry = { requeue: true, reason: message, completionToken }
 
         if (delay > 0 && delay <= 1000) {
           // Short delay: wait in-process then requeue immediately.
@@ -491,14 +486,14 @@ export class WorkerPool {
           name: job.name,
           attempt: job.attempt,
           delay,
-          error: error.message,
+          error: message,
         })
       } else {
         // Exhausted retries or non-retryable -- dead letter
         const applied = await backend.nack(job.id, {
           requeue: false,
           deadLetter: true,
-          reason: error.message,
+          reason: message,
           completionToken,
         })
         if (applied === false) return
@@ -518,7 +513,7 @@ export class WorkerPool {
         completionToken,
         queue: job.queue,
         name: job.name,
-        error: error.message,
+        error: message,
       })
     }
   }

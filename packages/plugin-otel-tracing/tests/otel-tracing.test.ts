@@ -181,4 +181,21 @@ describe('otelTracing plugin', () => {
     expect(enqueueSpan).toBeDefined()
     expect(processSpan).toBeUndefined()
   })
+
+  it.each(['enqueue', 'process'] as const)('says why in the span of a failed %s', async phase => {
+    q.use({
+      name: 'refusing',
+      version: '1.0.0',
+      init: kernel => kernel.pipeline(phase, async () => {
+        throw new AggregateError([new Error('connect ECONNREFUSED ::1:1'), new Error('connect ECONNREFUSED 127.0.0.1:1')])
+      }),
+    })
+    q.handle('myJob', async () => 'done')
+    await q.start()
+    await q.enqueue('myJob', {}).catch(() => {})
+    await q.processNext('myJob')
+
+    const span = exporter.getFinishedSpans().find(s => s.name === `exyron.${phase}`)
+    expect(span!.status.message).toBe('connect ECONNREFUSED ::1:1; connect ECONNREFUSED 127.0.0.1:1')
+  })
 })

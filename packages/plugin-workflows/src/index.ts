@@ -1,4 +1,4 @@
-import type { ExyronPlugin, Kernel, ExyronEvent } from '@exyron/core'
+import { errorMessage, type ExyronPlugin, type Kernel, type ExyronEvent } from '@exyron/core'
 import { WorkflowEngine } from './engine.js'
 
 export { workflow, WorkflowBuilder } from './builder.js'
@@ -142,13 +142,7 @@ export function workflows(): ExyronPlugin & { engine: WorkflowEngine } {
         // Clean up cache
         activeStepJobs.delete(data.jobId)
 
-        const errorMsg = typeof data.error === 'string'
-          ? data.error
-          : (data.error && typeof data.error === 'object' && 'message' in data.error)
-            ? String((data.error as { message: string }).message)
-            : 'Unknown error'
-
-        engine.onStepFailed(meta.workflowId, data.jobId, errorMsg)
+        engine.onStepFailed(meta.workflowId, data.jobId, errorMessage(data.error ?? 'Unknown error'))
       })
 
       // ── Expose the engine for external access ───────────────────────────

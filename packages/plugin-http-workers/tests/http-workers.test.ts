@@ -281,4 +281,20 @@ describe('HTTP Workers Plugin', () => {
     const res = await fetch(`${baseUrl}/unknown-route`)
     expect(res.status).toBe(404)
   })
+
+  it.each([
+    ['a refused connection', new AggregateError([new Error('connect ECONNREFUSED ::1:1'), new Error('connect ECONNREFUSED 127.0.0.1:1')]), 'connect ECONNREFUSED ::1:1; connect ECONNREFUSED 127.0.0.1:1'],
+    ['an ordinary error', new Error('disk full'), 'disk full'],
+  ])('says why a request failed for %s', async (_what, error, text) => {
+    q = new Exyron()
+    q.use(sqlite({ path: ':memory:' }))
+    q.use(httpWorkers({ port }))
+    await q.start()
+    const backend = q.getExposed('backend') as unknown as BackendAdapter
+    vi.spyOn(backend, 'ack').mockRejectedValue(error)
+
+    const res = await fetch(`${baseUrl}/jobs/some-id/ack`, { method: 'POST', body: JSON.stringify({ completionToken: 't' }) })
+    expect(res.status).toBe(500)
+    expect(await res.json()).toEqual({ error: text })
+  })
 })

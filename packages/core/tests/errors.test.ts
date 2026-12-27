@@ -7,6 +7,8 @@ import {
   RateLimitError,
   DuplicateJobError,
   SchemaError,
+  errorMessage,
+  toError,
 } from '../src/errors.js'
 
 describe('ExyronError', () => {
@@ -219,4 +221,90 @@ describe('SchemaError', () => {
       validationErrors,
     })
   })
+})
+
+/** What Node gives for a refused `localhost`: a bundle without a message of its own */
+const refused = () => Object.assign(new AggregateError([
+  new Error('connect ECONNREFUSED ::1:1'),
+  new Error('connect ECONNREFUSED 127.0.0.1:1'),
+]), { code: 'ECONNREFUSED' })
+
+const bothRefused = 'connect ECONNREFUSED ::1:1; connect ECONNREFUSED 127.0.0.1:1'
+
+const withMessage = (message: unknown, more: object = {}) => Object.assign(new TypeError(), { message }, more)
+
+const throwing = (target: object, ...keys: string[]) => {
+  for (const key of keys) Object.defineProperty(target, key, { get() { throw new Error('getter') } })
+  return target
+}
+
+const holdingItself = () => {
+  const bundle = new AggregateError([])
+  bundle.errors.push(bundle)
+  return bundle
+}
+
+const spoken: Array<[string, unknown, string]> = [
+  ['an error', new Error('boom'), 'boom'],
+  ['an error of the library', new ExyronError('A_CODE', 'boom'), '[A_CODE] boom'],
+  ['an error with space around its message', new Error(' boom\n'), ' boom\n'],
+  ['a bundle with a message', new AggregateError([new Error('one')], 'all failed'), 'all failed'],
+  ['a bundle without a message', refused(), bothRefused],
+  ['a bundle in a bundle', new AggregateError([refused(), new Error('last')]), `${bothRefused}; last`],
+  ['a bundle of equal errors', new AggregateError([new Error('same'), new Error('same')]), 'same'],
+  ['a bundle of anything', new AggregateError(['text', '', null, new Error('')]), 'text; null; Error'],
+  ['an empty bundle', new AggregateError([]), 'AggregateError'],
+  ['a bundle that holds itself', holdingItself(), 'AggregateError'],
+  ['an empty message', new TypeError(''), 'TypeError'],
+  ['a blank message', new TypeError(' \n'), 'TypeError'],
+  ['an empty message and a code', withMessage('', { code: 'EPIPE' }), 'EPIPE'],
+  ['a message that is no text', withMessage({ detail: 1 }), 'TypeError'],
+  ['a missing message', withMessage(undefined), 'TypeError'],
+  ['an error that names nothing', withMessage('', { name: '' }), 'Unknown error'],
+  ['a message that throws', throwing(new TypeError('x'), 'message'), 'TypeError'],
+  ['nothing but getters that throw', throwing(new Error('x'), 'message', 'errors', 'code', 'name'), 'Unknown error'],
+  ['a text', 'boom', 'boom'],
+  ['a text resembling an object tag', '[object File]', '[object File]'],
+  ['an empty text', '', 'Unknown error'],
+  ['a number', 42, '42'],
+  ['null', null, 'null'],
+  ['undefined', undefined, 'undefined'],
+  ['a symbol', Symbol('boom'), 'Symbol(boom)'],
+  ['an object with a message', { message: 'boom' }, 'boom'],
+  ['an object that says nothing', {}, 'Unknown error'],
+  ['an object without a prototype', Object.create(null), 'Unknown error'],
+  ['one with a message', Object.assign(Object.create(null), { message: 'boom' }), 'boom'],
+  ['an object whose conversion throws', { toString() { throw new Error('no') } }, 'Unknown error'],
+]
+
+describe('errorMessage', () => {
+  it.each(spoken)('says what went wrong for %s', (_what, thrown, text) => {
+    expect(errorMessage(thrown)).toBe(text)
+  })
+
+  it('survives a revoked proxy', () => {
+    const { proxy, revoke } = Proxy.revocable({}, {})
+    revoke()
+    expect(errorMessage(proxy)).toBe('Unknown error')
+  })
+
+  it('survives a very deep bundle', () => {
+    let bundle: unknown = new Error('bottom')
+    for (let depth = 0; depth < 5_000; depth++) bundle = new AggregateError([bundle])
+    expect(errorMessage(bundle)).toMatch(/\S/)
+  })
+})
+
+describe('toError', () => {
+  it.each(spoken.filter(([, thrown]) => thrown instanceof Error))(
+    'keeps the same object for %s', (_what, thrown) => {
+      expect(toError(thrown)).toBe(thrown)
+    })
+
+  it.each(spoken.filter(([, thrown]) => !(thrown instanceof Error)))(
+    'gives an Error for %s', (_what, thrown, text) => {
+      const error = toError(thrown)
+      expect(error).toBeInstanceOf(Error)
+      expect(error.message).toBe(text)
+    })
 })
