@@ -67,7 +67,7 @@ jobs:
         run: pnpm build
 
       - name: Test
-        run: pnpm test -- --reporter=default --reporter=github-actions --reporter=json --outputFile.json=test-results.json
+        run: pnpm exec turbo run test -- --reporter=default --reporter=github-actions --reporter=json --outputFile.json=test-results.json
 
       # Only one test may be skipped: it is about stores that poll, which Redis does not
       - name: Check that no test was skipped
