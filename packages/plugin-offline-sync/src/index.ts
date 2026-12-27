@@ -1,4 +1,4 @@
-import type { ExyronPlugin, Kernel } from '@exyron/core'
+import { errorMessage, type ExyronPlugin, type Kernel } from '@exyron/core'
 import { SyncEngine, refusalCode } from './sync-engine.js'
 
 export { SyncEngine } from './sync-engine.js'
@@ -42,7 +42,7 @@ export function offlineSync(opts: OfflineSyncOpts): ExyronPlugin {
           k.events.emit('offline:fallback', {
             jobId: ctx.job.id,
             queue: ctx.job.queue,
-            error: _err instanceof Error ? _err.message : String(_err),
+            error: errorMessage(_err),
           }, 'offline-sync')
         }
       }, { phase: 'guard' })

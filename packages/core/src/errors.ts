@@ -110,3 +110,30 @@ export class PayloadValidationError extends ExyronError {
     this.itemIndex = itemIndex
   }
 }
+
+/** An `Error` for whatever was thrown. What is an `Error` already stays the same object. */
+export function toError(thrown: unknown): Error {
+  return thrown instanceof Error ? thrown : new Error(errorMessage(thrown))
+}
+
+/** What went wrong, in words. Never empty and never throws, whatever was thrown. */
+export function errorMessage(thrown: unknown): string {
+  return describe(thrown, []) ?? 'Unknown error'
+}
+
+/** `outer` holds the bundles this one is in, as a bundle can contain itself. */
+function describe(thrown: unknown, outer: unknown[]): string | undefined {
+  if (outer.includes(thrown)) return undefined
+  const text = (read: () => unknown): string | undefined => {
+    try {
+      const found = read()
+      return typeof found === 'string' && found.trim() ? found : undefined
+    } catch { return undefined } // a getter or a conversion that throws
+  }
+  const error = thrown as AggregateError & { code?: unknown }
+  return text(() => typeof thrown === 'string' ? thrown : thrown instanceof Error ? '' : String(thrown).replace(/^\[object \w+\]$/, ''))
+    ?? text(() => error.message)
+    ?? text(() => [...new Set(error.errors.map(one => describe(one, [...outer, thrown])))].filter(Boolean).join('; '))
+    ?? text(() => error.code)
+    ?? text(() => error.name)
+}

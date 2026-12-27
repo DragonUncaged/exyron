@@ -34,7 +34,7 @@ import {
   type JobOutput,
   type TypedJobHandler,
 } from './define-job.js'
-import { ExyronError } from './errors.js'
+import { ExyronError, errorMessage, toError } from './errors.js'
 import { WorkerPool } from './worker.js'
 import {
   FailedReturns,
@@ -46,7 +46,6 @@ import {
   reportRefusedCompletion,
   sleepUntilAborted,
   stopLimit,
-  toError,
   within,
   type JobRun,
 } from './running-jobs.js'
@@ -836,23 +835,18 @@ export class Exyron {
       if (!run.end()) return false
 
       // Failure path
-      const error = err instanceof Error ? err : new Error(String(err))
+      const message = errorMessage(err)
 
       // Classify error
-      const category = this.classifyError(error)
+      const category = this.classifyError(err)
       const retryable = category !== 'fatal' && category !== 'validation'
 
-      const jobError = {
-        message: error.message,
-        stack: error.stack,
-        category,
-        retryable,
-      }
+      const jobError = { message, stack: toError(err).stack, category, retryable }
 
       // Check retries
       if (retryable && job.attempt < job.maxRetries) {
         const delay = this.calculateBackoff(job)
-        const retry = { requeue: true, reason: error.message, completionToken }
+        const retry = { requeue: true, reason: message, completionToken }
 
         if (delay > 0 && delay <= 1000) {
           // Short delay: wait in-process then requeue immediately.
@@ -869,14 +863,14 @@ export class Exyron {
           name: job.name,
           attempt: job.attempt,
           delay,
-          error: error.message,
+          error: message,
         })
       } else {
         // Exhausted retries or non-retryable — dead letter
         const applied = await backend.nack(job.id, {
           requeue: false,
           deadLetter: true,
-          reason: error.message,
+          reason: message,
           completionToken,
         })
         if (applied === false) return true
@@ -896,7 +890,7 @@ export class Exyron {
         completionToken,
         queue: job.queue,
         name: job.name,
-        error: error.message,
+        error: message,
       })
 
       return true
@@ -931,7 +925,7 @@ export class Exyron {
         failedReturns: this.failedReturns,
         checkPause: () => this.checkPause(queue, backend),
         enqueue: (name, payload, o) => this.enqueueJob(name, payload, o),
-        classifyError: (error) => this.classifyError(error),
+        classifyError: (thrown) => this.classifyError(thrown),
         calculateBackoff: (job) => this.calculateBackoff(job),
       },
     )
@@ -984,13 +978,15 @@ export class Exyron {
   /**
    * Classify an error to determine retry behavior.
    */
-  private classifyError(error: Error): 'transient' | 'validation' | 'rate-limit' | 'fatal' | 'unknown' {
+  private classifyError(thrown: unknown): 'transient' | 'validation' | 'rate-limit' | 'fatal' | 'unknown' {
     // Check for specific error types
-    if ('category' in error && typeof (error as Record<string, unknown>).category === 'string') {
-      return (error as Record<string, unknown>).category as 'transient' | 'validation' | 'rate-limit' | 'fatal' | 'unknown'
+    if (thrown instanceof Error && 'category' in thrown && typeof thrown.category === 'string') {
+      return thrown.category as 'transient' | 'validation' | 'rate-limit' | 'fatal' | 'unknown'
     }
 
-    const msg = error.message.toLowerCase()
+    // Only its own words decide, not what `errorMessage` finds for an error without any
+    let msg = ''
+    try { msg = String(thrown instanceof Error ? thrown.message : thrown).toLowerCase() } catch { /* unreadable */ }
     if (msg.includes('timeout') || msg.includes('econnrefused') || msg.includes('econnreset')) {
       return 'transient'
     }

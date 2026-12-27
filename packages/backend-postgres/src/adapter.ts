@@ -13,7 +13,7 @@ import type {
   JobError,
   BackoffStrategy,
 } from '@exyron/core'
-import { FORMAT_CHECK_INTERVAL, ExyronError, FormatGuard, HeldClaims, checkJob, checkQueue, checkUpdates, jobExists, readJson } from '@exyron/core'
+import { FORMAT_CHECK_INTERVAL, ExyronError, FormatGuard, HeldClaims, checkJob, checkQueue, checkUpdates, errorMessage, jobExists, readJson } from '@exyron/core'
 
 export interface PostgresAdapterOpts {
   connectionString?: string
@@ -488,7 +488,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
           results.push({ ...deserializeJobRow(row), completionToken })
         } catch (error) {
           this.format.assertUsable()
-          await client.query(...nackQuery(row.id, { deadLetter: true, reason: (error as Error).message, completionToken }))
+          await client.query(...nackQuery(row.id, { deadLetter: true, reason: errorMessage(error), completionToken }))
         }
       }
 

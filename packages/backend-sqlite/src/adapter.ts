@@ -13,7 +13,7 @@ import type {
   JobError,
   BackoffStrategy,
 } from '@exyron/core'
-import { FORMAT_CHECK_INTERVAL, ExyronError, FormatGuard, HeldClaims, checkJob, checkQueue, checkUpdates, jobExists, readJson } from '@exyron/core'
+import { FORMAT_CHECK_INTERVAL, ExyronError, FormatGuard, HeldClaims, checkJob, checkQueue, checkUpdates, errorMessage, jobExists, readJson } from '@exyron/core'
 import { FORMAT, SCHEMA_SQL } from './schema.js'
 import {
   INSERT_JOB,
@@ -359,7 +359,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
         try {
           results.push(deserializeDequeuedJob(updated))
         } catch (error) {
-          this.applyNack(row.id, { deadLetter: true, reason: (error as Error).message, completionToken: token })
+          this.applyNack(row.id, { deadLetter: true, reason: errorMessage(error), completionToken: token })
         }
       }
 

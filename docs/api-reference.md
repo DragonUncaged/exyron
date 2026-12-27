@@ -732,6 +732,21 @@ Bind a job name to a payload schema and optional default `EnqueueOpts`. The sche
 
 `JobInput<typeof def>` and `JobOutput<typeof def>` give the payload types before and after validation. See [Typed Jobs](getting-started.md#typed-jobs) for a walkthrough.
 
+### `errorMessage(thrown): string`, `toError(thrown): Error`
+
+JavaScript can throw anything, and an error can have an empty message: a refused connection to `localhost` is an `AggregateError` without one. `errorMessage` gives a text for whatever was thrown. It is never empty, and the function never throws. For an error without a message it is what the errors inside it say, else its `code`, else its `name`. `toError` returns an `Error` as it is, and wraps anything else in a new one with that text.
+
+```typescript
+import { errorMessage } from '@exyron/core'
+
+q.events.on('queue:fetch-error', ({ data }) => {
+  const { queue, error } = data as { queue: string; error: Error }
+  console.error(`Cannot fetch from ${queue}: ${errorMessage(error)}`)
+})
+```
+
+The error stored with a job and the texts in the job events are made with `errorMessage` already.
+
 ### `createJob(name, payload, opts?): Job`
 
 Create a Job object with defaults applied. Used internally by `q.enqueue()`.

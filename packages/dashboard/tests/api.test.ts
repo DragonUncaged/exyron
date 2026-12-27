@@ -231,3 +231,25 @@ describe('Dashboard API Auth', () => {
     await dashboard.stop()
   })
 })
+
+describe('Dashboard API over a storage that fails', () => {
+  it.each([
+    ['a refused connection', new AggregateError([new Error('connect ECONNREFUSED ::1:1'), new Error('connect ECONNREFUSED 127.0.0.1:1')]), 'connect ECONNREFUSED ::1:1; connect ECONNREFUSED 127.0.0.1:1'],
+    ['an ordinary error', new RangeError('disk full'), 'disk full'],
+    ['a text', 'disk full', 'disk full'],
+  ])('says why for %s', async (_what, error, text) => {
+    const fail = () => Promise.reject(error)
+    const backend = { ...createMockBackend([]), listJobs: fail, getJob: fail }
+    const dashboard = createDashboardServer({ port: 0, getBackend: () => backend })
+    const { port } = (await dashboard.start()).address() as { port: number }
+    try {
+      for (const [path, method] of [['overview'], ['queues'], ['jobs'], ['jobs/j1'], ['jobs/j1/retry', 'POST']]) {
+        const res = await fetch(`http://localhost:${port}/api/${path}`, { method })
+        expect(res.status).toBe(500)
+        expect(await res.json()).toEqual({ error: text })
+      }
+    } finally {
+      await dashboard.stop()
+    }
+  })
+})

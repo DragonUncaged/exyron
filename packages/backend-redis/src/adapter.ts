@@ -16,7 +16,7 @@ import type {
   JobError,
   BackoffStrategy,
 } from '@exyron/core'
-import { FormatGuard, checkJob, checkQueue, checkUpdates, isSameJob, jobExists, readJson } from '@exyron/core'
+import { FormatGuard, checkJob, checkQueue, checkUpdates, errorMessage, isSameJob, jobExists, readJson } from '@exyron/core'
 import { FORMAT, SCRIPTS } from './scripts.js'
 
 export interface RedisAdapterOpts {
@@ -474,7 +474,7 @@ export class RedisBackendAdapter implements BackendAdapter {
         this.queuesKey(), ...args,
       )
     } catch (error) {
-      throw new Error(`Failed to enqueue job "${job.id}": ${(error as Error).message}`, { cause: error })
+      throw new Error(`Failed to enqueue job "${job.id}": ${errorMessage(error)}`, { cause: error })
     }
     if (added === 0) await this.settleRefused([job], drops)
     return job.id
@@ -543,7 +543,7 @@ export class RedisBackendAdapter implements BackendAdapter {
       const jobId = chunk[0]!.id
       if (!reply) throw new Error(`Failed to enqueue job "${jobId}": Redis did not return a reply`)
       const [error, result] = reply
-      if (error) throw new Error(`Failed to enqueue job "${jobId}": ${error.message}`, { cause: error })
+      if (error) throw new Error(`Failed to enqueue job "${jobId}": ${errorMessage(error)}`, { cause: error })
       if (result === 1 && this.client === client) this.listed.add(chunk[0]!.queue)
       // scheduleJob takes one job and answers 0 if its id is taken
       const failed = typeof result !== 'number' ? result : result === 0 ? [1, 'EXISTS'] : []
@@ -611,7 +611,7 @@ export class RedisBackendAdapter implements BackendAdapter {
         job = deserializeJobFromHash(hashData)
       } catch (error) {
         // Should this fail too, the job stays claimed and comes back through recovery
-        await this.nack(id, { deadLetter: true, reason: (error as Error).message, completionToken: token }).catch(() => {})
+        await this.nack(id, { deadLetter: true, reason: errorMessage(error), completionToken: token }).catch(() => {})
         continue
       }
       this.held.set(id, { queue, token })

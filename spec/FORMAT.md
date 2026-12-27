@@ -254,7 +254,7 @@ A handler failure is retried or dead-lettered. Status `failed` is used when a re
 
 After a handler fails:
 
-1. **Category.** If the error has a text field `category`, that is the category. Otherwise the message decides, ignoring case, by the first rule that matches: `timeout`, `econnrefused` or `econnreset` in it means `transient`; `validation` or `invalid` means `validation`; `rate limit` means `rate-limit`. Anything else is `unknown`.
+1. **Category.** If the error has a text field `category`, that is the category. Otherwise the message decides, ignoring case, by the first rule that matches: `timeout`, `econnrefused` or `econnreset` in it means `transient`; `validation` or `invalid` means `validation`; `rate limit` means `rate-limit`. Anything else is `unknown`. The text stored for an error without a message is never empty, and does not decide: it names the errors bundled in it, or its code or name, which is `Error` in the vectors.
 2. **Decision.** `fatal` and `validation` are dead-lettered. Any other category, one with an unknown name included, is retried while `attempt < max_retries`, and dead-lettered after that.
 3. **Delay**, from the number of the run that failed:
 

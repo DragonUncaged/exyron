@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
-import { Exyron } from '@exyron/core'
+import { Exyron, errorMessage } from '@exyron/core'
 import type { BackendAdapter, ExyronPlugin } from '@exyron/core'
-import { CliError, UsageError, reasonOf } from './errors.js'
+import { CliError, UsageError } from './errors.js'
 
 export type StoreKind = 'redis' | 'postgres' | 'sqlite'
 
@@ -188,7 +188,7 @@ export async function openStore(target: StoreTarget, limit = CONNECT_LIMIT): Pro
     // Not awaited: a client that never got through may take its time to give up
     void close().catch(() => {})
     // The library puts the code in front of what it says; the sentence is clear without it
-    const reason = withoutSecrets(reasonOf(error), target).replace('[FORMAT_MISMATCH] ', '')
+    const reason = withoutSecrets(errorMessage(error), target).replace('[FORMAT_MISMATCH] ', '')
     throw new CliError(`cannot connect to ${target.shown}: ${reason}`, { cause: error })
   } finally {
     clearTimeout(timer)
