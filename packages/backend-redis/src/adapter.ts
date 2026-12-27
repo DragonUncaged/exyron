@@ -171,14 +171,6 @@ export function computePendingScore(priority: number, arrival: number | Date): n
   return (-priority * 1e13) + Number(arrival)
 }
 
-/**
- * Whether a new job waits for its time in the delayed set. Claims do not look at the time, so a
- * job whose time has not come must not reach a ready index.
- */
-function isDelayed(job: Job): boolean {
-  return job.runAt != null && (job.status === 'scheduled' || job.runAt.getTime() > Date.now())
-}
-
 /** The scripts of the storage format, which are edited in spec/src, and how many keys each takes. */
 const REDIS_SCRIPTS = {
   enqueueJob: { lua: SCRIPTS.enqueueJob, numberOfKeys: 5 },
@@ -189,7 +181,7 @@ const REDIS_SCRIPTS = {
   ackAndClaim: { lua: SCRIPTS.ackAndClaim, numberOfKeys: 7 },
   nackJob: { lua: SCRIPTS.nackJob, numberOfKeys: 2 },
   returnHeldJobs: { lua: SCRIPTS.returnHeldJobs, numberOfKeys: 4 },
-  scheduleJob: { lua: SCRIPTS.scheduleJob, numberOfKeys: 4 },
+  scheduleJob: { lua: SCRIPTS.scheduleJob, numberOfKeys: 7 },
   promoteJobs: { lua: SCRIPTS.promoteJobs, numberOfKeys: 3 },
   lookForJobs: { lua: SCRIPTS.lookForJobs, numberOfKeys: 4 },
   releaseOwnedLock: { lua: SCRIPTS.releaseOwnedLock, numberOfKeys: 1 },
@@ -468,7 +460,7 @@ export class RedisBackendAdapter implements BackendAdapter {
   }
 
   async enqueue(job: Job): Promise<string> {
-    if (isDelayed(job)) return this.addDelayed(job)
+    if (job.runAt != null) return this.addTimed(job)
     const client = this.getClient()
     this.format.assertUsable()
     const hash = serializeJobToHash(job)
@@ -521,17 +513,24 @@ export class RedisBackendAdapter implements BackendAdapter {
     const pipeline = client.pipeline()
     const chunks: Job[][] = []
     for (const queue of byQueue.values()) {
-      const delayed: Job[] = []
-      const ready = queue.filter(job => !isDelayed(job) || !delayed.push(job))
-      for (let offset = 0; offset < ready.length; offset += ENQUEUE_CHUNK_SIZE) {
-        const chunk = ready.slice(offset, offset + ENQUEUE_CHUNK_SIZE)
+      let chunk: Job[] = []
+      const flush = () => {
+        if (chunk.length === 0) return
         pipeline.enqueueJobs(...this.enqueueArgs(chunk))
         chunks.push(chunk)
+        chunk = []
       }
-      for (const job of delayed) {
-        pipeline.scheduleJob(...this.scheduleArgs(job))
-        chunks.push([job])
+      for (const job of queue) {
+        if (job.runAt != null) {
+          flush()
+          pipeline.scheduleJob(...this.scheduleArgs(job))
+          chunks.push([job])
+        } else {
+          chunk.push(job)
+          if (chunk.length === ENQUEUE_CHUNK_SIZE) flush()
+        }
       }
+      flush()
     }
 
     const drops = this.drops
@@ -702,7 +701,7 @@ export class RedisBackendAdapter implements BackendAdapter {
       mode,
       error,
       String(delay),
-      String(Date.now()),
+      randomUUID(),
       fromStatuses === undefined ? '' : JSON.stringify(fromStatuses),
       ...(token === undefined ? [] : [token]),
     )
@@ -879,10 +878,14 @@ export class RedisBackendAdapter implements BackendAdapter {
 
   async scheduleAt(job: Job, runAt: Date): Promise<string> {
     checkJob(job, '')
-    return this.addDelayed({ ...job, status: 'scheduled', runAt })
+    return this.addTimed({ ...job, status: 'scheduled', runAt })
   }
 
-  private async addDelayed(job: Job): Promise<string> {
+  /**
+   * Store a job that has a time. Claims do not look at the time, so Redis decides by its own clock
+   * whether the job may wait to be claimed yet.
+   */
+  private async addTimed(job: Job): Promise<string> {
     const client = this.getClient()
     this.format.assertUsable()
     const drops = this.drops
@@ -894,23 +897,25 @@ export class RedisBackendAdapter implements BackendAdapter {
   }
 
   private scheduleArgs(job: Job): string[] {
+    const hash = serializeJobToHash(job)
     return [
       this.jobKey(job.id),
       this.scheduledKey(),
       `${this.prefix}:scheduled-seq`,
       this.queuesKey(),
+      this.seqKey(job.queue),
+      this.readyKey(job.queue),
+      this.priorityKey(job.queue),
       String(job.runAt!.getTime()),
       job.id,
       this.listed.has(job.queue) ? '' : job.queue,
-      ...Object.entries(serializeJobToHash(job)).flat(),
+      job.status === 'scheduled' ? '' : hash['priority']!,
+      ...Object.entries(hash).flat(),
     ]
   }
 
-  async pollScheduled(now: Date, limit: number): Promise<Job[]> {
-    return this._pollScheduledImpl(now, limit)
-  }
-
-  private async _pollScheduledImpl(now: Date, limit: number): Promise<Job[]> {
+  /** Goes by the clock of Redis. */
+  async pollScheduled(_now: Date, limit: number): Promise<Job[]> {
     const client = this.getClient()
     if (this.format.refused) return []
 
@@ -918,7 +923,6 @@ export class RedisBackendAdapter implements BackendAdapter {
       this.scheduledKey(),
       this.jobHashPrefix(),
       this.keyPrefix(),
-      String(now.getTime()),
       String(limit),
     ) as string[]
 
@@ -1089,7 +1093,7 @@ export class RedisBackendAdapter implements BackendAdapter {
       const queues = new Set([...this.waits].map(wait => wait.queue))
       const [paused, count, ...found] = await this.getClient().lookForJobs(
         this.scheduledKey(), this.jobHashPrefix(), this.keyPrefix(), this.pausedKey(),
-        String(this.lookedAt), String(LOOK_BATCH_SIZE), asked, ...queues,
+        String(LOOK_BATCH_SIZE), asked, ...queues,
       ) as [number, number, ...string[]]
       removed = count
       const ready = new Set(found)

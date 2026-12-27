@@ -1,6 +1,6 @@
 # @exyron/backend-postgres
 
-> Postgres backend for Exyron. ACID-compliant relational storage using pg.
+> Postgres backend for Exyron. ACID-compliant relational storage using pg. Needs Postgres 13 or later.
 
 ## Installation
 

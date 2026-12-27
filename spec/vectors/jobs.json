@@ -3408,6 +3408,7 @@
       "redis": {
         "_arrival": "0000000000000000001",
         "_ext": "{\"backoff\":\"exponential\",\"timeout\":30000,\"meta\":{}}",
+        "_nack": "call",
         "_scheduled_member": "0000000000000000001:01KE0000000000000000000000",
         "attempt": "2",
         "completed_at": "",
@@ -3554,6 +3555,7 @@
       "redis": {
         "_arrival": "0000000000000000002",
         "_ext": "{\"backoff\":\"exponential\",\"timeout\":30000,\"meta\":{}}",
+        "_nack": "call",
         "attempt": "2",
         "completed_at": "",
         "completion_token": "token",
@@ -3697,6 +3699,7 @@
       "redis": {
         "_arrival": "0000000000000000002",
         "_ext": "{\"backoff\":\"exponential\",\"timeout\":30000,\"meta\":{}}",
+        "_nack": "call",
         "attempt": "2",
         "completed_at": "",
         "completion_token": "token",
@@ -3842,6 +3845,7 @@
       "redis": {
         "_arrival": "0000000000000000002",
         "_ext": "{\"backoff\":\"exponential\",\"timeout\":30000,\"run_at\":\"2026-01-02T03:04:05.000Z\",\"error\":{\"message\":\"older\",\"code\":\"OLD\",\"retryable\":false},\"meta\":{}}",
+        "_nack": "call",
         "attempt": "2",
         "completed_at": "",
         "completion_token": "token",
@@ -3986,6 +3990,7 @@
       "redis": {
         "_arrival": "0000000000000000001",
         "_ext": "{\"backoff\":\"exponential\",\"timeout\":30000,\"meta\":{}}",
+        "_nack": "call",
         "attempt": "1",
         "completed_at": "",
         "completion_token": "token",
@@ -4129,6 +4134,7 @@
       "redis": {
         "_arrival": "0000000000000000001",
         "_ext": "{\"backoff\":\"exponential\",\"timeout\":30000,\"meta\":{}}",
+        "_nack": "call",
         "attempt": "1",
         "completed_at": "",
         "completion_token": "token",
@@ -4272,6 +4278,7 @@
       "redis": {
         "_arrival": "0000000000000000001",
         "_ext": "{\"backoff\":\"exponential\",\"timeout\":30000,\"meta\":{}}",
+        "_nack": "call",
         "attempt": "1",
         "completed_at": "",
         "completion_token": "token",

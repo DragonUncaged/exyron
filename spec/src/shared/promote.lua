@@ -1,8 +1,9 @@
 
+-- @include now
 -- @include ready
 -- @include member-id
-local function promote_due(scheduled_key, hash_prefix, prefix, cutoff, limit)
-  local members = redis.call('ZRANGEBYSCORE', scheduled_key, '-inf', cutoff, 'LIMIT', 0, limit)
+local function promote_due(scheduled_key, hash_prefix, prefix, limit)
+  local members = redis.call('ZRANGEBYSCORE', scheduled_key, '-inf', now_ms, 'LIMIT', 0, limit)
   local ids = {}
   for _, member in ipairs(members) do
     local id = member_id(member)

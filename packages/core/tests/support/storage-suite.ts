@@ -16,6 +16,8 @@ export interface StorageSuiteOpts {
   counts: JobStatus[]
   /** Whether a retry that waits for its delay is among the pending jobs `countJobs` reports */
   countsWaitingRetries: boolean
+  /** Whether the store has a clock, which then decides when a job is due */
+  hasClock?: boolean
 }
 
 /**
@@ -423,6 +425,62 @@ export function describeStorage(name: string, openStorage: () => Promise<SharedS
         for (let i = 0; i < 20; i++) claimed.push(...(await b.dequeue('work', 3)).map(job => job.id))
         expect(claimed).toEqual(order)
       })
+    })
+
+    // Not skipped: a skipped test means that there is no server
+    if (opts.hasClock) describe.each([5 * 60_000, -5 * 60_000])('with the clock of the machine wrong by %i ms', wrong => {
+      /** Run a call on a machine with the wrong clock. */
+      async function there<T>(call: () => Promise<T>): Promise<T> {
+        vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + wrong })
+        try {
+          return await call()
+        } finally {
+          vi.useRealTimers()
+        }
+      }
+
+      /** Let the machine with the wrong clock look for the job until it gets it, and check when that is. */
+      async function startsOnTime(id: string, due: number): Promise<DequeuedJob> {
+        let job: DequeuedJob | undefined
+        while (!job && Date.now() < due + 2000) {
+          await there(() => a.pollScheduled(new Date(), 10))
+          ;[job] = await there(() => a.dequeue('work', 1))
+          await sleep(5)
+        }
+        expect(job?.id).toBe(id)
+        expect(Date.now()).toBeGreaterThanOrEqual(due)
+        return job!
+      }
+
+      for (const [how, fail] of [
+        ['nack', (id: string, nack: NackOpts) => a.nack(id, nack)],
+        ['a group of operations', (jobId: string, nack: NackOpts) => a.atomic([{ type: 'nack', jobId, opts: nack }])],
+      ] as const) {
+        it(`a retry starts after its delay (${how})`, async () => {
+          const held = await enqueueAndClaim()
+          const due = Date.now() + 400
+          await there(() => fail(held.id, { requeue: true, delay: 400, completionToken: held.completionToken }))
+          expect((await b.getJob(held.id))!.runAt!.getTime()).toBeGreaterThanOrEqual(due)
+          expect((await startsOnTime(held.id, due)).attempt).toBe(2)
+        })
+      }
+
+      for (const [how, add] of [
+        ['enqueue', (job: Job) => a.enqueue(job)],
+        ['enqueueBulk', (job: Job) => a.enqueueBulk([job])],
+        ['scheduleAt', (job: Job) => a.scheduleAt(job, job.runAt!)],
+      ] as const) {
+        it(`a job with a date starts at that date (${how})`, async () => {
+          const runAt = new Date(Date.now() + 400)
+          const id = await there(async () => {
+            const job = createJob('work', {}, { runAt })
+            await add(job)
+            return job.id
+          })
+          expect((await b.getJob(id))!.runAt).toEqual(runAt)
+          await startsOnTime(id, runAt.getTime())
+        })
+      }
     })
 
     describe('queues and counts', () => {

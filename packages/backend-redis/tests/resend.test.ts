@@ -221,7 +221,42 @@ describe.skipIf(!REDIS_URL)('Redis: a call that is sent again after its reply wa
     }
   })
 
-  it('a retry under the token keeps it, so that the same call can still be recognized', async () => {
+  it('nack is accepted although another worker has the retry by now', async () => {
+    const { client } = backend as unknown as { client: Redis & { nackJob: (...args: string[]) => Promise<number> } }
+    const held = await claim()
+    const nackJob = client.nackJob.bind(client)
+    // The first arrival is applied and another worker claims the retry. Only then the call arrives again
+    client.nackJob = async (...args) => {
+      expect(await nackJob(...args)).toBe(1)
+      expect((await direct.dequeue('work', 1))[0]!.id).toBe(held.id)
+      await cut(() => client.ping())
+      return nackJob(...args)
+    }
+    expect(await backend.nack(held.id, { completionToken: held.completionToken })).toBe(true)
+    expect(await direct.getJob(held.id)).toMatchObject({ status: 'active', attempt: 2 })
+  })
+
+  it('a retry that names a state counts one attempt, although the job is in that state again', async () => {
+    const held = await claim()
+    expect(await cut(() => backend.nack(held.id, { fromStatuses: ['active', 'pending'] }))).toBe(true)
+    expect(await direct.getJob(held.id)).toMatchObject({ status: 'pending', attempt: 2 })
+    expect(await disagreements(area.raw, area.prefix)).toEqual([])
+  })
+
+  it('a second call with the same delay and reason in the same millisecond is not taken for the first', async () => {
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now())
+    try {
+      const held = await claim()
+      const nack = () => backend.nack(held.id, { delay: 60_000, reason: 'no', completionToken: held.completionToken })
+      expect(await nack()).toBe(true)
+      expect(await cut(nack)).toBe(false)
+      expect(await direct.getJob(held.id)).toMatchObject({ status: 'pending', attempt: 2 })
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  it('a retry under the token keeps it', async () => {
     const held = await claim()
     await backend.nack(held.id, { completionToken: held.completionToken })
     expect(await area.raw.hget(`${area.prefix}:job:${held.id}`, 'completion_token')).toBe(held.completionToken)

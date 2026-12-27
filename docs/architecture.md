@@ -284,7 +284,7 @@ interface BackendAdapter {
   listJobs(filter: JobFilter): Promise<PaginatedResult<Job>>
 
   scheduleAt(job: Job, runAt: Date): Promise<string>
-  pollScheduled(now: Date, limit: number): Promise<Job[]>  // now must not be in the future
+  pollScheduled(now: Date, limit: number): Promise<Job[]>  // Redis and Postgres ignore now
 
   acquireLock(key: string, ttlMs: number, token: string): Promise<boolean>
   releaseLock(key: string, token: string): Promise<void>

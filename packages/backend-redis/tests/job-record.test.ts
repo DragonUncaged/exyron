@@ -150,8 +150,30 @@ describe.skipIf(!REDIS_URL)('Redis: what is recorded about a job can be read bac
     const moved = (await adapter.getJob(job.id))!.runAt!
     expect(moved.getTime()).toBeGreaterThanOrEqual(before + 3_600_000)
     expect((await adapter.listJobs({ queue: 'work' })).data[0]!.runAt).toEqual(moved)
-    expect(await adapter.pollScheduled(new Date(moved.getTime() - 1), 10)).toEqual([])
-    expect((await adapter.pollScheduled(moved, 10)).map(promoted => promoted.id)).toEqual([job.id])
+    expect(await adapter.pollScheduled(new Date(), 10)).toEqual([])
+    expect((await area.raw.zrange(`${area.prefix}:scheduled`, 0, -1, 'WITHSCORES'))[1]).toBe(String(moved.getTime()))
+  })
+
+  it.each(['ack', 'ackAndFetch'] as const)('the result of a completion once, in the job and in no event (%s)', async how => {
+    await adapter.enqueue(makeJob())
+    const [held] = await adapter.dequeue('work', 1)
+    const listener = area.raw.duplicate()
+    const messages: string[] = []
+    listener.on('message', (_channel, message) => messages.push(message))
+    await listener.subscribe(`${area.prefix}:work:events`)
+    try {
+      const outcome = [held!.id, held!.completionToken] as const
+      if (how === 'ack') await adapter.ack(...outcome, JSON.stringify(result))
+      else await adapter.ackAndFetch(...outcome, 'work', JSON.stringify(result))
+      await listener.ping()
+    } finally {
+      listener.disconnect()
+    }
+
+    expect(await area.raw.hget(`${area.prefix}:job:${held!.id}`, 'result')).toBe(JSON.stringify(result))
+    const [[streamId, fields]] = await area.raw.xrange(`${area.prefix}:work:events:stream`, '-', '+') as [[string, string[]]]
+    expect(fields).toEqual(['event', 'completed', 'jobId', held!.id])
+    expect(messages.map(message => JSON.parse(message))).toEqual([{ event: 'completed', jobId: held!.id, ts: expect.any(String), streamId }])
   })
 
   it.each([

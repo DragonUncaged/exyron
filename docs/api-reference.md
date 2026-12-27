@@ -512,7 +512,7 @@ interface BackendAdapter {
   listJobs(filter: JobFilter): Promise<PaginatedResult<Job>>
 
   scheduleAt(job: Job, runAt: Date): Promise<string>
-  pollScheduled(now: Date, limit: number): Promise<Job[]>  // now must not be in the future
+  pollScheduled(now: Date, limit: number): Promise<Job[]>  // Redis and Postgres ignore now
 
   acquireLock(key: string, ttlMs: number, token: string): Promise<boolean>
   releaseLock(key: string, token: string): Promise<void>
@@ -743,6 +743,25 @@ Generate a ULID string. Used internally for job IDs.
 ### `createContext(job, event, internals): JobContext`
 
 Create a JobContext for middleware execution. Used internally.
+
+### `QueueEvents`
+
+Hears from any process which jobs of a queue on Redis completed or were dead-lettered.
+
+```typescript
+import { QueueEvents } from '@exyron/core'
+
+const events = new QueueEvents({ url: 'redis://localhost:6379', queue: 'emails' })
+await events.start()
+events.on('completed', ({ jobId, result }) => console.log(jobId, result))
+events.on('failed', ({ jobId, error }) => console.log(jobId, error))
+const result = await events.waitUntilFinished(jobId, 30_000)
+await events.stop()
+```
+
+The store sends the id and the outcome. The listener reads the result from the job's record, and only if a handler is there for the event. If the record is gone by then, for example deleted or evicted, `completed` still arrives, with `result` not set. A job that returned nothing looks the same.
+
+Events arrive in the order in which the jobs ended. After a lost connection the listener delivers what it missed, each event once. Lost are only events from the time without a connection that the stream, which keeps about 500 events of the queue, has dropped before the listener reads it. `waitUntilFinished` also settles if the job had ended before the call. If the job's record is gone, a call made after the job ended times out.
 
 ### `EventBus`
 

@@ -80,7 +80,7 @@ describe.skipIf(!REDIS_URL)('Redis: what a blocking wait cannot see', () => {
       peak = Math.max(peak, inFlight)
       try {
         const result = await look(...args)
-        if (args[6] === 'work') {
+        if (args[5] === 'work') {
           pauseLook.open()
           await release.opened
         } else {
@@ -130,7 +130,7 @@ describe.skipIf(!REDIS_URL)('Redis: what a blocking wait cannot see', () => {
     const prefix = `${area.prefix}:`
     const found = await area.raw.eval(SCRIPTS.lookForJobs, 4,
       `${prefix}scheduled`, `${prefix}job:`, prefix, `${prefix}paused`,
-      String(Date.now()), '100', '', ...queues)
+      '100', '', ...queues)
     expect(found).toEqual([0, 0, queues[0], queues[4999]])
   })
 
@@ -143,7 +143,7 @@ describe.skipIf(!REDIS_URL)('Redis: what a blocking wait cannot see', () => {
 
     const found = await area.raw.eval(SCRIPTS.lookForJobs, 4,
       `${prefix}scheduled`, `${prefix}job:`, prefix, `${prefix}paused`,
-      String(Date.now()), '100', '', 'work')
+      '100', '', 'work')
     expect(found).toEqual([0, 0, 'work'])
   })
 

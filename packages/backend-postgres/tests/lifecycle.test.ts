@@ -48,6 +48,7 @@ describeStorage('Postgres', openStorage, {
   skip: !POSTGRES_URL,
   counts: ['pending', 'scheduled', 'active', 'completed', 'failed', 'dead'],
   countsWaitingRetries: true,
+  hasClock: true,
 })
 describeRecovery('Postgres', openStorage, {
   skip: !POSTGRES_URL,
@@ -80,6 +81,36 @@ it.skipIf(!POSTGRES_URL)('Postgres skips queued recovery after observing a forma
     }
     expect(await recovery).toEqual([])
     expect(await adapter.getJob(job.id)).toMatchObject({ status: 'active' })
+  } finally {
+    await adapter.disconnect()
+    await db.remove()
+  }
+})
+
+it.skipIf(!POSTGRES_URL)('Postgres claims and promotes many jobs with one statement', async () => {
+  const db = await tempSchema()
+  const adapter = new PostgresBackendAdapter({ connectionString: db.connectionString, max: 1 })
+  try {
+    await adapter.connect()
+    const created = Date.now()
+    const jobs = Array.from({ length: 60 }, (_, i) => ({
+      ...createJob('work', { i }, { priority: i % 3 }), status: 'scheduled' as const, runAt: new Date(created - i), createdAt: new Date(created + (i % 5)),
+    }))
+    await adapter.enqueueBulk(jobs)
+    const client = await (adapter as unknown as { pool: Pool }).pool.connect()
+    const query = vi.spyOn(client, 'query')
+    client.release()
+
+    expect((await adapter.pollScheduled(new Date(), 60)).map(job => job.id)).toEqual(jobs.map(job => job.id).reverse())
+    expect(query).toHaveBeenCalledTimes(3) // with BEGIN and COMMIT
+    query.mockClear()
+    const claimed = await adapter.dequeue('work', 60)
+    expect(query).toHaveBeenCalledTimes(3)
+
+    const order = jobs.map((job, i) => ({ ...job, i })).sort((x, y) => y.priority - x.priority || x.createdAt.getTime() - y.createdAt.getTime() || x.i - y.i)
+    expect(claimed.map(job => job.id)).toEqual(order.map(job => job.id))
+    expect(new Set(claimed.map(job => job.completionToken)).size).toBe(60)
+    for (const job of claimed) expect(await adapter.ack(job.id, job.completionToken)).toEqual({ alreadyCompleted: false })
   } finally {
     await adapter.disconnect()
     await db.remove()
