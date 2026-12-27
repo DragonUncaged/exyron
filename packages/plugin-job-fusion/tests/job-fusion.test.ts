@@ -255,6 +255,24 @@ describe('Job Fusion Integration', () => {
     expect(await fuse('unlimited', [0, 60_000])).toBe(0)
   })
 
+  it('refuses a job that would spoil the batch, and stores the others', async () => {
+    const q = new Exyron()
+    q.use(sqlite({ path: ':memory:' }))
+    q.use(jobFusion({ rules: [{ match: 'notify', groupBy: () => 'all', window: 20, maxBatch: 10, fuse: jobs => jobs.map(job => job.payload) }] }))
+    await q.start()
+    try {
+      const fused = new Promise(resolve => q.events.on('job:fused', event => resolve(event.data)))
+      await q.enqueue('notify', 1, { priority: 5 })
+      for (const priority of [1.5, NaN, 2 ** 31]) {
+        await expect(q.enqueue('notify', 2, { priority })).rejects.toMatchObject({ code: 'INVALID_JOB' })
+      }
+      await q.enqueue('notify', 3)
+      expect(await fused).toMatchObject({ count: 2 })
+    } finally {
+      await q.stop()
+    }
+  })
+
   it('fused job has highest priority from batch', async () => {
     const fusedEvents: unknown[] = []
 

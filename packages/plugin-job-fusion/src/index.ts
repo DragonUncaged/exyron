@@ -1,3 +1,4 @@
+import { checkJob } from '@exyron/core'
 import type { ExyronPlugin, Kernel, Job } from '@exyron/core'
 import { BatchCollector } from './batcher.js'
 import type { FusionRule } from './batcher.js'
@@ -82,6 +83,9 @@ export function jobFusion(opts: JobFusionOpts): ExyronPlugin {
             await next()
             return
           }
+
+          // Refused now, while the caller can be told: a store would refuse the whole batch with it
+          checkJob(job, '')
 
           // Collect the job into the batcher — short-circuit (don't call next)
           collector!.collect(matchingRule, job)

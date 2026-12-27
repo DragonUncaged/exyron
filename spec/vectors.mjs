@@ -66,11 +66,8 @@ export async function play(store, { job, steps }) {
 }
 
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/
-const TOKEN = {
-  redis: /^.+:\d{11,16}$/,
-  postgres: /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/,
-  sqlite: /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/,
-}
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/
+const TOKEN = { redis: /^.+:\d{11,16}$/, postgres: UUID, sqlite: UUID }
 const FIXED = {
   completion_token: 'token',
   started_at: '2026-01-02T03:05:00.000Z',
@@ -120,6 +117,16 @@ export function settle(kind, stored, { job, steps }, windows) {
       throw new Error(`${kind}: ${field} has an unexpected value: ${actual}`)
     }
   }
+  // The clock of the server writes this one on Postgres, so it can lie outside the window of the claim
+  if (settled.confirmed_at) {
+    if (!TIME.test(settled.confirmed_at)) throw new Error(`${kind}: confirmed_at has an unexpected form`)
+    settled.confirmed_at = FIXED.started_at
+  }
+  if (settled.seq) settled.seq = 1
+  if (settled._nack) {
+    if (!UUID.test(settled._nack)) throw new Error(`${kind}: _nack has an unexpected form`)
+    settled._nack = 'call'
+  }
   if (settled.completion_token) {
     if (!TOKEN[kind].test(settled.completion_token)) throw new Error(`${kind}: completion_token has an unexpected form`)
     settled.completion_token = FIXED.completion_token
@@ -149,13 +156,13 @@ export async function settleRedis(redis, prefix, stored, vector, windows) {
   return settled
 }
 
-/** JSON columns as the text Postgres gives for them. */
-export const POSTGRES_ROW = 'SELECT *, payload::text, error::text, meta::text FROM exyron_jobs WHERE id = $1'
-export const SQLITE_ROW = 'SELECT * FROM jobs WHERE id = ?'
+/** The columns the Postgres driver gives as text, because a number may not hold their largest values. */
+export const POSTGRES_BIGINT = ['timeout', 'backoff_base', 'backoff_cap']
+/** JSON columns as their text, and the times in milliseconds as numbers. */
+export const POSTGRES_ROW = `SELECT *, payload::text, error::text, meta::text, ${POSTGRES_BIGINT.map(column => `${column}::float8`).join(', ')} FROM exyron_jobs WHERE id = $1`
+export const SQLITE_ROW = 'SELECT * FROM exyron_jobs WHERE id = ?'
 export const POSTGRES_REFUSAL_CODES = new Map([
-  ['a NUL character in the payload', '22P05'],
   ['a NUL character in the name', '22021'],
-  ['fractional priority', '22P02'],
 ])
 
 const base = {
@@ -229,10 +236,11 @@ const JOBS = [
     steps: [enqueue],
   },
   { name: 'payload keys in an order of their own', job: { ...base, payload: { zebra: 1, a: { d: 1, c: 2 }, bb: 3 } }, steps: [enqueue] },
-  { name: 'a NUL character in the payload', job: { ...base, payload: { text: 'a\u0000b' } }, steps: [enqueue], without: ['postgres'] },
+  { name: 'a NUL character in the payload and the metadata', job: { ...base, payload: { text: 'a\u0000b' }, meta: { text: '\u0000' } }, steps: [enqueue] },
   { name: 'a NUL character in the name', job: { ...base, name: 'a\u0000b' }, steps: [enqueue], without: ['postgres'] },
   { name: 'negative priority', job: { ...base, priority: -3 }, steps: [enqueue] },
-  { name: 'fractional priority', job: { ...base, priority: 1.5 }, steps: [enqueue], without: ['postgres'] },
+  { name: 'highest priority', job: { ...base, priority: 2147483647 }, steps: [enqueue] },
+  { name: 'times above 32 bits', job: { ...base, timeout: 2147483648, backoffBase: 5000000000, backoffCap: 9007199254740991 }, steps: [enqueue] },
   { name: 'jitter switched on', job: { ...base, backoffJitter: true }, steps: [enqueue] },
   { name: 'a backoff function', job: { ...base, backoff: 'custom' }, steps: [enqueue] },
   { name: 'scheduled', job: { ...base, status: 'scheduled', runAt: '2026-01-03T00:00:00.000Z' }, steps: [{ do: 'schedule' }] },
@@ -399,7 +407,7 @@ async function jobVectors({ redisUrl, postgresUrl }) {
           await store.connect()
           const windows = await play(store, vector)
           const stored = settle('sqlite', store.db.prepare(SQLITE_ROW).get(vector.job.id), vector, windows)
-          store.db.prepare('UPDATE jobs SET started_at = @started_at, completed_at = @completed_at, run_at = @run_at').run(stored)
+          store.db.prepare('UPDATE exyron_jobs SET started_at = @started_at, completed_at = @completed_at, run_at = @run_at').run(stored)
           return [stored, await store.getJob(vector.job.id)]
         } finally {
           await store.disconnect()
@@ -446,11 +454,12 @@ async function jobVectors({ redisUrl, postgresUrl }) {
   }
 }
 
-/** A stored row as the Postgres driver hands it over: times as dates, and JSON columns read. */
+/** A stored row as the Postgres driver hands it over: times as dates, JSON columns read, and BIGINT as text. */
 export function postgresRow(stored) {
   const row = { ...stored }
   for (const field of ['created_at', 'started_at', 'completed_at', 'run_at', 'deadline']) if (row[field]) row[field] = new Date(row[field])
   for (const field of ['payload', 'error', 'meta']) if (row[field] !== null) row[field] = JSON.parse(row[field])
+  for (const field of POSTGRES_BIGINT) if (row[field] !== null) row[field] = String(row[field])
   return row
 }
 

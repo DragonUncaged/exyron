@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { Exyron } from '../src/kernel.js'
+import { defineJob } from '../src/define-job.js'
 import type { BackendAdapter, Job, JobFilter, NackOpts, ExyronPlugin, Kernel, JobContext } from '../src/types.js'
+import { gate } from './support/lifecycle-suite.js'
 
 function makeMockBackend(): BackendAdapter {
   const jobs = new Map<string, Job>()
@@ -82,6 +84,118 @@ describe('Exyron', () => {
   beforeEach(() => {
     queue = new Exyron()
     backend = makeMockBackend()
+  })
+
+  it('starts storing a named enqueue immediately and waits for it during stop', async () => {
+    queue.use(makeBackendPlugin(backend))
+    await queue.start()
+    const write = gate()
+    const enqueue = backend.enqueue.bind(backend)
+    vi.mocked(backend.enqueue).mockImplementationOnce(async job => {
+      await write.opened
+      return enqueue(job)
+    })
+    const adding = queue.enqueue('work', {})
+    const startedImmediately = vi.mocked(backend.enqueue).mock.calls.length === 1
+    const stopping = queue.stop()
+    try {
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(startedImmediately).toBe(true)
+      expect(backend.disconnect).not.toHaveBeenCalled()
+    } finally {
+      write.open()
+      await stopping
+    }
+    expect(await backend.getJob(await adding)).toMatchObject({ name: 'work', status: 'pending' })
+  })
+
+  it('rejects the promise if creating a named enqueue throws', async () => {
+    queue.use(makeBackendPlugin(backend))
+    await queue.start()
+    const error = new Error('bad priority')
+    try {
+      const adding = queue.enqueue('work', {}, { get priority() { throw error } })
+      await expect(adding).rejects.toBe(error)
+      expect(backend.enqueue).not.toHaveBeenCalled()
+    } finally {
+      await queue.stop()
+    }
+  })
+
+  it.each(['validation', 'write'])('drains an enqueue held in %s after a startup retry', async stage => {
+    queue.use(makeBackendPlugin(backend))
+    const failure = new Error('plugin start failed')
+    const start = vi.fn(async () => {}).mockRejectedValueOnce(failure)
+    queue.use({ name: 'retry-start', version: '1.0.0', depends: ['backend'], init() {}, start })
+    await expect(queue.start()).rejects.toBe(failure)
+
+    const entered = gate()
+    const release = gate()
+    const job = defineJob('work', {
+      '~standard': {
+        version: 1,
+        vendor: 'test',
+        async validate() {
+          entered.open()
+          await release.opened
+          return { value: { n: 1 } }
+        },
+      },
+    })
+    if (stage === 'write') {
+      const enqueue = backend.enqueue.bind(backend)
+      vi.mocked(backend.enqueue).mockImplementationOnce(async pending => {
+        entered.open()
+        await release.opened
+        return enqueue(pending)
+      })
+    }
+
+    const adding = stage === 'validation' ? queue.enqueue(job, { n: 1 }) : queue.enqueue('work', { n: 1 })
+    try {
+      await entered.opened
+      await queue.start()
+      const stopping = queue.stop()
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(backend.disconnect).not.toHaveBeenCalled()
+      release.open()
+
+      const [id, stopped] = await Promise.all([adding, stopping])
+      expect(stopped.errors).toEqual([])
+      expect(await backend.getJob(id)).toMatchObject({ name: 'work', payload: { n: 1 }, status: 'pending' })
+    } finally {
+      release.open()
+      await Promise.allSettled([adding, queue.stop()])
+    }
+  })
+
+  it.each(['processNext', 'fetchJobs'])('%s does not retry a fetch after restarting during promotion', async method => {
+    let kernel!: Kernel
+    queue.use(makeBackendPlugin(backend))
+    queue.use({ name: 'remote', version: '1.0.0', init: api => { kernel = api } })
+    queue.handle('work', async () => {})
+    const looking = gate()
+    const promotion = gate<Job[]>()
+    vi.mocked(backend.pollScheduled).mockImplementationOnce(() => {
+      looking.open()
+      return promotion.opened
+    })
+    await queue.start()
+    const pending = method === 'processNext' ? queue.processNext('work') : kernel.fetchJobs!('work', 1)
+    try {
+      await looking.opened
+      await queue.stop()
+      await queue.start()
+      const id = await queue.enqueue('work', {})
+      promotion.open([(await backend.getJob(id))!])
+
+      expect(await pending).toEqual(method === 'processNext' ? false : [])
+      expect(await backend.getJob(id)).toMatchObject({ status: 'pending' })
+      expect(await queue.processNext('work')).toBe(true)
+    } finally {
+      promotion.open([])
+      await queue.stop()
+    }
   })
 
   it.each(['job', 'lock'])('refuses to start a worker for the reserved queue %s', name => {

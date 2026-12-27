@@ -13,6 +13,7 @@ import type {
   StopResult,
 } from './types.js'
 import type { MiddlewarePipeline } from './middleware-pipeline.js'
+import type { JobDefinition } from './define-job.js'
 import { createContext } from './context.js'
 import {
   RunningJobs,
@@ -34,7 +35,7 @@ interface RegisteredHandler {
 interface WorkerInternals {
   failedReturns: FailedReturns
   checkPause: () => Promise<void>
-  enqueue: (name: string, payload: unknown, opts?: EnqueueOpts) => Promise<string>
+  enqueue: (job: string | JobDefinition, payload: unknown, opts?: EnqueueOpts) => Promise<string>
   classifyError: (error: Error) => 'transient' | 'validation' | 'rate-limit' | 'fatal' | 'unknown'
   calculateBackoff: (job: Job) => number
 }
@@ -60,6 +61,8 @@ export class WorkerPool {
   private readonly jobs: RunningJobs
   private stopPromise: Promise<StopResult> | null = null
 
+  private recoveryTimer: ReturnType<typeof setInterval> | undefined
+  private recoveryInProgress = false
   private pauseTimer: ReturnType<typeof setTimeout> | undefined
   private readonly sleepers = new Set<() => void>()
 
@@ -81,6 +84,10 @@ export class WorkerPool {
     this.stopping = false
     this.stopPromise = null
     this.jobs.reset()
+    if (this.backend.recoverStaleJobs) {
+      this.recoveryTimer = setInterval(() => void this.recover(), 30_000)
+      this.recoveryTimer.unref?.()
+    }
     void this.watchPause()
     this.loopPromise = this.dequeueLoop()
   }
@@ -90,12 +97,13 @@ export class WorkerPool {
    * until the time limit. Repeated calls share the first call's result.
    */
   async stop(opts?: StopOpts): Promise<StopResult> {
+    this.stopping = true
+    clearInterval(this.recoveryTimer)
     this.jobs.shortenDrain(Date.now() + stopLimit(opts))
     return (this.stopPromise ??= Promise.resolve().then(() => this.shutdown()))
   }
 
   private async shutdown(): Promise<StopResult> {
-    this.stopping = true
     clearTimeout(this.pauseTimer)
     const draining = this.jobs.drain(this.jobBuffer.splice(0), this.loopPromise)
     this.wake()
@@ -116,6 +124,21 @@ export class WorkerPool {
     await this.internals.checkPause()
     if (this.stopping) return
     this.pauseTimer = setTimeout(() => void this.watchPause(), this.pauseCheckInterval)
+  }
+
+  private async recover(): Promise<void> {
+    if (this.stopping || this.gate.isStopping || this.recoveryInProgress) return
+    this.recoveryInProgress = true
+    try {
+      const recovered = await this.backend.recoverStaleJobs!(this.queue, 60_000)
+      if (recovered.length > 0) {
+        this.eventBus.emit('job:recovered', { queue: this.queue, count: recovered.length, jobIds: recovered })
+      }
+    } catch {
+      // Stale recovery is best-effort, don't crash the loop
+    } finally {
+      this.recoveryInProgress = false
+    }
   }
 
   private get blockTimeout(): number {
@@ -226,40 +249,26 @@ export class WorkerPool {
    */
   private async dequeueLoop(): Promise<void> {
     let queueWasEmpty = false
-    let lastStaleCheck = Date.now()
     let lastScheduledPoll = Date.now()
+    let moreScheduled = false
 
     while (!this.stopping) {
       try {
         // Periodically poll scheduled set for due jobs (every 1 second)
         // This is a safety net — if no scheduler plugin is registered,
         // delayed retries still get promoted to the ready queue.
-        if (Date.now() - lastScheduledPoll > 1000) {
+        if (moreScheduled || Date.now() - lastScheduledPoll > 1000) {
+          lastScheduledPoll = Date.now()
+          moreScheduled = false
           try {
             const due = await this.backend.pollScheduled(new Date(), 20)
             if (due.length > 0) {
               this.eventBus.emit('job:scheduled-promoted', { queue: this.queue, count: due.length })
             }
+            moreScheduled = due.length === 20
           } catch {
             // Best-effort — scheduler plugin handles this if registered
           }
-          lastScheduledPoll = Date.now()
-        }
-
-        // Every 30 seconds, take back the jobs of workers that are gone: the storage
-        // decides by who still confirms holding a job, not by how long the job has run
-        if (Date.now() - lastStaleCheck > 30_000) {
-          if (this.backend.recoverStaleJobs) {
-            try {
-              const recovered = await this.backend.recoverStaleJobs(this.queue, 60_000)
-              if (recovered.length > 0) {
-                this.eventBus.emit('job:recovered', { queue: this.queue, count: recovered.length, jobIds: recovered })
-              }
-            } catch {
-              // Stale recovery is best-effort, don't crash the loop
-            }
-          }
-          lastStaleCheck = Date.now()
         }
 
         if (!this.gate.open) {
@@ -287,7 +296,7 @@ export class WorkerPool {
           return jobs.length
         }
 
-        if (this.backend.supportsBlocking && this.backend.blockingDequeue) {
+        if (this.backend.supportsBlocking && this.backend.blockingDequeue && !moreScheduled) {
           if (!queueWasEmpty && this.backend.batchDequeue) {
             queueWasEmpty = !await this.jobs.fetch(this.queue, this.gate,
               () => this.backend.batchDequeue!(this.queue, this.fetchSize), buffer)
@@ -311,10 +320,11 @@ export class WorkerPool {
             }
           }
         } else {
-          const count = Math.max(1, this.freeSlots)
-          if (!await this.jobs.fetch(this.queue, this.gate, () => this.backend.dequeue(this.queue, count), buffer)) {
-            await this.sleep(this.opts.pollInterval ?? 50)
-          }
+          const count = this.backend.supportsBlocking && this.backend.blockingDequeue ? Math.min(this.fetchSize, this.freeSlots) : Math.max(1, this.freeSlots)
+          const fetched = await this.jobs.fetch(this.queue, this.gate, () => this.backend.dequeue(this.queue, count), buffer)
+          queueWasEmpty = false
+          if (moreScheduled) this.dispatchFromBuffer()
+          else if (!fetched) await this.sleep(this.opts.pollInterval ?? 50)
         }
       } catch (err) {
         this.reportFetchError(err)

@@ -113,7 +113,7 @@ Both lock calls require a token. `releaseLock(key, token)` deletes a lock only i
 
 The names of the paused queues are in the set `<prefix>:paused`, which the Lua scripts check before handing out a job. If a blocked worker pops a job from a paused queue, the job goes straight back. Shutdown closes the blocking connection even if Redis has yet to finish its readiness handshake.
 
-On `q.stop()`, a worker waiting in BRPOPLPUSH is woken with `CLIENT LIST` and `CLIENT UNBLOCK`. If the Redis user may not run those commands, stopping an idle worker takes up to `blockTimeout`. See [Shutdown and Pausing](../../docs/deployment.md#shutdown-and-pausing).
+On `q.stop()`, a worker waiting in BRPOPLPUSH is woken with `CLIENT LIST` and `CLIENT UNBLOCK`. If Redis refuses either command, the current wait can take up to `blockTimeout`, and subsequent blocking waits are capped at one second each. With several queues taking turns on the blocking connection, those waits can add up to a few seconds. See [Shutdown and Pausing](../../docs/deployment.md#shutdown-and-pausing).
 
 ## Performance
 

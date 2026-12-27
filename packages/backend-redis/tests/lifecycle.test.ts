@@ -1,8 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import { Redis } from 'ioredis'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Exyron } from '../../core/src/index.js'
 import { backendOf, describeLifecycle, gate, until } from '../../core/tests/support/lifecycle-suite.js'
+import { describeAccepted } from '../../core/tests/support/accepted-suite.js'
+import { describeRecovery } from '../../core/tests/support/recovery-suite.js'
 import { describeStorage } from '../../core/tests/support/storage-suite.js'
 import { redis } from '../src/index.js'
 
@@ -29,16 +31,27 @@ async function openStorage() {
     await client.hset(`${area.keyPrefix}:job:${id}`, 'payload', '{broken')
     await client.quit()
   }
-  return { plugin: () => redis({ url: REDIS_URL!, keyPrefix: area.keyPrefix }), spoil, close: area.remove }
+  const options = { url: REDIS_URL!, keyPrefix: area.keyPrefix }
+  return {
+    plugin: () => redis(options), spoil, close: area.remove,
+  }
 }
 
 describeLifecycle('Redis', openStorage, { skip: !REDIS_URL })
+describeAccepted('Redis', openStorage, { skip: !REDIS_URL })
 // Completed and failed jobs are in no structure of their queue, and delayed jobs of all
 // queues share one set, where a retry that waits for its delay is too
 describeStorage('Redis', openStorage, {
   skip: !REDIS_URL,
   counts: ['pending', 'active', 'dead'],
   countsWaitingRetries: false,
+  hasClock: true,
+})
+describeRecovery('Redis', openStorage, {
+  skip: !REDIS_URL,
+  failNextOutcome: adapter => {
+    vi.spyOn((adapter as any).client, 'ackJob').mockImplementationOnce(async () => { throw new Error('connection lost') })
+  },
 })
 
 describe.skipIf(!REDIS_URL)('Redis: fetching ahead', () => {
@@ -59,6 +72,28 @@ describe.skipIf(!REDIS_URL)('Redis: fetching ahead', () => {
     await client.quit()
     await area.remove()
   })
+
+  it('honors batchSize after a full promotion batch', async () => {
+    const backend = backendOf(q)
+    const dequeue = vi.spyOn(backend, 'dequeue')
+    const batchDequeue = backend.batchDequeue!.bind(backend)
+    vi.spyOn(backend, 'batchDequeue').mockImplementationOnce(async (queue, count) => {
+      await new Promise(resolve => setTimeout(resolve, 1200))
+      return batchDequeue(queue, count)
+    })
+    const promoted: number[] = []
+    q.events.on('job:scheduled-promoted', event => { promoted.push((event.data as { count: number }).count) })
+    const ran: string[] = []
+    q.handle('work', async ctx => { ran.push(ctx.job.id) })
+    const runAt = new Date(Date.now() + 500)
+    const ids = await q.enqueueBulk(Array.from({ length: 25 }, () => ({ name: 'work', payload: {}, opts: { runAt } })))
+    q.startWorker('work', { batchSize: 1, concurrency: 10 })
+
+    await until(() => ran.length === ids.length, 'every promoted job ran')
+    expect(ran.sort()).toEqual(ids.sort())
+    expect(promoted).toContain(20)
+    expect(dequeue.mock.calls.map(([, count]) => count)).toEqual(Array(dequeue.mock.calls.length).fill(1))
+  }, 7000)
 
   it('keeps a queue pause apart from locks and from queues with similar names', async () => {
     const backend = backendOf(q)

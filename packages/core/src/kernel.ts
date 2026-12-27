@@ -57,6 +57,25 @@ interface RegisteredHandler {
   opts: HandlerOpts
 }
 
+/** What the adds wait for that are made while `start()` is on its way. */
+class Opening {
+  readonly adds = new Set<Promise<unknown>>()
+  open!: () => void
+  fail!: (reason: unknown) => void
+  readonly opened = new Promise<void>((resolve, reject) => {
+    this.open = resolve
+    this.fail = reject
+  })
+
+  constructor() {
+    this.opened.catch(() => {}) // there may be no add to tell
+  }
+}
+
+function notStarted(): ExyronError {
+  return new ExyronError('NOT_STARTED', 'No job was added: the queue is not started. Call start() first')
+}
+
 export class Exyron {
   private readonly eventBus: EventBus
   private readonly pluginRegistry: PluginRegistry
@@ -76,7 +95,10 @@ export class Exyron {
   private stopPromise: Promise<StopResult> | null = null
   private shutdownDeadline = Infinity
   private readonly workerDeadlines = new Map<WorkerPool, number>()
-  private startup: { controller: AbortController; work: Promise<void> } | undefined
+  private startup: { controller: AbortController; work: Promise<void>; opening: Opening } | undefined
+  private storage: Opening | undefined
+  /** Set while a `start()` is on its way that no `stop()` has followed */
+  private opening: Opening | undefined
   private readonly signalCleanups = new Set<() => void>()
   /** Set once the open store has turned out to hold another major version of the storage format */
   private formatMismatch: Error | undefined
@@ -150,7 +172,8 @@ export class Exyron {
         if (this.formatMismatch) throw this.formatMismatch
         const gate = this.queueGate(queue)
         if (gate.pausedInStorage) await this.checkPause(queue, backend)
-        return await this.inlineJobs.fetch(queue, gate, () => backend.dequeue(queue, count), jobs => jobs) ?? []
+        return await this.fetchDue(gate, backend, () => this.inlineJobs.fetch(queue, gate,
+          () => backend.dequeue(queue, count), jobs => jobs.length > 0 ? jobs : undefined)) ?? []
       },
       expose: (namespace: string, api: Record<string, unknown>) => {
         this.exposed.set(namespace, api)
@@ -280,6 +303,19 @@ export class Exyron {
    * Start the queue: connect the backend and start all plugins.
    */
   async start(): Promise<void> {
+    const opening = this.opening ??= new Opening()
+    try {
+      await this.startOnce(opening)
+    } catch (error) {
+      opening.fail(error)
+      throw error
+    } finally {
+      opening.fail(notStarted()) // without effect once the storage was open
+      if (this.opening === opening) this.opening = undefined
+    }
+  }
+
+  private async startOnce(opening: Opening): Promise<void> {
     const stopping = this.stopPromise
     if (stopping) {
       await stopping
@@ -292,8 +328,8 @@ export class Exyron {
     if (this.runningState) return
 
     const controller = new AbortController()
-    const work = Promise.resolve().then(() => this.startUp(controller.signal))
-    const startup = this.startup = { controller, work }
+    const work = Promise.resolve().then(() => this.startUp(controller.signal, opening))
+    const startup = this.startup = { controller, work, opening }
     try {
       await work
     } finally {
@@ -301,7 +337,7 @@ export class Exyron {
     }
   }
 
-  private async startUp(signal: AbortSignal): Promise<void> {
+  private async startUp(signal: AbortSignal, opening: Opening): Promise<void> {
     if (!this.backend) {
       throw new ExyronError('NO_BACKEND', 'Cannot start without a backend. Register a backend plugin first.')
     }
@@ -320,6 +356,9 @@ export class Exyron {
     await this.backend.connect()
     this.formatMismatch = undefined
     if (signal.aborted) return
+    // Before the plugins start, so that one of them can add a job without waiting for itself
+    this.storage ??= opening
+    opening.open()
     if (!this.stopPromise) {
       for (const gate of this.gates.values()) gate.setStopping(false)
       this.inlineJobs.reset()
@@ -344,6 +383,7 @@ export class Exyron {
     // Deferred so the promise is in place before anything can call stop() again
     if (!this.stopPromise) {
       const workers = [...this.workers]
+      this.opening = undefined // an add from here on is for the next start
       this.stopPromise = Promise.resolve().then(() => this.shutdown(workers))
       for (const gate of this.gates.values()) gate.setStopping(true)
       this.failedReturns.suspend()
@@ -372,6 +412,7 @@ export class Exyron {
       } catch (err) {
         startup.controller.abort()
         if (this.startup === startup) this.startup = undefined
+        startup.opening.fail(err)
         startupErrors.push(toError(err))
       }
     }
@@ -385,11 +426,16 @@ export class Exyron {
     const result = await this.failedReturns.retryLast([...workers, inline])
     result.errors.push(...startupErrors)
     try {
-      await this.pluginRegistry.stopAll()
+      await this.pluginRegistry.stopAll(() => this.closeStorage())
     } catch (err) {
       result.errors.push(...(err instanceof AggregateError ? err.errors.map(toError) : [toError(err)]))
     }
     if (this.backend) {
+      try {
+        await this.closeStorage()
+      } catch (err) {
+        result.errors.push(toError(err))
+      }
       try {
         await within(this.backend.disconnect(), STORAGE_GRACE, 'Disconnecting the storage')
       } catch (err) {
@@ -400,6 +446,14 @@ export class Exyron {
     for (const cleanup of this.signalCleanups) cleanup()
     this.eventBus.emit('kernel:stopped', result)
     return result
+  }
+
+  /** Take no more adds, and let those on their way end while the storage is still there. */
+  private async closeStorage(): Promise<void> {
+    const storage = this.storage
+    if (!storage) return
+    this.storage = undefined
+    await within(Promise.allSettled(storage.adds), STORAGE_GRACE, 'Storing added jobs')
   }
 
   /**
@@ -545,29 +599,67 @@ export class Exyron {
   }
 
   /**
+   * Add jobs to the open storage. While `start()` is on its way, wait until it has connected the
+   * storage. Without it, refuse: nothing would store the jobs.
+   */
+  private async addJobs<T, R>(prepare: () => T | Promise<T>, add: (jobs: T) => Promise<R>): Promise<R> {
+    const open = this.storage
+    const storage = open ?? this.opening
+    if (!storage) throw notStarted()
+    let prepared: T | Promise<T>
+    try {
+      prepared = prepare()
+    } catch (error) {
+      if (open) throw error
+      prepared = Promise.reject(error)
+    }
+    let work: Promise<R>
+    if (open && !(prepared instanceof Promise)) {
+      work = add(prepared)
+    } else {
+      const pending = Promise.resolve(prepared)
+      void pending.catch(() => {})
+      work = storage.opened.then(() => pending).then(add)
+    }
+    storage.adds.add(work)
+    try {
+      return await work
+    } finally {
+      storage.adds.delete(work)
+    }
+  }
+
+  /**
    * Enqueue a job. Runs through the enqueue middleware pipeline, then persists via backend.
+   * Resolves to the job's id once the storage has taken it, and throws `NOT_STARTED` if `start()` was not called.
    * With a job definition, the payload is validated first and the schema's output is what gets stored.
    */
   enqueue<D extends JobDefinition>(job: D, payload: JobInput<D>, opts?: EnqueueOpts): Promise<string>
   enqueue(name: string, payload: unknown, opts?: EnqueueOpts): Promise<string>
-  async enqueue(target: string | JobDefinition, payload: unknown, opts?: EnqueueOpts): Promise<string> {
+  enqueue(target: string | JobDefinition, payload: unknown, opts?: EnqueueOpts): Promise<string> {
+    return this.enqueueJob(target, payload, opts)
+  }
+
+  private async enqueueJob(target: string | JobDefinition, payload: unknown, opts?: EnqueueOpts): Promise<string> {
     const backend = this.getBackend()
-    if (typeof target !== 'string') {
-      const resolved = await resolveJob(target, payload, opts)
-      return this.enqueue(resolved.name, resolved.payload, resolved.opts)
-    }
-    const job = createJob(target, payload, opts)
-
-    const ctx = createContext(job, 'enqueue', {
-      enqueue: (n, p, o) => this.enqueue(n, p, o),
-      updateJob: async (id, updates) => {
-        // The storage takes no update for a job that is not stored yet: it is stored with this one
-        await backend.atomic([{ type: 'update', jobId: id, updates }])
-        Object.assign(job, updates)
-      },
+    const prepare = typeof target === 'string'
+      ? () => createJob(target, payload, opts)
+      : async () => {
+        const resolved = await resolveJob(target, payload, opts)
+        return createJob(resolved.name, resolved.payload, resolved.opts)
+      }
+    const job = await this.addJobs(prepare, async job => {
+      const ctx = createContext(job, 'enqueue', {
+        enqueue: (n, p, o) => this.enqueueJob(n, p, o),
+        updateJob: async (id, updates) => {
+          // The storage takes no update for a job that is not stored yet: it is stored with this one
+          await backend.atomic([{ type: 'update', jobId: id, updates }])
+          Object.assign(job, updates)
+        },
+      })
+      await this.middlewarePipeline.run('enqueue', ctx)
+      return job
     })
-
-    await this.middlewarePipeline.run('enqueue', ctx)
 
     this.eventBus.emit('job:enqueued', { jobId: job.id, queue: job.queue, name: job.name })
     return job.id
@@ -583,13 +675,16 @@ export class Exyron {
   enqueueBulk(items: Array<{ name: string; payload: unknown; opts?: EnqueueOpts }>): Promise<string[]>
   async enqueueBulk(items: ReadonlyArray<BulkItem<string | JobDefinition>>): Promise<string[]> {
     const backend = this.getBackend()
-    const resolved = items.some(item => typeof item.name !== 'string') ? await this.resolveBulk(items) : items
-    const jobs = resolved.map(item => createJob(item.name as string, item.payload, item.opts))
-    const ids = await backend.enqueueBulk(jobs)
-    for (const job of jobs) {
-      this.eventBus.emit('job:enqueued', { jobId: job.id, queue: job.queue, name: job.name })
-    }
-    return ids
+    return this.addJobs(async () => {
+      const resolved = items.some(item => typeof item.name !== 'string') ? await this.resolveBulk(items) : items
+      return resolved.map(item => createJob(item.name as string, item.payload, item.opts))
+    }, async jobs => {
+      const ids = await backend.enqueueBulk(jobs)
+      for (const job of jobs) {
+        this.eventBus.emit('job:enqueued', { jobId: job.id, queue: job.queue, name: job.name })
+      }
+      return ids
+    })
   }
 
   /** Validate defined items concurrently and report the first failure by position. */
@@ -615,10 +710,25 @@ export class Exyron {
     if (this.formatMismatch) throw this.formatMismatch
     const gate = this.queueGate(queue)
     if (gate.pausedInStorage) await this.checkPause(queue, backend)
-    const run = await this.inlineJobs.fetch(queue, gate, () => backend.dequeue(queue, 1),
-      ([job]) => job ? this.inlineJobs.hold(job) : undefined)
+    const run = await this.fetchDue(gate, backend, () => this.inlineJobs.fetch(queue, gate,
+      () => backend.dequeue(queue, 1), ([job]) => job ? this.inlineJobs.hold(job) : undefined))
     if (!run || run.wasReturned) return false
     return this.inlineJobs.track(run, this.processRun(run, backend, gate))
+  }
+
+  /** After an empty fetch, look for due jobs. Fetch again if the look moved a job. */
+  private async fetchDue<T>(gate: QueueGate, backend: BackendAdapter, fetch: () => Promise<T | undefined>): Promise<T | undefined> {
+    const signal = this.inlineJobs.stopSignal
+    const ticket = gate.ticket(signal)
+    if (ticket === undefined) return undefined
+    const fetched = await fetch()
+    if (fetched || gate.ticket(signal) !== ticket) return fetched
+    try {
+      if ((await backend.pollScheduled(new Date(), 20)).length === 0) return undefined
+    } catch {
+      return undefined // Best-effort, as in a worker
+    }
+    return gate.ticket(signal) === ticket ? fetch() : undefined
   }
 
   private async processRun(run: JobRun, backend: BackendAdapter, gate: QueueGate): Promise<boolean> {
@@ -646,7 +756,7 @@ export class Exyron {
     }
 
     const ctx = createContext(job, 'process', {
-      enqueue: (n, p, o) => this.enqueue(n, p, o),
+      enqueue: (n, p, o) => this.enqueueJob(n, p, o),
       signal: run.signal,
       updateJob: async (id, updates) => {
         run.assertHeld()
@@ -746,16 +856,11 @@ export class Exyron {
 
         if (delay > 0 && delay <= 1000) {
           // Short delay: wait in-process then requeue immediately.
-          // This avoids needing the scheduler plugin for quick retries.
           const remaining = await sleepUntilAborted(delay, this.inlineJobs.stopSignal)
           if ((await backend.nack(job.id, { ...retry, delay: remaining })) === false) return true
-        } else if (delay > 1000) {
-          // Long delay: use scheduled set. Warn if no scheduler.
-          if ((await backend.nack(job.id, { ...retry, delay })) === false) return true
-          // Try to promote immediately from scheduled set (self-heal)
-          try { await backend.pollScheduled(new Date(Date.now() + delay + 100), 1) } catch {}
         } else {
-          if ((await backend.nack(job.id, { ...retry, delay: 0 })) === false) return true
+          // Long delay: the storage holds the job until it is due
+          if ((await backend.nack(job.id, { ...retry, delay: delay > 0 ? delay : 0 })) === false) return true
         }
 
         this.eventBus.emit('job:retry', {
@@ -825,7 +930,7 @@ export class Exyron {
       {
         failedReturns: this.failedReturns,
         checkPause: () => this.checkPause(queue, backend),
-        enqueue: (name, payload, o) => this.enqueue(name, payload, o),
+        enqueue: (name, payload, o) => this.enqueueJob(name, payload, o),
         classifyError: (error) => this.classifyError(error),
         calculateBackoff: (job) => this.calculateBackoff(job),
       },

@@ -13,7 +13,7 @@ import type {
   JobError,
   BackoffStrategy,
 } from '@exyron/core'
-import { FORMAT_CHECK_INTERVAL, FormatGuard, checkJob, checkQueue, checkUpdates, jobExists, readJson } from '@exyron/core'
+import { FORMAT_CHECK_INTERVAL, ExyronError, FormatGuard, HeldClaims, checkJob, checkQueue, checkUpdates, jobExists, readJson } from '@exyron/core'
 import { FORMAT, SCHEMA_SQL } from './schema.js'
 import {
   INSERT_JOB,
@@ -30,6 +30,8 @@ import {
   DELETE_EXPIRED_LOCK,
   RELEASE_LOCK,
   RETURN_JOB,
+  CONFIRM,
+  RECOVER,
   PAUSE_QUEUE,
   RESUME_QUEUE,
   SELECT_PAUSED,
@@ -120,7 +122,7 @@ function insertJob(statement: Database.Statement, job: Job): void {
   try {
     statement.run(params)
   } catch (error) {
-    throw (error as { code?: string }).code === 'SQLITE_CONSTRAINT_PRIMARYKEY' ? jobExists(job.id) : error
+    throw (error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE' ? jobExists(job.id) : error
   }
 }
 
@@ -188,6 +190,21 @@ function readMarker(db: Database.Database): unknown {
   return rows.length > 1 ? rows : rows[0]
 }
 
+/**
+ * Throw if the file holds jobs of an earlier version, which called its table `jobs`. An application
+ * may have a table of that name too, so the columns decide.
+ */
+function refuseEarlierLayout(db: Database.Database): void {
+  const { total } = db.prepare(
+    `SELECT COUNT(*) AS total FROM pragma_table_info('jobs', 'main')
+     WHERE name IN ('completion_token', 'parent_job_id', 'backoff_jitter')
+       AND EXISTS (SELECT 1 FROM main.sqlite_schema WHERE type = 'table' AND name = 'jobs' COLLATE NOCASE)`,
+  ).get() as { total: number }
+  if (total < 3) return
+  throw new ExyronError('FORMAT_MISMATCH', 'The table "jobs" was made by an earlier version of Exyron, and this version cannot use it. '
+    + 'Let the earlier version finish its jobs and drop the table, or use another file')
+}
+
 function deserializeDequeuedJob(row: JobRow): DequeuedJob {
   const job = deserializeJob(row)
   return {
@@ -206,7 +223,8 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   private ackJob!: Database.Statement
   private readonly opts: SQLiteAdapterOpts
   private readonly format = new FormatGuard(FORMAT)
-  private formatTimer: ReturnType<typeof setInterval> | undefined
+  private roundTimer: ReturnType<typeof setInterval> | undefined
+  private readonly held = new HeldClaims()
 
   constructor(opts: SQLiteAdapterOpts) {
     this.opts = opts
@@ -216,17 +234,18 @@ export class SQLiteBackendAdapter implements BackendAdapter {
     if (this.db) return this.format.assertUsable() // already connected — idempotent
     const db = new Database(this.opts.path, { fileMustExist: this.opts.skipSchemaSetup ?? false })
     try {
-      this.checkFormat(db)
       if (this.opts.skipSchemaSetup) {
+        refuseEarlierLayout(db)
+        this.format.check(readMarker(db))
         const { total } = db.prepare(
-          "SELECT COUNT(*) AS total FROM sqlite_schema WHERE type = 'table' AND name IN ('jobs', 'locks', 'paused_queues')",
+          "SELECT COUNT(*) AS total FROM sqlite_schema WHERE type = 'table' AND name IN ('exyron_jobs', 'exyron_locks', 'exyron_paused_queues')",
         ).get() as { total: number }
         if (total !== 3) {
           throw new Error('The store holds no Exyron tables. The library creates them on its first connection.')
         }
       } else {
+        this.setupSchema(db)
         useWal(db)
-        db.exec(SCHEMA_SQL)
       }
       db.pragma('foreign_keys = ON')
       this.select = db.prepare(SELECT_FOR_DEQUEUE)
@@ -238,8 +257,14 @@ export class SQLiteBackendAdapter implements BackendAdapter {
     }
 
     this.format.accept()
-    this.formatTimer = setInterval(() => { void this.format.recheck(async () => this.checkFormat(db)) }, FORMAT_CHECK_INTERVAL)
-    this.formatTimer.unref?.()
+    this.roundTimer = setInterval(() => {
+      void this.held.confirm((ids, tokens) => {
+        const held = JSON.stringify(ids.map((id, i) => [id, tokens[i]]))
+        return (db.prepare(CONFIRM).all({ now: new Date().toISOString(), held }) as Array<{ id: string }>).map(row => row.id)
+      })
+      void this.format.recheck(async () => this.checkFormat(db))
+    }, FORMAT_CHECK_INTERVAL)
+    this.roundTimer.unref?.()
   }
 
   /**
@@ -250,12 +275,18 @@ export class SQLiteBackendAdapter implements BackendAdapter {
     const marker = readMarker(db)
     this.format.check(marker)
     if (marker !== undefined || this.opts.skipSchemaSetup) return
+    this.setupSchema(db)
+  }
+
+  private setupSchema(db: Database.Database): void {
     db.transaction(() => {
-      const written = readMarker(db)
-      this.format.check(written)
-      if (written !== undefined) return
+      refuseEarlierLayout(db)
+      const marker = readMarker(db)
+      this.format.check(marker)
       db.exec(SCHEMA_SQL)
-      db.prepare('INSERT INTO exyron_meta (id, major, minor) VALUES (1, @major, @minor)').run(this.format.version)
+      if (marker === undefined) {
+        db.prepare('INSERT INTO exyron_meta (id, major, minor) VALUES (1, @major, @minor)').run(this.format.version)
+      }
     }).immediate()
   }
 
@@ -265,7 +296,8 @@ export class SQLiteBackendAdapter implements BackendAdapter {
 
   async disconnect(): Promise<void> {
     if (this.db) {
-      clearInterval(this.formatTimer)
+      clearInterval(this.roundTimer)
+      this.held.clear()
       this.db.close()
       this.db = null
     }
@@ -290,6 +322,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   async enqueueBulk(jobs: Job[]): Promise<string[]> {
     const db = this.getDb()
     this.format.assertUsable()
+    for (const job of jobs) checkJob(job, '')
     const stmt = db.prepare(INSERT_JOB)
     const insertAll = db.transaction((jobsToInsert: Job[]) => {
       const ids: string[] = []
@@ -299,17 +332,17 @@ export class SQLiteBackendAdapter implements BackendAdapter {
       }
       return ids
     })
-    return insertAll(jobs)
+    return insertAll.immediate(jobs)
   }
 
   async dequeue(queue: string, count: number): Promise<DequeuedJob[]> {
     checkQueue(queue)
     const db = this.getDb()
     this.format.assertUsable()
-    const now = new Date().toISOString()
 
     const dequeueTransaction = db.transaction((q: string, c: number) => {
       if (db.prepare(SELECT_PAUSED).get(q)) return []
+      const now = new Date().toISOString()
 
       // Select candidate job ids
       const rows = this.select.all(q, now, c) as Array<{ id: string }>
@@ -321,7 +354,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
 
       for (const row of rows) {
         const token = randomUUID()
-        updateStmt.run(now, token, row.id)
+        updateStmt.run({ now, token, id: row.id })
         const updated = selectStmt.get(row.id) as JobRow
         try {
           results.push(deserializeDequeuedJob(updated))
@@ -333,7 +366,10 @@ export class SQLiteBackendAdapter implements BackendAdapter {
       return results
     })
 
-    return dequeueTransaction(queue, count)
+    // Begun as a read, it would fail if another process wrote before its first write
+    const claimed = dequeueTransaction.immediate(queue, count)
+    this.held.add(claimed)
+    return claimed
   }
 
   async ack(jobId: string, completionToken?: string, resultJson?: string): Promise<AckResult> {
@@ -342,6 +378,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   }
 
   private applyAck(jobId: string, completionToken?: string, resultJson?: string): boolean {
+    this.held.letGo(jobId, completionToken)
     return this.ackJob.run(new Date().toISOString(), resultJson ?? null, jobId, completionToken || null).changes > 0
   }
 
@@ -351,8 +388,10 @@ export class SQLiteBackendAdapter implements BackendAdapter {
   }
 
   private applyNack(jobId: string, opts: NackOpts = {}): boolean {
+    const db = this.getDb()
+    this.held.letGoOnNack(jobId, opts)
     const requeue = !opts.deadLetter && opts.requeue !== false
-    const result = this.getDb().prepare(requeue ? NACK_REQUEUE : opts.deadLetter ? NACK_DEAD : NACK_FAILED).run({
+    const result = db.prepare(requeue ? NACK_REQUEUE : opts.deadLetter ? NACK_DEAD : NACK_FAILED).run({
       id: jobId,
       token: opts.completionToken ?? null,
       from_statuses: opts.fromStatuses === undefined ? null : JSON.stringify(opts.fromStatuses),
@@ -366,9 +405,23 @@ export class SQLiteBackendAdapter implements BackendAdapter {
     const db = this.getDb()
     const stmt = db.prepare(RETURN_JOB)
     const used = opts?.countAttempt ? 1 : 0
+    for (const job of jobs) this.held.letGo(job.id, job.completionToken)
     return db.transaction(() =>
       jobs.filter(job => stmt.run(used, job.id, job.completionToken).changes > 0).map(job => job.id),
-    )()
+    ).immediate()
+  }
+
+  /**
+   * Put back the jobs of processes that are gone: active jobs that no adapter has confirmed for
+   * `maxAgeMs`. Adapters confirm their jobs every 20 seconds, so a smaller `maxAgeMs` also takes
+   * jobs from processes that are alive.
+   */
+  async recoverStaleJobs(queue: string, maxAgeMs: number): Promise<string[]> {
+    checkQueue(queue)
+    const db = this.getDb()
+    if (this.format.refused) return []
+    const rows = db.prepare(RECOVER).all(queue, new Date(Date.now() - maxAgeMs).toISOString()) as Array<{ id: string }>
+    return rows.map(row => row.id)
   }
 
   async pauseQueue(queue: string): Promise<boolean> {
@@ -428,6 +481,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
 
   async scheduleAt(job: Job, runAt: Date): Promise<string> {
     this.format.assertUsable()
+    checkJob(job, '')
     const scheduled = {
       ...job,
       status: 'scheduled' as const,
@@ -459,7 +513,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
       return results
     })
 
-    return pollTransaction(nowStr, limit)
+    return pollTransaction.immediate(nowStr, limit)
   }
 
   async acquireLock(key: string, ttlMs: number, token: string): Promise<boolean> {
@@ -519,7 +573,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
               values.push(op.jobId)
               const guard = op.completionToken === undefined ? '' : " AND status = 'active' AND completion_token = ?"
               if (op.completionToken !== undefined) values.push(op.completionToken)
-              applied.push(db.prepare(`UPDATE jobs SET ${sets.join(', ')} WHERE id = ?${guard}`).run(...values).changes > 0)
+              applied.push(db.prepare(`UPDATE exyron_jobs SET ${sets.join(', ')} WHERE id = ?${guard}`).run(...values).changes > 0)
             } else {
               applied.push(true)
             }
@@ -530,7 +584,7 @@ export class SQLiteBackendAdapter implements BackendAdapter {
       return applied
     })
 
-    return runAtomic(ops)
+    return runAtomic.immediate(ops)
   }
 
   private getDb(): Database.Database {

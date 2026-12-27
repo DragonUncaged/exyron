@@ -179,7 +179,7 @@ const jobId = await q.enqueue('email.send', {
 
 #### `q.enqueueBulk(items): Promise<string[]>`
 
-Bulk enqueue jobs in one storage call. Events are emitted for each job. If the storage refuses a job, for example because its ID is taken, the call throws the error for that job: Postgres and SQLite then store none of the jobs, and Redis stores the others.
+Bulk enqueue jobs in one storage call. Events are emitted for each job. A job that breaks a rule refuses the whole call on every store. If an ID is taken or the store fails during the call, Postgres and SQLite store none of the jobs, and Redis can have stored some of them.
 
 ```typescript
 const ids = await q.enqueueBulk([
@@ -321,7 +321,7 @@ interface Job {
 
   schemaVersion?: number  // For schema-versioning plugin
 
-  priority: number        // Higher = dequeued first. Default: 0
+  priority: number        // Higher = dequeued first. A whole number of 32 bits. Default: 0
   deadline?: Date         // Optional deadline for priority boosting
   runAt?: Date            // Future execution time (creates scheduled job)
   cron?: string           // Cron expression for recurring jobs
@@ -512,7 +512,7 @@ interface BackendAdapter {
   listJobs(filter: JobFilter): Promise<PaginatedResult<Job>>
 
   scheduleAt(job: Job, runAt: Date): Promise<string>
-  pollScheduled(now: Date, limit: number): Promise<Job[]>
+  pollScheduled(now: Date, limit: number): Promise<Job[]>  // Redis and Postgres ignore now
 
   acquireLock(key: string, ttlMs: number, token: string): Promise<boolean>
   releaseLock(key: string, token: string): Promise<void>
@@ -573,9 +573,9 @@ A `nack` that carries the job's `completionToken` returns whether it applied to 
 
 `acquireLock` takes a lease that nobody else can take until it is released or `ttlMs` has passed. Both `acquireLock` and `releaseLock` require a token. Use a new token for each acquisition. A release ends only the lease taken under that token.
 
-An atomic `update` may include a `completionToken`. SQLite, Redis, and Postgres apply a tokened update with fields only while the job is active and the stored token matches. Without a token the update applies in any state. An update with fields does not apply if the job does not exist. `atomic` returns, for each operation, whether it applied. An update without fields changes nothing and counts as applied without checking the job. `ctx.updateJob` throws `UPDATE_REFUSED` when its update did not apply. Both `atomic` on the built-in stores and `ctx.updateJob` reject updates naming `id`, `queue` or `status` with `INVALID_UPDATE`. A new `priority` also moves a waiting job to its new place.
+An atomic `update` may include a `completionToken`. SQLite, Redis, and Postgres apply a tokened update with fields only while the job is active and the stored token matches. Without a token the update applies in any state. An update with fields does not apply if the job does not exist. `atomic` returns, for each operation, whether it applied. An update without fields changes nothing and counts as applied without checking the job. `ctx.updateJob` throws `UPDATE_REFUSED` when its update did not apply. Both `atomic` on the built-in stores and `ctx.updateJob` reject updates naming `id`, `queue` or `status`, or setting a `priority` that is not a whole number of 32 bits, with `INVALID_UPDATE`. A new `priority` also moves a waiting job to its new place.
 
-All three backends implement `returnJobs` and the pause methods. While a queue is paused, an adapter's `dequeue`, `batchDequeue`, `blockingDequeue` and `ackAndFetch` must not hand out jobs from it. Without `returnJobs`, shutdown returns jobs through `nack` and `atomic`, and passes the completion token to both.
+All three backends implement `returnJobs`, the pause methods and `recoverStaleJobs(queue, maxAgeMs)`, which each worker calls every 30 seconds to put back the [jobs of a dead process](plugins/backends.md#jobs-of-a-dead-process). While a queue is paused, an adapter's `dequeue`, `batchDequeue`, `blockingDequeue` and `ackAndFetch` must not hand out jobs from it. Without `returnJobs`, shutdown returns jobs through `nack` and `atomic`, and passes the completion token to both.
 
 ### EventBusInterface
 
@@ -694,15 +694,17 @@ All errors extend `ExyronError` which has a `code` property.
 | `SchemaError` | `SCHEMA_MISMATCH` | Payload does not match expected schema |
 | `PayloadValidationError` | `INVALID_PAYLOAD` | Payload rejected at enqueue by its job definition. Has `jobName`, `issues` (`path` and `received` kind) and, from `enqueueBulk`, `itemIndex` |
 
+`q.enqueue()` and `q.enqueueBulk()` throw an `ExyronError` with the code `NOT_STARTED` before `q.start()` is called or once shutdown stops admitting new enqueues, or `NO_BACKEND` if no storage plugin is registered. During shutdown, enqueues are accepted while workers finish their jobs. New enqueues are refused while `stop()` waits for earlier enqueues and after it finishes. While `start()` is on its way they wait until the storage is connected, and fail with its error if it fails. An ID is returned and `job:enqueued` is sent only for a job the storage has taken, unless a plugin takes over enqueue by skipping `next()`, as job fusion and workflows do. In that case, the ID is the one documented by the plugin.
+
 The storage backends throw an `ExyronError` with one of these codes, and store nothing for that job:
 
 | Code | When |
 |------|------|
 | `JOB_EXISTS` | A job with this ID is stored already, in any state |
-| `INVALID_JOB` | The job has an empty ID, no payload or a negative `maxRetries` |
+| `INVALID_JOB` | The job has an empty ID, no payload, a negative `maxRetries`, status `active`, or a `priority` that is not a whole number from -2147483648 to 2147483647. In `enqueueBulk`, no job of the call is stored |
 | `INVALID_QUEUE` | The queue is named `job` or `lock`. Its keys on Redis would be those of a job or a lock |
-| `INVALID_UPDATE` | An atomic `update` or `ctx.updateJob` names `id`, `queue` or `status` |
-| `FORMAT_MISMATCH` | The store holds [another major version of the storage format](deployment.md#storage-format-mismatch), or a format marker that cannot be read. `q.start()` throws it, and so do adding and fetching jobs if the version changes later |
+| `INVALID_UPDATE` | An atomic `update` or `ctx.updateJob` names `id`, `queue` or `status`, or sets a `priority` that `INVALID_JOB` would refuse |
+| `FORMAT_MISMATCH` | The store holds [another major version of the storage format](deployment.md#storage-format-mismatch), a format marker that cannot be read, or a jobs table that an earlier version made on Postgres or SQLite. `q.start()` throws it, and so do adding and fetching jobs if the version changes later |
 
 A stored job that can no longer be read goes to the dead letters when it is claimed, with the reason, and the other jobs of that claim are processed.
 
@@ -741,6 +743,25 @@ Generate a ULID string. Used internally for job IDs.
 ### `createContext(job, event, internals): JobContext`
 
 Create a JobContext for middleware execution. Used internally.
+
+### `QueueEvents`
+
+Hears from any process which jobs of a queue on Redis completed or were dead-lettered.
+
+```typescript
+import { QueueEvents } from '@exyron/core'
+
+const events = new QueueEvents({ url: 'redis://localhost:6379', queue: 'emails' })
+await events.start()
+events.on('completed', ({ jobId, result }) => console.log(jobId, result))
+events.on('failed', ({ jobId, error }) => console.log(jobId, error))
+const result = await events.waitUntilFinished(jobId, 30_000)
+await events.stop()
+```
+
+The store sends the id and the outcome. The listener reads the result from the job's record, and only if a handler is there for the event. If the record is gone by then, for example deleted or evicted, `completed` still arrives, with `result` not set. A job that returned nothing looks the same.
+
+Events arrive in the order in which the jobs ended. After a lost connection the listener delivers what it missed, each event once. Lost are only events from the time without a connection that the stream, which keeps about 500 events of the queue, has dropped before the listener reads it. `waitUntilFinished` also settles if the job had ended before the call. If the job's record is gone, a call made after the job ended times out.
 
 ### `EventBus`
 

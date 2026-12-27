@@ -46,10 +46,27 @@ export function checkJob(job: Job, payload: string | undefined): void {
   if (!job.id) throw new ExyronError('INVALID_JOB', 'A job needs an id that is not empty')
   if (payload === undefined) throw new ExyronError('INVALID_JOB', `Job "${job.id}" has no payload. Use null for none`)
   if (job.maxRetries < 0) throw new ExyronError('INVALID_JOB', `Job "${job.id}" has a negative maxRetries (${job.maxRetries})`)
+  if (job.status === 'active') throw new ExyronError('INVALID_JOB', `Job "${job.id}" cannot be added with status active`)
+  if (!isPriority(job.priority)) throw new ExyronError('INVALID_JOB', `The priority of job "${job.id}" ${PRIORITY_RULE} (got ${priorityText(job.priority)})`)
 }
 
+const PRIORITY_RULE = 'must be a whole number from -2147483648 to 2147483647'
+
+function priorityText(value: unknown): string {
+  try {
+    return String(value)
+  } catch {
+    return '<unprintable value>'
+  }
+}
+
+/** Whole and within 32 bits, as Postgres stores it. */
+const isPriority = (priority: number): boolean => Number.isInteger(priority) && priority >= -2147483648 && priority <= 2147483647
+
+/** The same for a group of operations, before the first of them runs. A payload is checked when it becomes text. */
 export function checkUpdates(ops: AtomicOp[]): void {
   for (const op of ops) {
+    if (op.type === 'enqueue') checkJob(op.job, '')
     if (op.type !== 'update') continue
     if ('status' in op.updates) {
       throw new ExyronError('INVALID_UPDATE', `An update cannot change the status of job "${op.jobId}". Use ack or nack`)
@@ -58,6 +75,10 @@ export function checkUpdates(ops: AtomicOp[]): void {
       if (field in op.updates) {
         throw new ExyronError('INVALID_UPDATE', `An update cannot change the ${field} of job "${op.jobId}"`)
       }
+    }
+    const { priority } = op.updates
+    if (priority !== undefined && !isPriority(priority)) {
+      throw new ExyronError('INVALID_UPDATE', `The priority of job "${op.jobId}" ${PRIORITY_RULE} (got ${priorityText(priority)})`)
     }
   }
 }

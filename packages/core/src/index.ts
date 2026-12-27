@@ -6,6 +6,7 @@ export { WorkerPool } from './worker.js'
 export { createJob, generateId, checkJob, checkQueue, checkUpdates, isSameJob, jobExists, readJson } from './job.js'
 export { FormatGuard, FORMAT_CHECK_INTERVAL } from './format-guard.js'
 export type { FormatVersion } from './format-guard.js'
+export { HeldClaims } from './held-claims.js'
 export { defineJob } from './define-job.js'
 export type {
   JobDefinition,

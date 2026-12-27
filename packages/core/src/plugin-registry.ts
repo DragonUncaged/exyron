@@ -32,12 +32,20 @@ export class PluginRegistry {
     }
   }
 
-  /** Stop every plugin, even if some fail or hang. Throws an AggregateError afterwards if any did. */
-  async stopAll(): Promise<void> {
+  /**
+   * Stop every plugin, even if some fail or hang. Throws an AggregateError afterwards if any did.
+   * Calls `beforeBackend` before the plugin that provides the storage stops, which can disconnect it.
+   */
+  async stopAll(beforeBackend?: () => Promise<void>): Promise<void> {
     const reversed = [...this.startOrder].reverse()
     const errors: unknown[] = []
     for (const hook of ['stop', 'destroy'] as const) {
       for (const name of reversed) {
+        try {
+          if (hook === 'stop' && name === this.provides.get('backend')) await beforeBackend?.()
+        } catch (err) {
+          errors.push(err)
+        }
         try {
           const work = Promise.resolve(this.plugins.get(name)![hook]?.())
           await within(work, STORAGE_GRACE, `The ${hook} hook of plugin "${name}"`, 'PLUGIN_STOP_TIMEOUT')

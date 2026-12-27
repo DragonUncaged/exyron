@@ -1,5 +1,4 @@
 import { Pool, type PoolClient } from 'pg'
-import { randomUUID } from 'node:crypto'
 import { FORMAT, SCHEMA_SQL } from './schema.js'
 import type {
   BackendAdapter,
@@ -14,7 +13,7 @@ import type {
   JobError,
   BackoffStrategy,
 } from '@exyron/core'
-import { FORMAT_CHECK_INTERVAL, FormatGuard, checkJob, checkQueue, checkUpdates, jobExists, readJson } from '@exyron/core'
+import { FORMAT_CHECK_INTERVAL, ExyronError, FormatGuard, HeldClaims, checkJob, checkQueue, checkUpdates, jobExists, readJson } from '@exyron/core'
 
 export interface PostgresAdapterOpts {
   connectionString?: string
@@ -30,7 +29,7 @@ export interface PostgresAdapterOpts {
 
 const DISCONNECT_TIMEOUT = 3000
 
-// Row shape returned by pg for our jobs table
+// Row shape returned by pg for our jobs table. It gives a BIGINT as text.
 interface JobRow {
   id: string
   queue: string
@@ -44,10 +43,10 @@ interface JobRow {
   max_retries: number
   attempt: number
   backoff: string
-  backoff_base: number | null
-  backoff_cap: number | null
+  backoff_base: string | number | null
+  backoff_cap: string | number | null
   backoff_jitter: boolean | null
-  timeout: number
+  timeout: string | number
   workflow_id: string | null
   step_id: string | null
   parent_job_id: string | null
@@ -85,10 +84,10 @@ export function deserializeJobRow(row: JobRow, lenient = false): Job {
     maxRetries: row.max_retries,
     attempt: row.attempt,
     backoff,
-    backoffBase: row.backoff_base ?? undefined,
-    backoffCap: row.backoff_cap ?? undefined,
+    backoffBase: row.backoff_base === null ? undefined : Number(row.backoff_base),
+    backoffCap: row.backoff_cap === null ? undefined : Number(row.backoff_cap),
     backoffJitter: row.backoff_jitter ?? undefined,
-    timeout: row.timeout,
+    timeout: Number(row.timeout),
     workflowId: row.workflow_id ?? undefined,
     stepId: row.step_id ?? undefined,
     parentJobId: row.parent_job_id ?? undefined,
@@ -153,12 +152,12 @@ INSERT INTO exyron_jobs (
   result, error, meta,
   created_at, started_at, completed_at
 ) VALUES (
-  $1, $2, $3, $4::jsonb, $5, $6,
+  $1, $2, $3, $4::json, $5, $6,
   $7, $8, $9,
   $10, $11, $12, $13, $14, $15,
   $16, $17, $18, $19,
   $20, $21, $22, $23, $24,
-  $25, $26::json, $27::jsonb,
+  $25, $26::json, $27::json,
   $28, $29, $30
 )
 `
@@ -180,6 +179,22 @@ async function readMarker(client: Pool | PoolClient): Promise<unknown> {
   return rows.length > 1 ? rows : rows[0]
 }
 
+/**
+ * Throw if the jobs table that the search path leads to is one of an earlier version, which lacks
+ * columns. It may be in another schema than the one where new tables would be made: until those
+ * exist, programs with this search path use it.
+ */
+async function refuseEarlierLayout(client: Pool | PoolClient): Promise<void> {
+  const { rows: [earlier] } = await client.query<{ schema: string }>(`
+    SELECT relnamespace::regnamespace::text AS schema FROM pg_class
+    WHERE oid = to_regclass('exyron_jobs')
+      AND NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = pg_class.oid AND attname = 'confirmed_at')
+  `)
+  if (!earlier) return
+  throw new ExyronError('FORMAT_MISMATCH', `The table "exyron_jobs" in the schema "${earlier.schema}" was made by an earlier version of Exyron, and this version cannot use it. `
+    + 'Let the earlier version finish its jobs and drop the table, or use another database, or a search path without that schema')
+}
+
 // One index seek for each queue, instead of a pass over every row
 const LIST_QUEUES_SQL = `
 WITH RECURSIVE known (queue) AS (
@@ -190,6 +205,40 @@ WITH RECURSIVE known (queue) AS (
 SELECT queue FROM known WHERE queue IS NOT NULL
 `
 
+// One statement for all jobs of a claim. The clock is read as each row is marked, so that a wait for a
+// table lock does not make the confirmation old.
+const CLAIM_SQL = `
+WITH next AS (
+  SELECT id FROM exyron_jobs
+  WHERE queue = $1
+    AND status = 'pending'
+    AND (run_at IS NULL OR run_at <= NOW())
+    AND NOT EXISTS (SELECT 1 FROM exyron_paused_queues WHERE queue = $1)
+  ORDER BY priority DESC, created_at ASC, seq ASC
+  LIMIT $2
+  FOR UPDATE SKIP LOCKED
+), claimed AS (
+  UPDATE exyron_jobs
+  SET status = 'active', started_at = $3, confirmed_at = clock_timestamp(), completion_token = gen_random_uuid()::text
+  WHERE id IN (SELECT id FROM next)
+  RETURNING *
+)
+SELECT * FROM claimed ORDER BY priority DESC, created_at ASC, seq ASC
+`
+
+const PROMOTE_SQL = `
+WITH due AS (
+  SELECT id FROM exyron_jobs
+  WHERE status = 'scheduled' AND run_at <= NOW()
+  ORDER BY run_at ASC, seq ASC
+  LIMIT $1
+  FOR UPDATE SKIP LOCKED
+), promoted AS (
+  UPDATE exyron_jobs SET status = 'pending' WHERE id IN (SELECT id FROM due) RETURNING *
+)
+SELECT * FROM promoted ORDER BY run_at ASC, seq ASC
+`
+
 // Answered from idx_exyron_jobs_dequeue, which starts with (queue, status)
 const COUNT_BY_STATUS_SQL = `SELECT status, COUNT(*) AS total FROM exyron_jobs WHERE queue = $1 GROUP BY status`
 
@@ -198,6 +247,37 @@ const ACK_SQL = `
 UPDATE exyron_jobs
 SET status = 'completed', completed_at = $1, result = COALESCE($2, result)
 WHERE id = $3 AND status = 'active' AND completion_token IS NOT DISTINCT FROM $4
+`
+
+const PUT_BACK = `status = 'pending', started_at = NULL, confirmed_at = NULL, completion_token = NULL`
+
+// The jobs that this process holds, i.e. whose completion token matches
+const HELD = `unnest($1::text[], $2::text[]) AS held (id, token)
+WHERE job.id = held.id AND job.completion_token = held.token AND job.status = 'active'`
+
+const RETURN_SQL = `UPDATE exyron_jobs AS job SET ${PUT_BACK}, attempt = attempt + $3 FROM ${HELD} RETURNING job.id`
+
+// Never waits for a row that another transaction has locked: that could delay the other jobs or end
+// in a deadlock. Such a job is returned as held too, so its turn comes with the next confirmation.
+const CONFIRM_SQL = `
+WITH free AS (
+  SELECT job.id FROM exyron_jobs AS job, ${HELD}
+  FOR UPDATE OF job SKIP LOCKED
+), confirmed AS (
+  UPDATE exyron_jobs SET confirmed_at = clock_timestamp() WHERE id IN (SELECT id FROM free)
+)
+SELECT job.id FROM exyron_jobs AS job, ${HELD}
+`
+
+// A row that is locked is being confirmed, ended or recovered at this moment
+const RECOVER_SQL = `
+UPDATE exyron_jobs SET ${PUT_BACK}
+WHERE id IN (
+  SELECT id FROM exyron_jobs
+  WHERE queue = $1 AND status = 'active' AND confirmed_at <= NOW() - $2 * INTERVAL '1 millisecond'
+  FOR UPDATE SKIP LOCKED
+)
+RETURNING id
 `
 
 // A caller without a token that names the states it acts on needs no claim
@@ -215,9 +295,9 @@ function nackQuery(jobId: string, opts: NackOpts = {}): [sql: string, params: un
   }
   return [
     `UPDATE exyron_jobs
-     SET status = 'pending', run_at = $5, attempt = attempt + 1, error = COALESCE($3::json, error)
+     SET status = 'pending', run_at = clock_timestamp() + $5 * INTERVAL '1 millisecond', attempt = attempt + 1, error = COALESCE($3::json, error)
      WHERE ${NACKED}`,
-    [...params, opts.delay ? new Date(Date.now() + opts.delay) : null],
+    [...params, opts.delay || null],
   ]
 }
 
@@ -229,7 +309,8 @@ export class PostgresBackendAdapter implements BackendAdapter {
   private readonly format = new FormatGuard(FORMAT)
   /** Set until the store has been checked. No other call may reach it before. */
   private connecting: Promise<void> | undefined
-  private formatTimer: ReturnType<typeof setInterval> | undefined
+  private roundTimer: ReturnType<typeof setInterval> | undefined
+  private readonly held = new HeldClaims()
   private readonly opts: PostgresAdapterOpts
 
   constructor(opts: PostgresAdapterOpts = {}) {
@@ -266,6 +347,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
     try {
       if (this.opts.skipSchemaSetup) {
         await this.checkFormat(pool)
+        await refuseEarlierLayout(pool)
         const { rows } = await pool.query<{ ready: boolean }>(`
           SELECT to_regclass('exyron_jobs') IS NOT NULL
              AND to_regclass('exyron_locks') IS NOT NULL
@@ -286,8 +368,11 @@ export class PostgresBackendAdapter implements BackendAdapter {
     if (this.pool !== pool) return // disconnected in the meantime
 
     this.format.accept()
-    this.formatTimer = setInterval(() => { void this.format.recheck(() => this.checkFormat(pool)) }, FORMAT_CHECK_INTERVAL)
-    this.formatTimer.unref?.()
+    this.roundTimer = setInterval(() => {
+      void this.held.confirm(async (...claims) => (await pool.query<{ id: string }>(CONFIRM_SQL, claims)).rows.map(row => row.id))
+      void this.format.recheck(() => this.checkFormat(pool))
+    }, FORMAT_CHECK_INTERVAL)
+    this.roundTimer.unref?.()
   }
 
   /** Throw if the format marker names another major version, and write it if there is none. */
@@ -307,6 +392,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
       await client.query(`SELECT pg_advisory_xact_lock(hashtext('exyron_schema'))`)
       const marker = await readMarker(client)
       this.format.check(marker)
+      await refuseEarlierLayout(client)
       await client.query(SCHEMA_SQL)
       if (marker === undefined) {
         const { major, minor } = this.format.version
@@ -330,7 +416,8 @@ export class PostgresBackendAdapter implements BackendAdapter {
     if (!pool) return
     this.pool = null
     this.connecting = undefined
-    clearInterval(this.formatTimer)
+    clearInterval(this.roundTimer)
+    this.held.clear()
 
     // end() waits for every query under way, which may never come back
     let timer: NodeJS.Timeout | undefined
@@ -362,6 +449,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
 
   async enqueueBulk(jobs: Job[]): Promise<string[]> {
     this.format.assertUsable()
+    for (const job of jobs) checkJob(job, '')
     const pool = this.getPool()
     const client = await pool.connect()
     try {
@@ -391,48 +479,22 @@ export class PostgresBackendAdapter implements BackendAdapter {
       this.format.assertUsable()
       await client.query('BEGIN')
 
-      const selectResult = await client.query<JobRow>(
-        `SELECT * FROM exyron_jobs
-         WHERE queue = $1
-           AND status = 'pending'
-           AND (run_at IS NULL OR run_at <= NOW())
-           AND NOT EXISTS (SELECT 1 FROM exyron_paused_queues WHERE queue = $1)
-         ORDER BY priority DESC, created_at ASC
-         LIMIT $2
-         FOR UPDATE SKIP LOCKED`,
-        [queue, count],
-      )
+      const { rows } = await client.query<JobRow>(CLAIM_SQL, [queue, count, new Date()])
 
       const results: DequeuedJob[] = []
-      const now = new Date()
-
-      for (const row of selectResult.rows) {
-        this.format.assertUsable()
-        const token = randomUUID()
-        await client.query(
-          `UPDATE exyron_jobs
-           SET status = 'active', started_at = $1, completion_token = $2
-           WHERE id = $3`,
-          [now, token, row.id],
-        )
-        let job: Job
+      for (const row of rows) {
+        const completionToken = row.completion_token!
         try {
-          job = deserializeJobRow(row)
+          results.push({ ...deserializeJobRow(row), completionToken })
         } catch (error) {
           this.format.assertUsable()
-          await client.query(...nackQuery(row.id, { deadLetter: true, reason: (error as Error).message, completionToken: token }))
-          continue
+          await client.query(...nackQuery(row.id, { deadLetter: true, reason: (error as Error).message, completionToken }))
         }
-        results.push({
-          ...job,
-          status: 'active',
-          startedAt: now,
-          completionToken: token,
-        })
       }
 
       this.format.assertUsable()
       await client.query('COMMIT')
+      this.held.add(results)
       return results
     } catch (err) {
       await client.query('ROLLBACK')
@@ -443,27 +505,47 @@ export class PostgresBackendAdapter implements BackendAdapter {
   }
 
   async ack(jobId: string, completionToken?: string, resultJson?: string): Promise<AckResult> {
-    const result = await this.getPool().query(ACK_SQL, [new Date(), resultJson ?? null, jobId, completionToken || null])
+    const pool = this.getPool()
+    this.held.letGo(jobId, completionToken)
+    const result = await pool.query(ACK_SQL, [new Date(), resultJson ?? null, jobId, completionToken || null])
     return { alreadyCompleted: result.rowCount === 0 }
   }
 
   async nack(jobId: string, opts?: NackOpts): Promise<boolean> {
     this.format.assertNack(opts)
-    const result = await this.getPool().query(...nackQuery(jobId, opts))
+    const pool = this.getPool()
+    this.held.letGoOnNack(jobId, opts)
+    const result = await pool.query(...nackQuery(jobId, opts))
     return result.rowCount !== 0
   }
 
   async returnJobs(jobs: DequeuedJob[], opts?: { countAttempt?: boolean }): Promise<string[]> {
-    // Only jobs this worker still holds, i.e. whose completion token matches
-    const result = await this.getPool().query<{ id: string }>(
-      `UPDATE exyron_jobs AS j
-       SET status = 'pending', started_at = NULL, completion_token = NULL, attempt = attempt + $3
-       FROM unnest($1::text[], $2::text[]) AS held (id, token)
-       WHERE j.id = held.id AND j.completion_token = held.token AND j.status = 'active'
-       RETURNING j.id`,
+    const pool = this.getPool()
+    for (const job of jobs) this.held.letGo(job.id, job.completionToken)
+    const result = await pool.query<{ id: string }>(
+      RETURN_SQL,
       [jobs.map(job => job.id), jobs.map(job => job.completionToken), opts?.countAttempt ? 1 : 0],
     )
     return result.rows.map(row => row.id)
+  }
+
+  /**
+   * Put back the jobs of processes that are gone: active jobs that no adapter has confirmed for
+   * `maxAgeMs`. Adapters confirm their jobs every 20 seconds, so a smaller `maxAgeMs` also takes
+   * jobs from processes that are alive.
+   */
+  async recoverStaleJobs(queue: string, maxAgeMs: number): Promise<string[]> {
+    checkQueue(queue)
+    const pool = this.getPool()
+    if (this.format.refused) return []
+    const client = await pool.connect()
+    try {
+      if (this.format.refused) return []
+      const result = await client.query<{ id: string }>(RECOVER_SQL, [queue, maxAgeMs])
+      return result.rows.map(row => row.id)
+    } finally {
+      client.release()
+    }
   }
 
   async pauseQueue(queue: string): Promise<boolean> {
@@ -589,6 +671,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
 
   async scheduleAt(job: Job, runAt: Date): Promise<string> {
     this.format.assertUsable()
+    checkJob(job, '')
     const scheduled = {
       ...job,
       status: 'scheduled' as const,
@@ -598,40 +681,21 @@ export class PostgresBackendAdapter implements BackendAdapter {
     return job.id
   }
 
-  async pollScheduled(now: Date, limit: number): Promise<Job[]> {
+  /** Goes by the clock of the database server. */
+  async pollScheduled(_now: Date, limit: number): Promise<Job[]> {
     const pool = this.getPool()
     if (this.format.refused) return []
     const client = await pool.connect()
     try {
       if (this.format.refused) return []
       await client.query('BEGIN')
-
-      const selectResult = await client.query<JobRow>(
-        `SELECT * FROM exyron_jobs
-         WHERE status = 'scheduled' AND run_at <= $1
-         ORDER BY run_at ASC
-         LIMIT $2
-         FOR UPDATE SKIP LOCKED`,
-        [now, limit],
-      )
-
-      const results: Job[] = []
-      for (const row of selectResult.rows) {
-        if (this.format.refused) break
-        await client.query(
-          `UPDATE exyron_jobs SET status = 'pending' WHERE id = $1`,
-          [row.id],
-        )
-        const job = deserializeJobRow(row, true)
-        results.push({ ...job, status: 'pending' })
-      }
-
+      const { rows } = await client.query<JobRow>(PROMOTE_SQL, [limit])
       if (this.format.refused) {
         await client.query('ROLLBACK')
         return []
       }
       await client.query('COMMIT')
-      return results
+      return rows.map(row => deserializeJobRow(row, true))
     } catch (err) {
       await client.query('ROLLBACK')
       throw err
@@ -707,11 +771,13 @@ export class PostgresBackendAdapter implements BackendAdapter {
           break
         }
         case 'ack': {
+          this.held.letGo(op.jobId, op.completionToken)
           const result = await client.query(ACK_SQL, [new Date(), null, op.jobId, op.completionToken || null])
           applied.push(result.rowCount !== 0)
           break
         }
         case 'nack': {
+          this.held.letGoOnNack(op.jobId, op.opts)
           const result = await client.query(...nackQuery(op.jobId, op.opts))
           applied.push(result.rowCount !== 0)
           break
@@ -726,7 +792,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
           if (upd.attempt !== undefined) { sets.push(`attempt = $${idx++}`); values.push(upd.attempt) }
           if (upd.result !== undefined) { sets.push(`result = $${idx++}`); values.push(JSON.stringify(upd.result)) }
           if (upd.error !== undefined) { sets.push(`error = $${idx++}::json`); values.push(JSON.stringify(upd.error)) }
-          if (upd.meta !== undefined) { sets.push(`meta = $${idx++}::jsonb`); values.push(JSON.stringify(upd.meta)) }
+          if (upd.meta !== undefined) { sets.push(`meta = $${idx++}::json`); values.push(JSON.stringify(upd.meta)) }
 
           if (sets.length > 0) {
             values.push(op.jobId)

@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { sqlite } from '../../backend-sqlite/src/index.js'
 import { Exyron, defineJob, ExyronError, PayloadValidationError } from '../src/index.js'
 import type { BackendAdapter, Job, StandardSchemaV1 } from '../src/index.js'
+import { gate } from './support/lifecycle-suite.js'
 
 const email = defineJob(
   'email.send',
@@ -55,6 +56,85 @@ describe('typed jobs', () => {
   })
 
   const stored = async (): Promise<Job[]> => (await backend.listJobs({})).data
+
+  describe.each(['single', 'bulk'])('%s enqueue admission', mode => {
+    it('refuses a typed add between a stopped startup and the next start in the same tick', async () => {
+      await q.stop()
+      q = new Exyron()
+      q.use(sqlite({ path: ':memory:' }))
+      backend = q.getExposed('backend') as unknown as BackendAdapter
+      vi.spyOn(backend, 'connect').mockRejectedValueOnce(new Error('no connection'))
+      const first = q.start()
+      const stopping = q.stop()
+      const adding = mode === 'single'
+        ? q.enqueue(count, { n: 1 })
+        : q.enqueueBulk([{ name: count, payload: { n: 1 } }])
+      const second = q.start()
+
+      await Promise.all([
+        expect(first).rejects.toThrow('no connection'),
+        expect(adding).rejects.toMatchObject({ code: 'NOT_STARTED' }),
+        stopping,
+        second,
+      ])
+      expect(validateCount).not.toHaveBeenCalled()
+      expect(await stored()).toEqual([])
+    })
+
+    it('keeps storage open for an admitted add while validation is pending', async () => {
+      const validation = gate()
+      const delayed = defineJob('delayed-validation', {
+        '~standard': {
+          version: 1,
+          vendor: 'test',
+          async validate() {
+            await validation.opened
+            return { value: { n: 1, runs: 1 } }
+          },
+        },
+      })
+      const enqueue = () => mode === 'single'
+        ? q.enqueue(delayed, { n: 1 }).then(id => [id])
+        : q.enqueueBulk([{ name: delayed, payload: { n: 1 } }])
+      const adding = enqueue()
+      const stopping = q.stop()
+      const outcome = Promise.allSettled([adding, stopping])
+      const stoppedEarly = await Promise.race([
+        stopping.then(() => true),
+        new Promise<false>(resolve => setTimeout(() => resolve(false), 25)),
+      ])
+      validation.open()
+      const [added, stopped] = await outcome
+      expect(stoppedEarly).toBe(false)
+      expect(added).toMatchObject({ status: 'fulfilled', value: [expect.any(String)] })
+      expect(stopped).toMatchObject({ status: 'fulfilled', value: { errors: [] } })
+    })
+  })
+
+  it('drains only the enqueues admitted by the storage session being stopped', async () => {
+    await q.stop()
+    q = new Exyron()
+    q.use(sqlite({ path: ':memory:' }))
+    backend = q.getExposed('backend') as unknown as BackendAdapter
+    const connected = gate()
+    const connect = backend.connect.bind(backend)
+    vi.spyOn(backend, 'connect').mockImplementationOnce(async () => {
+      await connected.opened
+      await connect()
+    })
+
+    const starting = q.start()
+    const early = q.enqueue(count, { n: 1 })
+    const stopping = q.stop()
+    const next = q.start()
+    const late = q.enqueueBulk([{ name: count, payload: { n: 2 } }])
+    connected.open()
+
+    const [earlyId, stop, [lateId]] = await Promise.all([early, stopping, late, starting, next])
+    expect(stop.errors).toEqual([])
+    expect(earlyId).not.toBe(lateId)
+    expect(await stored()).toMatchObject([{ id: lateId, payload: { n: 2, runs: 1 } }])
+  }, 10_000)
 
   describe('defineJob', () => {
     it('rejects an empty name and a schema that is not a Standard Schema', () => {

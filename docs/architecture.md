@@ -76,6 +76,8 @@ Plugins declare their dependencies via `depends` and `provides`:
 }
 ```
 
+A storage plugin must declare `provides: 'backend'` so `q.stop()` can wait for admitted enqueues before the plugin disconnects storage.
+
 The registry uses Kahn's algorithm (topological sort) to determine start order. If a dependency is missing, a `DependencyError` is thrown with an actionable message. Circular dependencies are detected and reported.
 
 ### Exposing APIs
@@ -282,7 +284,7 @@ interface BackendAdapter {
   listJobs(filter: JobFilter): Promise<PaginatedResult<Job>>
 
   scheduleAt(job: Job, runAt: Date): Promise<string>
-  pollScheduled(now: Date, limit: number): Promise<Job[]>
+  pollScheduled(now: Date, limit: number): Promise<Job[]>  // Redis and Postgres ignore now
 
   acquireLock(key: string, ttlMs: number, token: string): Promise<boolean>
   releaseLock(key: string, token: string): Promise<void>
@@ -352,7 +354,7 @@ The worker maintains a local buffer of pre-fetched jobs. When the backend return
 
 Jobs have six statuses:
 - **pending** -- Ready to be dequeued and processed.
-- **scheduled** -- Has a future `runAt` timestamp. The scheduler plugin polls and promotes to pending.
+- **scheduled** -- Has a future `runAt` timestamp. Whatever fetches jobs, or the scheduler plugin, makes it pending once it is due.
 - **active** -- Currently being processed by a handler.
 - **completed** -- Handler returned successfully.
 - **failed** -- Handler threw an error (transient state before retry or dead letter).

@@ -180,6 +180,10 @@ export interface BackendAdapter {
   listJobs(filter: JobFilter): Promise<PaginatedResult<Job>>
 
   scheduleAt(job: Job, runAt: Date): Promise<string>
+  /**
+   * Promotes the jobs that are due. `now` is the caller's clock, never a time in the future: a store
+   * without a clock of its own goes by it, and one that has a clock (Redis, Postgres) ignores it.
+   */
   pollScheduled(now: Date, limit: number): Promise<Job[]>
 
   /**
@@ -354,6 +358,7 @@ export interface Kernel {
 export interface ExyronPlugin {
   name: string
   version: string
+  /** Storage plugins must declare `provides: 'backend'` so `stop()` can drain admitted enqueues before the plugin disconnects storage. */
   provides?: string | string[]
   depends?: string[]
   init(kernel: Kernel): void

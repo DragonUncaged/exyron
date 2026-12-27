@@ -29,9 +29,17 @@ await q.start()
 | `path` | `string` | *required* | SQLite database file path. Use `':memory:'` for in-memory databases. |
 | `skipSchemaSetup` | `boolean` | `false` | Require an existing Exyron schema and skip schema setup on connect. |
 
+## Tables
+
+Every table is called `exyron_` and something, and every index `idx_exyron_` and something, so the file can also hold the tables of your application.
+
+## Jobs of a Dead Process
+
+The adapter confirms the jobs it holds every 20 seconds, in the column `confirmed_at`, and workers put back those that nobody has confirmed for 60 seconds. See [Jobs of a Dead Process](../../docs/plugins/backends.md#jobs-of-a-dead-process).
+
 ## Pausing
 
-Paused queues are kept in the `paused_queues` table, which `q.start()` adds to existing databases. See [Shutdown and Pausing](../../docs/deployment.md#shutdown-and-pausing).
+Paused queues are kept in the `exyron_paused_queues` table. See [Shutdown and Pausing](../../docs/deployment.md#shutdown-and-pausing).
 
 ## When to Use
 

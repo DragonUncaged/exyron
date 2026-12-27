@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { Pool } from 'pg'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
-import { POSTGRES_REFUSAL_CODES, POSTGRES_ROW, fromVector, play, postgresRow, settle, toVector } from '../../../spec/vectors.mjs'
+import { POSTGRES_BIGINT, POSTGRES_REFUSAL_CODES, POSTGRES_ROW, fromVector, play, postgresRow, settle, toVector } from '../../../spec/vectors.mjs'
 import { PostgresBackendAdapter, deserializeJobRow, serializeJobParams } from '../src/adapter.js'
 import { SCHEMA_SQL } from '../src/schema.js'
 
@@ -23,9 +23,10 @@ describe('Postgres: the storage format in spec/', () => {
   })
 
   it.each(vectors.filter(({ job, steps }) => steps.length === 1 && job.status === 'pending'))('writes: $name', ({ job, stored }) => {
-    // The parameters follow the columns, except for the token, which a new job does not have
-    const { completion_token: token, ...row } = postgresRow(stored.postgres)
-    expect(token).toBeNull()
+    // The parameters follow the columns, except for what a new job does not have and what Postgres fills in
+    const { completion_token: token, confirmed_at: confirmed, seq, ...row } = postgresRow(stored.postgres)
+    expect([token, confirmed]).toEqual([null, null])
+    for (const column of POSTGRES_BIGINT) if (row[column] !== null) row[column] = Number(row[column])
     const params = serializeJobParams(fromVector(job))
     const columns = Object.keys(row)
     expect(params).toHaveLength(columns.length)

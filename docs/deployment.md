@@ -318,7 +318,7 @@ const result = await q.stop({ timeout: 10_000 }) // milliseconds; default 25_000
 
 The default of 25 seconds fits inside the 30 seconds Kubernetes allows. Docker allows only 10, so lower the limit there or raise `--stop-timeout`. `timeout: Infinity` waits for as long as the handlers take.
 
-Each stop call measures its handler deadline from the time of that call. Outstanding fetches get a separate storage grace period of up to five seconds. If a fetch exceeds those five seconds, `stop()` reports `STORAGE_TIMEOUT` in `errors`. If the fetch answers after storage disconnects, its jobs stay active until the same process starts again and returns them or until stale-job recovery returns them on a backend that supports it, such as Redis, where a worker puts back the jobs that no process has confirmed holding for 60 seconds. If startup is still underway, shutdown gives it up to five seconds before proceeding.
+Each stop call measures its handler deadline from the time of that call. Outstanding fetches get a separate storage grace period of up to five seconds. If a fetch exceeds those five seconds, `stop()` reports `STORAGE_TIMEOUT` in `errors`. If the fetch answers after storage disconnects, its jobs stay active until the same process starts again and returns them, or until a worker of the queue puts them back because no process has confirmed holding them for 60 seconds. If startup is still underway, shutdown gives it up to five seconds before proceeding.
 
 When the handler deadline passes, jobs still running go back to the queue and use up one attempt. Jobs that were fetched or are waiting in process middleware keep their attempts, and their handlers cannot start after the jobs are returned. Exyron ignores a late handler's outcome. SQLite, Redis, and Postgres also check the original completion token when applying a handler's `ctx.updateJob()` call. Use `ctx.signal` to interrupt work when Exyron returns the job. A handler that runs past its job's own [`timeout`](getting-started.md#job-timeouts) is left behind in the same way, whether or not the queue is stopping.
 
@@ -328,9 +328,11 @@ q.handle('report.build', async (ctx) => {
 })
 ```
 
-`stop()` resolves even when the storage is failing, though a storage that does not answer at all can add about 10 seconds to the limit, plus the time its plugins take to stop. Jobs it could not update are counted in `stranded` and stay marked active until stale-job recovery, which the Redis backend has. The reasons are in `errors`.
+`stop()` resolves even when the storage is failing, though a storage that does not answer at all can add about 10 seconds to the limit, plus the time its plugins take to stop. Jobs it could not update are counted in `stranded` and stay marked active until a worker [recovers them](plugins/backends.md#jobs-of-a-dead-process). The reasons are in `errors`.
 
 Each plugin's `stop` and `destroy` hook gets five seconds. If a hook takes longer, `stop()` records a `PLUGIN_STOP_TIMEOUT` error and moves on, and the storage may disconnect before that plugin is done. A plugin that has to flush for longer should flush as it goes, or start on the `kernel:stopping` event.
+
+The queue accepts enqueues while workers finish their jobs. Once `stop()` begins waiting for admitted enqueues, it refuses new ones with `NOT_STARTED`. It gives earlier enqueues up to five seconds to finish, including payload validation, before disconnecting storage. If that wait expires, `stop()` reports `STORAGE_TIMEOUT` in `errors` and proceeds to disconnect. An admitted enqueue that reaches storage after this timeout fails while the queue is stopped, or stores the job and returns its ID if the same queue instance has started again.
 
 During the drain, HTTP and gRPC fetches return an empty job list. `stop()` does not wait for jobs held by HTTP or gRPC workers. The server may refuse their acknowledgements and negative acknowledgements after the plugins stop. Outside a drain, job storage failures emit `job:storage-error` with `jobId`, `queue`, and `error`. A worker that cannot fetch jobs, for example because its database user lacks a permission, emits `queue:fetch-error` with `queue` and `error` for each failed attempt and tries again after a second.
 
@@ -377,6 +379,18 @@ What to do:
 - **The store holds the higher version.** Run a version of Exyron that uses that format, and restart every process that shares the store.
 - **The store holds the lower version.** Do not start this version on it yet: run the version that filled the store, or use an empty store.
 - **The marker cannot be read.** Something other than Exyron wrote to it. Check that the address, database, schema and key prefix are the ones you mean before you touch it. The marker is the key `<prefix>:format` on Redis and the table `exyron_meta` on Postgres and SQLite.
+
+Postgres and SQLite report the same code for a jobs table that an earlier version of Exyron made, and leave it as it is:
+
+```
+[FORMAT_MISMATCH] The table "exyron_jobs" in the schema "public" was made by an earlier version of Exyron, and this version cannot use it. Let the earlier version finish its jobs and drop the table, or use another database, or a search path without that schema
+```
+
+On Postgres this is the table that the search path leads to, in whichever schema it is. With `app, public` and an old table in `public`, leave `public` out, at least until the new tables are in `app`. On SQLite the table is called `jobs`, and it is refused if it has the columns `completion_token`, `parent_job_id` and `backoff_jitter`, even when empty. A table `jobs` of your own application is left alone.
+
+Stop adding jobs and let the earlier version empty its queues. **Stop every program of the earlier version before the first program of this version opens the store.** Copy any finished jobs you want to keep, then drop the old jobs table or use an empty store.
+
+If the versions run together, SQLite gives each its own jobs table and neither sees the other's jobs. Once the earlier program creates its table, the next program of this version that connects will refuse the file. On Postgres the earlier program can claim a job without recording a confirmation. Recovery can then miss the job entirely or reclaim it too early if a previous attempt left a confirmation time.
 
 Do not edit or delete the marker to get past the error: an older program would then write to data it does not understand.
 

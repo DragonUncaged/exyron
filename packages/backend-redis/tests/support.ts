@@ -107,8 +107,8 @@ export function testArea() {
   return {
     prefix,
     raw,
-    async adapter(): Promise<RedisBackendAdapter> {
-      const adapter = new RedisBackendAdapter({ url: REDIS_URL, keyPrefix: prefix })
+    async adapter(url = REDIS_URL): Promise<RedisBackendAdapter> {
+      const adapter = new RedisBackendAdapter({ url, keyPrefix: prefix })
       adapters.push(adapter)
       await adapter.connect()
       return adapter
@@ -117,7 +117,7 @@ export function testArea() {
       const { blockingName } = adapter as unknown as { blockingName: string }
       await until(async () => {
         const clients = String(await raw.client('LIST')).split('\n')
-        return clients.some(line => line.includes(`name=${blockingName} `) && line.includes('cmd=brpoplpush'))
+        return clients.some(line => line.includes(`name=${blockingName} `) && / flags=\S*b\S* /.test(line) && line.includes('cmd=brpoplpush'))
       }, 'the worker is blocked in Redis')
     },
     async close(): Promise<void> {

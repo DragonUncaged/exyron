@@ -92,7 +92,7 @@ describe('PostgresBackendAdapter – serialization (always runs)', () => {
       id: 'row-1',
       queue: 'q1',
       name: 'n1',
-      payload: { x: 1 },          // pg returns JSONB as parsed object
+      payload: { x: 1 },          // pg returns JSON as parsed object
       status: 'pending',
       priority: 5,
       tenant_id: 'tenant-x',
@@ -115,7 +115,7 @@ describe('PostgresBackendAdapter – serialization (always runs)', () => {
       deadline: null,
       result: null,
       error: null,
-      meta: { key: 'val' },       // pg returns JSONB as parsed object
+      meta: { key: 'val' },       // pg returns JSON as parsed object
       completion_token: null,
       created_at: now,
       started_at: null,
@@ -177,7 +177,7 @@ describe('PostgresBackendAdapter – serialization (always runs)', () => {
     expect(job.backoff).toBe('exponential')
   })
 
-  it('deserializeJobRow parses error JSONB as JobError', () => {
+  it('deserializeJobRow parses error JSON as JobError', () => {
     const errorObj = { message: 'something broke', retryable: false }
     const row = {
       id: 'y',
@@ -205,7 +205,7 @@ describe('PostgresBackendAdapter – serialization (always runs)', () => {
       cron: null,
       deadline: null,
       result: null,
-      error: errorObj,  // pg returns JSONB as parsed object
+      error: errorObj,  // pg returns JSON as parsed object
       meta: {},
       completion_token: null,
       created_at: new Date(),
@@ -815,7 +815,7 @@ describe.skipIf(!POSTGRES_URL)('PostgresBackendAdapter – real Postgres', () =>
   })
 
   // 31. Deserialization: dates as Date objects
-  it('deserializes dates as Date objects and payload as parsed JSONB', async () => {
+  it('deserializes dates as Date objects and payload as parsed JSON', async () => {
     const now = new Date()
     const job = makeJob({
       payload: { nested: { array: [1, 2, 3], bool: true } },

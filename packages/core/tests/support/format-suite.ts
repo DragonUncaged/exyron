@@ -356,6 +356,7 @@ export function describeFormat(
       it('once changed, leaves an open store only reads and the outcomes of its own jobs', async () => {
         const adapter = await connect()
         await fill(adapter)
+        await adapter.scheduleAt(createJob('work', {}), new Date(Date.now() - 1000))
         await adapter.enqueueBulk(Array.from({ length: 5 }, (_, i) => createJob('work', i, { priority: 9 })))
         const [acked, fetched, nacked, returned, updated] = await adapter.dequeue('work', 5) as [DequeuedJob, DequeuedJob, DequeuedJob, DequeuedJob, DequeuedJob]
         await adapter.pauseQueue!('paused')
@@ -380,9 +381,9 @@ export function describeFormat(
         ]
         for (const call of refused) await expect(call(), String(call)).rejects.toEqual(mismatch)
         // These are run by timers, which must not see an error: they do nothing
-        expect(await adapter.pollScheduled(new Date(Date.now() + 120_000), 10)).toEqual([])
+        expect(await adapter.pollScheduled(new Date(), 10)).toEqual([])
         expect(await adapter.acquireLock('leader', 1000, 'token')).toBe(false)
-        if (adapter.recoverStaleJobs) expect(await adapter.recoverStaleJobs('work', 0)).toEqual([])
+        expect(await adapter.recoverStaleJobs!('work', 0)).toEqual([])
         expect(await store.dump()).toEqual(before)
 
         expect(await adapter.ack(acked.id, acked.completionToken)).toEqual({ alreadyCompleted: false })
@@ -394,6 +395,22 @@ export function describeFormat(
         expect(await adapter.nack(nacked.id, { reason: 'no', completionToken: nacked.completionToken })).toBe(true)
         expect(await adapter.returnJobs!([returned])).toEqual([returned.id])
         expect(await adapter.atomic([{ type: 'nack', jobId: updated.id, opts: { deadLetter: true, completionToken: updated.completionToken } }])).toEqual([true])
+      })
+
+      it('once changed, still lets it confirm the jobs it holds', async () => {
+        const adapter = await connect()
+        await adapter.enqueueBulk([createJob('work', {}), createJob('work', {})])
+        const held = await adapter.dequeue('work', 2)
+        await store.setMarker(other)
+        await turn(adapter)
+        await new Promise(resolve => setTimeout(resolve, 600))
+        vi.advanceTimersByTime(FORMAT_CHECK_INTERVAL)
+        await new Promise(resolve => setTimeout(resolve, 100))
+
+        await store.setMarker(version)
+        const later = await connect()
+        expect(await later.recoverStaleJobs!('work', 500)).toEqual([])
+        expect((await later.recoverStaleJobs!('work', 0)).sort()).toEqual(held.map(job => job.id).sort())
       })
 
       it('counts as another version when it can no longer be read', async () => {
