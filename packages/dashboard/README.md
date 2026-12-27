@@ -21,15 +21,21 @@ q.use(dashboard({
 }))
 
 await q.start()
+
+// q.start() does not open the port. Start the server yourself:
+const dash = q.getExposed('dashboard') as { start(): Promise<unknown> }
+await dash.start()
 // Dashboard at http://localhost:3001
 ```
+
+`q.stop()` closes the server.
 
 ## Configuration
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
-| `port` | `number` | - | HTTP server port |
-| `auth.type` | `'basic' \| 'bearer'` | - | Authentication type |
+| `port` | `number` | `9999` | HTTP server port |
+| `auth.type` | `'basic' \| 'bearer'` | - | Authentication type. Without `auth`, anyone who can reach the port can use the dashboard |
 | `auth.credentials` | `string` | - | Secret token or `user:password` |
 
 **Depends on:** `backend`

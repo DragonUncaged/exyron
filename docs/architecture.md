@@ -1,6 +1,6 @@
 # Architecture
 
-Exyron follows a **micro-kernel** architecture. The core kernel is ~500 lines of TypeScript and provides four services: a plugin registry, an event bus, a middleware pipeline, and a backend adapter abstraction. All features are delivered through plugins.
+Exyron follows a **micro-kernel** architecture. The core package, `@exyron/core`, has a plugin registry, an event bus, a middleware pipeline and one interface for all stores. It also runs the workers, retries, time limits and dead letters. Everything else is a plugin, the stores included.
 
 ## Micro-Kernel Design
 
@@ -26,8 +26,9 @@ The kernel's responsibilities:
 2. Route jobs through the middleware pipeline
 3. Delegate storage to whichever backend plugin is installed
 4. Emit events so plugins can react to lifecycle transitions
+5. Decide what happens to a job that failed: run it again after its backoff, or dead-letter it
 
-The kernel does NOT contain business logic for retries, scheduling, rate limiting, or workflows. All of that lives in plugins.
+Scheduling, rate limiting and workflows are not in the kernel. They are plugins.
 
 ## Plugin System
 
@@ -324,12 +325,10 @@ The worker automatically selects the right dequeue strategy based on the backend
 
 ### ackAndFetch Fusion
 
-When a handler completes successfully, Exyron uses the backend's `ackAndFetch()` method (when available) to ack the current job AND dequeue the next job in a single Lua script call. This reduces per-job Redis round-trips from 3 to 2:
+When a handler completes successfully, Exyron uses the backend's `ackAndFetch()` method (when available) to ack the current job AND dequeue the next job in a single Lua script call. Only the Redis store has this method. While jobs are waiting, it saves up to one call per job:
 
-- Without fusion: `dequeue` + `ack` + `dequeue` (3 calls per job)
-- With fusion: `dequeue` + `ackAndFetch` (2 calls per job)
-
-This is similar to BullMQ's `moveToFinished` optimization and is a key driver of Exyron's throughput advantage.
+- Without it: `dequeue`, `ack`, `dequeue`, `ack` for two jobs
+- With it: `dequeue`, `ackAndFetch`, `ackAndFetch` for two jobs, and the last call already brings the third
 
 ### Job Buffer
 
