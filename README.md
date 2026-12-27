@@ -1,22 +1,53 @@
 # Exyron
 
-> A distributed job queue for Node.js, built as a small kernel where everything else is a plugin.
+A job queue for Node.js and TypeScript that starts with a file and no server. When SQLite is no longer enough, change one line and the same code runs on Redis or Postgres.
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-## Why Exyron?
+```typescript
+import { Exyron, defineJob } from '@exyron/core'
+import { sqlite } from '@exyron/backend-sqlite'
+import { z } from 'zod'
 
-- **Zero-infra start** -- The SQLite backend runs in your process. No Redis, no Docker.
-- **Everything is a plugin** -- Use only what you need. The kernel is ~500 lines.
-- **Scales with you** -- Start with SQLite, graduate to Redis/Postgres without rewriting code.
-- **Production-grade performance** -- Competitive with BullMQ on Redis. Benchmark suite included — run it yourself.
-- **Built for SaaS** -- Multi-tenant fair scheduling, per-tenant rate limits, noisy-neighbor protection.
-- **Workflow orchestration** -- DAG workflows with conditional branching and Saga compensation.
-- **Enterprise-ready** -- Circuit breakers, adaptive backpressure, exactly-once delivery, audit logs.
+const sendEmail = defineJob(
+  'email.send',
+  z.object({ to: z.string().email(), subject: z.string().default('Hello') }),
+  { maxRetries: 5 },
+)
 
-## Quick Start
+const q = new Exyron()
+q.use(sqlite({ path: './jobs.db' }))
 
-The `@exyron` packages are not published to npm, so clone and build the repository, then add them to an app inside the workspace:
+q.handle(sendEmail, async (ctx) => {
+  const { to, subject } = ctx.job.payload // typed by the schema
+  console.log(`Sending "${subject}" to ${to}`)
+})
+
+await q.start()
+q.startWorker('email.send', { concurrency: 10 })
+q.stopOnSignals({ onStopped: () => process.exit(0) })
+
+await q.enqueue(sendEmail, { to: 'alice@example.com' })
+```
+
+A wrong payload, such as `{ to: 42 }`, does not compile. If one arrives at run time, `enqueue` throws and stores nothing.
+
+> Exyron is at version 0.1.0 and not on npm yet. You build it from source, and the API can still change.
+
+## What the core gives you
+
+- **Typed jobs.** One definition holds the name, the payload schema and the default options. Any [Standard Schema](https://standardschema.dev) library works, such as zod, valibot or arktype.
+- **Retries.** A failed job runs again with a fixed, linear or exponential delay. After its last retry it goes to the dead letter queue, where you can list and replay it.
+- **Time limits.** A handler has 30 seconds unless you say otherwise. `ctx.signal` aborts when the time is up, so you can pass it to `fetch` and stop waiting.
+- **Crash recovery.** If a process dies, its jobs are back in the queue within 90 seconds, on every store. A running worker on that queue does this, no plugin needed.
+- **A clean stop.** On SIGTERM, running jobs get up to 25 seconds to finish. Everything else goes back to the queue for another worker.
+- **Pausing.** Pause one queue from any process and every worker on it stops taking jobs until you resume it.
+
+Exyron runs a job at least once. After a crash or a timeout, a job can run a second time, so write handlers that can safely repeat.
+
+## Get started
+
+You need Node.js 20 or later and pnpm.
 
 ```bash
 git clone https://github.com/DragonUncaged/exyron.git
@@ -25,209 +56,142 @@ cd exyron && pnpm install && pnpm build
 mkdir examples/my-app && cd examples/my-app
 npm init -y && npm pkg set type=module
 pnpm add --workspace @exyron/core @exyron/backend-sqlite
+pnpm add zod
 ```
 
-```typescript
-import { Exyron } from '@exyron/core'
-import { sqlite } from '@exyron/backend-sqlite'
-
-const q = new Exyron()
-q.use(sqlite({ path: ':memory:' }))
-
-// Register a handler
-q.handle('email.send', async (ctx) => {
-  const { to, subject, body } = ctx.job.payload as any
-  await sendEmail(to, subject, body)
-  return { sent: true }
-})
-
-// Start the queue
-await q.start()
-
-// Enqueue a job
-const jobId = await q.enqueue('email.send', {
-  to: 'user@example.com',
-  subject: 'Welcome',
-  body: 'Hello from Exyron!',
-})
-
-// Option A: Process one job at a time (simple / testing)
-await q.processNext('email.send')
-
-// Option B: Start a continuous worker pool (production)
-q.startWorker('email.send', { concurrency: 10 })
-
-// Stop the queue (also stops all workers)
-await q.stop()
-```
-
-## Features at a Glance
-
-| Feature | Plugin | Description |
-|---------|--------|-------------|
-| SQLite Backend | `@exyron/backend-sqlite` | Zero-config embedded storage |
-| Redis Backend | `@exyron/backend-redis` | High-throughput production backend |
-| Postgres Backend | `@exyron/backend-postgres` | ACID-compliant relational backend |
-| Scheduling | `@exyron/plugin-scheduler` | Delayed jobs, cron scheduling |
-| Deadline Priority | `@exyron/plugin-deadline-priority` | Dynamic priority boosting near deadlines |
-| Workflows | `@exyron/plugin-workflows` | DAG-based workflow orchestration |
-| Saga Compensation | `@exyron/plugin-saga` | Automatic rollback on workflow failure |
-| Multi-Tenancy | `@exyron/plugin-tenancy` | Per-tenant rate limits and fair scheduling |
-| Circuit Breaker | `@exyron/plugin-circuit-breaker` | Protect downstream services |
-| Backpressure | `@exyron/plugin-backpressure` | Adaptive load shedding |
-| Exactly-Once | `@exyron/plugin-exactly-once` | Idempotency key deduplication |
-| Crash Recovery | `@exyron/plugin-crash-recovery` | Recovery of orphaned jobs from a log as soon as the process restarts. Without it, the storage puts them back within 90 seconds |
-| OTel Tracing | `@exyron/plugin-otel-tracing` | OpenTelemetry distributed tracing |
-| Metrics | `@exyron/plugin-metrics` | Prometheus metrics (prom-client) |
-| Audit Log | `@exyron/plugin-audit-log` | Tamper-evident hash-chained audit trail |
-| Dashboard | `@exyron/dashboard` | Web UI for monitoring and management |
-| Schema Versioning | `@exyron/plugin-schema-versioning` | Payload migration and Zod validation |
-| gRPC Workers | `@exyron/plugin-grpc-workers` | Distribute work to remote gRPC workers |
-| HTTP Workers | `@exyron/plugin-http-workers` | Distribute work to remote HTTP workers |
-| Chaos Testing | `@exyron/plugin-chaos` | Inject failures for resilience testing |
-| Offline Sync | `@exyron/plugin-offline-sync` | Local-first with background sync |
-| Job Fusion | `@exyron/plugin-job-fusion` | Batch similar jobs into one |
-| CLI | `@exyron/cli` | Inspect queues and jobs, retry failed jobs and replay dead letters from the command line |
-
-## Benchmark Results
-
-Exyron ships with a comprehensive benchmark suite so you can measure performance in YOUR environment:
+Save the code from the top of this page as `app.ts` and run it:
 
 ```bash
-git clone https://github.com/DragonUncaged/exyron.git
-cd exyron && pnpm install && pnpm build
-
-# Throughput benchmark (needs Redis)
-npx tsx benchmarks/_perf.ts
-
-# Feature-by-feature comparison vs BullMQ
-npx tsx benchmarks/feature-comparison.ts
-
-# 10-battle reliability test
-npx tsx benchmarks/battle-test.ts
-
-# k6 load test (needs k6 installed)
-npx tsx benchmarks/k6/exyron-server.ts    # terminal 1
-k6 run benchmarks/k6/load-test.js         # terminal 2
+npx tsx app.ts
 ```
 
-Key architectural advantages over BullMQ:
-- **Fused `ackAndFetch`** — ack + dequeue in one Redis call (2 round-trips vs 3)
-- **Hybrid list + sorted set** — O(1) dequeue for priority=0 jobs
-- **Hash field packing** — 13 fields vs 30 per HGETALL
-- **10 features BullMQ doesn't have** — workflows, saga, tenancy, fusion, chaos testing, etc.
+[Getting started](docs/getting-started.md) goes on from there. The [examples](examples/README.md) folder has 18 numbered programs that need no server.
 
-## Architecture
+## Choose a store
 
-```
-                        +-----------------------+
-                        |        Exyron         |
-                        |      (Kernel)         |
-                        +-----------+-----------+
-                                    |
-                  +-----------------+-----------------+
-                  |                 |                 |
-           +------+------+  +------+------+  +------+------+
-           | Event Bus   |  | Middleware   |  | Plugin      |
-           | (wildcards) |  | Pipeline     |  | Registry    |
-           +------+------+  +------+------+  +------+------+
-                  |                 |                 |
-                  |     +-----------+-----------+     |
-                  |     |  Lifecycle Phases     |     |
-                  |     |  guard -> validate -> |     |
-                  |     |  transform -> observe |     |
-                  |     |  -> execute -> final  |     |
-                  |     +-----------+-----------+     |
-                  |                 |                 |
-     +------------+-----------------+-----------------+-----------+
-     |            |            |            |            |        |
-  +--+---+   +---+---+   +---+---+   +---+---+   +---+---+  +--+---+
-  |SQLite|   |Redis  |   |Sched- |   |Work-  |   |Tenant |  | ...  |
-  |Back- |   |Back-  |   |uler   |   |flows  |   |cy     |  |Plug- |
-  |end   |   |end    |   |       |   |       |   |       |  |ins   |
-  +------+   +-------+   +-------+   +-------+   +-------+  +------+
-```
+| Store | Use it for | Keep in mind |
+|-------|------------|--------------|
+| SQLite | Development, tests, an app on one machine | Processes can share the file, but only one writes at a time |
+| Redis | Many workers and many jobs | You run a Redis server |
+| Postgres | Apps that already have Postgres, and jobs you want to query with SQL | A worker polls for new jobs instead of being woken up |
 
-The kernel provides four core services:
-
-1. **Plugin Registry** -- Dependency resolution (topological sort), lifecycle management (init/start/stop/destroy).
-2. **Event Bus** -- Pub/sub with wildcard support (`job:*` matches `job:completed`, `job:failed`, etc.).
-3. **Middleware Pipeline** -- Ordered execution across 6 phases: `guard`, `validate`, `transform`, `observe`, `execute`, `finalize`.
-4. **Backend Adapter** -- Pluggable storage with a unified interface (enqueue, dequeue, ack/nack, scheduling, locking).
-
-## Presets
-
-Exyron ships with three presets that list recommended plugin combinations.
-
-### Lite -- Get started fast
+Only this line changes:
 
 ```typescript
-const { queue, config } = Exyron.from('lite')
-// config.plugins: ['backend-sqlite', 'scheduler', 'crash-recovery']
-
-queue
-  .use(sqlite({ path: './jobs.db' }))
-  .use(scheduler())
-  .use(crashRecovery())
+q.use(sqlite({ path: './jobs.db' }))
+q.use(redis({ url: process.env.REDIS_URL }))
+q.use(postgres({ connectionString: process.env.DATABASE_URL }))
 ```
 
-### SaaS -- Multi-tenant applications
+Switching stores does not move the jobs that are already waiting. Let the old store run empty first.
+
+## Everyday tasks
 
 ```typescript
-const { queue, config } = Exyron.from('saas')
-// config.plugins: ['backend-redis', 'tenancy', 'workflows', 'saga',
-//   'circuit-breaker', 'backpressure', 'dashboard', 'metrics']
+// Run in 30 minutes
+await q.enqueue('report.build', { month: 'May' }, {
+  runAt: new Date(Date.now() + 30 * 60_000),
+})
 
-queue
-  .use(redis({ host: 'localhost' }))
-  .use(tenancy({ tiers: { free: { ... }, pro: { ... } }, ... }))
-  .use(workflows())
-  .use(saga())
-  .use(circuitBreaker({ breakers: { ... } }))
-  .use(backpressure({ signals: { ... } }))
-  .use(dashboard({ port: 3001 }))
-  .use(metrics())
+// Run every day at 2:00, with @exyron/plugin-scheduler installed
+await q.enqueue('cleanup', {}, { cron: '0 2 * * *' })
+
+// Run before other waiting jobs, and allow five minutes
+await q.enqueue('invoice.create', { id: 7 }, { priority: 10, timeout: 5 * 60_000 })
+
+// Store many jobs in one step
+await q.enqueueBulk([
+  { name: 'email.send', payload: { to: 'alice@example.com' } },
+  { name: 'email.send', payload: { to: 'bob@example.com' } },
+])
+
+// Look at jobs that failed for good, and run them again
+const dead = await q.deadLetter.list({ queue: 'email.send' })
+await q.deadLetter.replayAll({ queue: 'email.send' })
+
+// Hold a queue, in every process that shares the store
+await q.pause('email.send')
+await q.resume('email.send')
 ```
 
-### Enterprise -- Full-featured deployment
+A job goes to the queue named after it, unless you set `queue`.
 
-```typescript
-const { queue, config } = Exyron.from('enterprise')
-// config.plugins: ['backend-postgres', 'tenancy', 'workflows', 'saga',
-//   'exactly-once', 'audit-log', 'otel-tracing', 'schema-versioning',
-//   'circuit-breaker', 'backpressure', 'dashboard', 'metrics']
+## Look inside from the terminal
+
+The command-line tool reads the store directly, so your app does not have to be running.
+
+```console
+$ export EXYRON_STORE=./queue.db
+$ exyron queues
+QUEUE    PENDING  SCHEDULED  ACTIVE  COMPLETED  FAILED  DEAD  PAUSED
+emails         5          2       1          3       1     3  no
+imports        2          0       0          0       0  1030  no
+reports        1          0       0          1       0     0  yes
 ```
+
+It can also show one job, retry failed jobs and replay dead ones. `--dry-run` shows what would change, and `--json` prints output for scripts. Until the package is on npm, `exyron` stands for `node packages/cli/dist/index.js`. The [tool guide](docs/cli.md) has every command.
+
+## Plugins
+
+The core stays small, and you add the rest with `q.use()`. These plugins do their job today:
+
+| Plugin | What it does |
+|--------|--------------|
+| `plugin-scheduler` | Runs jobs on a cron schedule and starts delayed jobs on time |
+| `plugin-workflows` | Runs steps that depend on each other, with branches and conditions |
+| `plugin-saga` | Undoes the finished steps, last one first, when a workflow fails |
+| `plugin-tenancy` | Limits how many jobs each customer can add in a time window |
+| `plugin-exactly-once` | Skips a job if one with the same idempotency key was added recently |
+| `plugin-circuit-breaker` | Stops calling a failing service for a while |
+| `plugin-job-fusion` | Combines many similar jobs into one |
+| `plugin-schema-versioning` | Upgrades old payloads to a newer zod schema |
+| `plugin-crash-recovery` | Puts back the jobs of a crashed process when it restarts, instead of after 90 seconds |
+| `plugin-http-workers` | Hands jobs to workers in any language over HTTP. The worker decides whether a failed job runs again |
+| `plugin-metrics` | Counts and times jobs for Prometheus |
+| `dashboard` | Shows queues and jobs on a web page, once you [start its server](docs/plugins/observability.md#dashboard). The page does not work with `auth` turned on yet, so keep it on a private network |
+
+Most of them keep their state in the memory of one process. That covers workflow progress, customer limits, idempotency keys and jobs waiting to be combined. A restart clears it, and a second process does not see it.
+
+These are early, and do less than their names suggest:
+
+| Plugin | What it does so far |
+|--------|---------------------|
+| `plugin-deadline-priority` | Reports jobs that are close to their deadline and can reject late ones. It does not reorder the queue |
+| `plugin-backpressure` | Reports pressure from numbers you feed it. It does not slow workers down |
+| `plugin-otel-tracing` | Writes OpenTelemetry spans to the console or to memory. It has no network exporter |
+| `plugin-audit-log` | Writes a hash-chained log of job events. It can only check entries made since the process started and kept in memory |
+| `plugin-grpc-workers` | Hands jobs to workers over gRPC on the same machine only |
+| `plugin-offline-sync` | Keeps new jobs aside while the store is unreachable and adds them later, without some of their options |
+| `plugin-chaos` | Slows jobs down or makes them fail, for tests |
+
+A plugin is a plain object with a name, a version and an `init` function, so you can write your own. [Architecture](docs/architecture.md) shows how.
+
+## One format for every language
+
+Exyron writes down how it stores a job. The [`spec`](spec/FORMAT.md) folder holds the Redis scripts, the SQL schemas and test data with the expected result of each step. Every store carries the version of its format, and a program built for another major version stops before it writes.
+
+So a program in another language can share queues with your Node.js app. A Go version built on this format is in progress.
 
 ## Documentation
 
-- [Getting Started](docs/getting-started.md) -- Installation, first job, and step-by-step guide
-- [Architecture](docs/architecture.md) -- Kernel design, plugin system, middleware pipeline
-- [API Reference](docs/api-reference.md) -- Full API documentation for the core package
-- [Command-Line Tool](docs/cli.md) -- Inspect queues and jobs, retry failed jobs, replay dead letters
-- [Comparison](docs/comparison.md) -- Exyron vs BullMQ vs Celery vs Temporal vs pg-boss
+- [Getting started](docs/getting-started.md), from the first job to retries and schedules
+- [Installation](docs/installation.md) and [deployment](docs/deployment.md)
+- [API reference](docs/api-reference.md)
+- [Architecture](docs/architecture.md)
+- [Command-line tool](docs/cli.md)
+- Plugins: [stores](docs/plugins/backends.md), [scheduling](docs/plugins/scheduling.md), [workflows](docs/plugins/workflows.md), [customer limits](docs/plugins/tenancy.md), [reliability](docs/plugins/reliability.md), [monitoring](docs/plugins/observability.md), [remote workers](docs/plugins/transport.md), [advanced](docs/plugins/advanced.md)
 
-### Plugin Guides
-
-- [Backends](docs/plugins/backends.md) -- SQLite, Redis, Postgres
-- [Scheduling](docs/plugins/scheduling.md) -- Delayed jobs, cron, deadline priority
-- [Workflows](docs/plugins/workflows.md) -- DAG workflows and Saga compensation
-- [Multi-Tenancy](docs/plugins/tenancy.md) -- Tiers, fair scheduling, rate limiting
-- [Reliability](docs/plugins/reliability.md) -- Circuit breaker, backpressure, exactly-once, crash recovery
-- [Observability](docs/plugins/observability.md) -- OTel tracing, Prometheus metrics, audit log, dashboard
-- [Transport](docs/plugins/transport.md) -- gRPC and HTTP remote workers
-- [Advanced](docs/plugins/advanced.md) -- Chaos testing, offline sync, job fusion, schema versioning
-
-## Contributing
-
-Contributions are welcome. Please open an issue or pull request on GitHub.
+## Work on Exyron
 
 ```bash
-git clone https://github.com/DragonUncaged/exyron.git
-cd exyron
 pnpm install
 pnpm build
 pnpm test
 ```
+
+The tests for Redis and Postgres run only when `REDIS_URL` and `POSTGRES_URL` are set. Point both at throwaway servers, because the tests change and delete data there. [Installation](docs/installation.md) shows how to start them. Most scripts in `benchmarks` empty the Redis server on port 6381.
+
+Issues and pull requests are welcome.
 
 ## License
 
