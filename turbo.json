@@ -29,6 +29,11 @@
       "env": ["REDIS_URL"],
       "cache": false
     },
+    "@exyron/plugin-offline-sync#test": {
+      "dependsOn": ["build"],
+      "env": ["REDIS_URL", "POSTGRES_URL"],
+      "cache": false
+    },
     "lint": {},
     "clean": {
       "cache": false
