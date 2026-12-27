@@ -6,6 +6,15 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+# One run per branch at a time. A newer push replaces the run of a pull request; on a branch every run waits its turn.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  queue: ${{ github.event_name == 'pull_request' && 'single' || 'max' }}
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
@@ -52,10 +61,19 @@ jobs:
         uses: pnpm/action-setup@v4
 
       - name: Install dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Build
         run: pnpm build
 
       - name: Test
-        run: pnpm test
+        run: pnpm test -- --reporter=default --reporter=github-actions --reporter=json --outputFile.json=test-results.json
+
+      # Only one test may be skipped: it is about stores that poll, which Redis does not
+      - name: Check that no test was skipped
+        run: |
+          jq -r '.testResults[].assertionResults[] | select(.status == "skipped") | .fullName' packages/*/test-results.json > skipped.txt
+          if grep -vxF 'Redis: a job that was accepted starts a job behind three full promotion batches without waiting for the poll interval' skipped.txt; then
+            echo '::error::The tests listed above were skipped'
+            exit 1
+          fi
