@@ -322,15 +322,16 @@ export function describeLifecycle(name: string, openStorage: () => Promise<Share
 
       it('still resolves when the storage fails, and says what was lost', async () => {
         const started = gate()
+        const hung = gate()
         const finish = gate()
         a.handle('quick', async () => { started.open(); await finish.opened })
-        a.handle('hung', () => new Promise(() => {}))
+        a.handle('hung', () => { hung.open(); return new Promise(() => {}) })
         await a.enqueue('quick', {})
         await a.enqueue('hung', {})
         a.startWorker('quick', { pollInterval: 5 })
         a.startWorker('hung', { pollInterval: 5 })
         await started.opened
-        await until(async () => await count('hung', 'active') === 1, 'the hung job is running')
+        await hung.opened
 
         const backend = backendOf(a)
         for (const method of ['ack', 'nack', 'dequeue', 'atomic', 'ackAndFetch', 'batchDequeue', 'pollScheduled'] as const) {
