@@ -201,7 +201,12 @@ api.cancel(workflowId)
 |-------|------|------|
 | `workflow:started` | `{ workflowId, definitionName }` | Workflow instance created |
 | `workflow:completed` | `{ workflowId, definitionName }` | All steps completed |
-| `workflow:failed` | `{ workflowId, definitionName, failedStep, error }` | A step was dead-lettered |
+| `workflow:failed` | `{ workflowId, definitionName, failedStep, error }` | A step was dead-lettered, or could not be started: its `when` threw or its job could not be stored |
+| `job:storage-error` | `{ jobId, queue, error, workflowId, willRetry }` | The job of the next step could not be stored. With `willRetry: true`, look after the store. `workflow:failed` follows one with `willRetry: false` |
+
+### When a Step Cannot Be Stored
+
+If the store does not take the first steps, the workflow fails and `q.enqueue()` throws. For a later step there is no caller to tell, so the plugin tries again, with pauses that grow from 0.1 to 10 seconds. The workflow fails only if the store refuses the step for good, or if the step is still not stored 4.5 seconds after `q.stop()` has begun to stop the plugin. Start a failed workflow again by enqueueing it again.
 
 ---
 
@@ -279,8 +284,8 @@ Compensations run in **reverse completion order** (last completed step first). O
 |-------|------|------|
 | `workflow:compensating` | `{ workflowId, definitionName }` | Compensation starting |
 | `workflow:compensated` | `{ workflowId, definitionName }` | All compensations succeeded |
-| `workflow:compensation-failed` | `{ workflowId, definitionName }` | A compensation handler threw |
+| `workflow:compensation-failed` | `{ workflowId, definitionName, failedStep, error }` | The compensation handler of `failedStep` threw |
 
 ### Compensation Failure
 
-If a compensation handler itself throws, the workflow transitions to `COMPENSATION_FAILED`. The `workflow:compensation-failed` event is emitted. You should monitor for this event and handle it with manual intervention or alerts.
+If a compensation handler itself throws, the workflow transitions to `COMPENSATION_FAILED`. The `workflow:compensation-failed` event is emitted with the step and the reason, which is also the `compensationError` of that step in the `stepStates` of the workflow instance. The completed steps before it are not compensated either. Monitor for this event, and undo `failedStep` and the completed steps before it by hand.

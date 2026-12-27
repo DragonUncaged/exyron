@@ -46,7 +46,7 @@ When a workflow step is dead-lettered, the saga plugin runs compensation handler
 |-------|------|------|
 | `workflow:compensating` | `{ workflowId, definitionName }` | Compensation starting |
 | `workflow:compensated` | `{ workflowId, definitionName }` | All compensations succeeded |
-| `workflow:compensation-failed` | `{ workflowId, definitionName }` | A compensation handler threw |
+| `workflow:compensation-failed` | `{ workflowId, definitionName, failedStep, error }` | The compensation handler of `failedStep` threw |
 
 ## Documentation
 

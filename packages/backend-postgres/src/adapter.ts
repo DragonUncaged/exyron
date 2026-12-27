@@ -13,7 +13,7 @@ import type {
   JobError,
   BackoffStrategy,
 } from '@exyron/core'
-import { FORMAT_CHECK_INTERVAL, ExyronError, FormatGuard, HeldClaims, checkJob, checkQueue, checkUpdates, jobExists, readJson } from '@exyron/core'
+import { FORMAT_CHECK_INTERVAL, ExyronError, FormatGuard, HeldClaims, checkJob, checkQueue, checkUpdates, errorMessage, jobExists, readJson } from '@exyron/core'
 
 export interface PostgresAdapterOpts {
   connectionString?: string
@@ -362,7 +362,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
     } catch (error) {
       // Unconnected again, so that the next connect() looks at the store once more
       if (this.pool === pool) this.pool = null
-      await pool.end().catch(() => {})
+      await pool.end().catch(() => {}) // the error above says more
       throw error
     }
     if (this.pool !== pool) return // disconnected in the meantime
@@ -400,7 +400,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
       }
       await client.query('COMMIT')
     } catch (error) {
-      await client.query('ROLLBACK').catch(() => {})
+      await client.query('ROLLBACK').catch(() => {}) // the error above says more
       throw error
     } finally {
       client.release()
@@ -488,7 +488,7 @@ export class PostgresBackendAdapter implements BackendAdapter {
           results.push({ ...deserializeJobRow(row), completionToken })
         } catch (error) {
           this.format.assertUsable()
-          await client.query(...nackQuery(row.id, { deadLetter: true, reason: (error as Error).message, completionToken }))
+          await client.query(...nackQuery(row.id, { deadLetter: true, reason: errorMessage(error), completionToken }))
         }
       }
 

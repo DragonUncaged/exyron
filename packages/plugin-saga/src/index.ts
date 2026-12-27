@@ -14,7 +14,7 @@ export { Compensator } from './compensator.js'
  * Compensation lifecycle events emitted:
  *   - workflow:compensating  — triggered before compensation begins
  *   - workflow:compensated   — all compensations succeeded
- *   - workflow:compensation-failed — a compensation handler threw
+ *   - workflow:compensation-failed — a compensation handler threw, with the step and the reason
  */
 export function saga(): ExyronPlugin {
   const compensator = new Compensator()
@@ -75,9 +75,12 @@ export function saga(): ExyronPlugin {
             definitionName,
           })
         } else {
+          const [failedStep, state] = Object.entries(instance.stepStates).find(([, { compensationError }]) => compensationError)!
           kernel.events.emit('workflow:compensation-failed', {
             workflowId,
             definitionName,
+            failedStep,
+            error: state.compensationError,
           })
         }
       })

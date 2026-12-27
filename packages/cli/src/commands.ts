@@ -1,8 +1,8 @@
 import { InvalidArgumentError, Option } from 'commander'
 import type { Command } from 'commander'
-import { ExyronError } from '@exyron/core'
+import { ExyronError, errorMessage } from '@exyron/core'
 import type { Job, JobCounts, JobStatus } from '@exyron/core'
-import { CliError, USAGE_HINT, UsageError, reasonOf } from './errors.js'
+import { CliError, USAGE_HINT, UsageError } from './errors.js'
 import { NONE, attempts, count, document, fields, indented, plain, short, table, time } from './output.js'
 import type { Column, Io } from './output.js'
 import { STORE_VARIABLE, openStore, resolveStore, withoutSecrets } from './store.js'
@@ -104,7 +104,7 @@ function action<Options extends CommonOptions>(io: Io, handler: Handler<Options>
         throw new Exit(error.exitCode)
       }
       const clean = (text: string) => target ? withoutSecrets(text, target) : text
-      io.stderr(`error: ${clean(reasonOf(error))}\n`)
+      io.stderr(`error: ${clean(errorMessage(error))}\n`)
       if (opts.verbose) {
         io.stderr(`${clean(stackOf(error))}\n`)
         for (const cause of outcome?.causes ?? []) io.stderr(`${clean(stackOf(cause))}\n`)
@@ -354,7 +354,7 @@ async function retryJobs({ queue, target }: OpenStore, opts: ChangeOptions, ids:
         causes.push(error)
       }
       // The library puts the code in front of what it says; here the code has a place of its own
-      const reason = withoutSecrets(reasonOf(error), target).replace(`[${code}] `, '')
+      const reason = withoutSecrets(errorMessage(error), target).replace(`[${code}] `, '')
       jobs.push({ id, retried: false, code, reason })
     }
   }
@@ -445,14 +445,14 @@ async function replayDead({ queue, backend, target }: OpenStore, opts: ReplayOpt
       { dryRun, onJob: job => { jobs.push(job.id) } },
     )
   } catch (error) {
-    failure = withoutSecrets(reasonOf(error), target)
+    failure = withoutSecrets(errorMessage(error), target)
     cause = error
   }
   if (failure === undefined) {
     try {
       remaining = (await backend.countJobs?.(opts.queue))?.dead ?? null
     } catch (error) {
-      warning = `could not count remaining dead jobs: ${withoutSecrets(reasonOf(error), target)}`
+      warning = `could not count remaining dead jobs: ${withoutSecrets(errorMessage(error), target)}`
     }
   }
 

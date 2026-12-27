@@ -35,7 +35,6 @@ await q.enqueue('cleanup', {}, { cron: '0 2 * * *' })
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `pollInterval` | `number` | `1000` | Ms between polling for due scheduled jobs |
-| `cronLockTtl` | `number` | `60000` | Lock TTL in ms for cron leader election |
 
 **Depends on:** `backend`
 

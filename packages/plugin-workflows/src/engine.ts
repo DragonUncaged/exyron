@@ -1,5 +1,5 @@
 import type { Kernel, BackendAdapter, Job, JobHandler, JobContext } from '@exyron/core'
-import { generateId, createJob } from '@exyron/core'
+import { StoreRetry, createJob, errorMessage, generateId } from '@exyron/core'
 import type { WorkflowDefinition, StepDefinition } from './builder.js'
 import { WorkflowStore } from './state.js'
 import type { WorkflowInstance, StepState } from './state.js'
@@ -9,6 +9,7 @@ import type { WorkflowInstance, StepState } from './state.js'
 export class WorkflowEngine {
   private readonly definitions = new Map<string, WorkflowDefinition>()
   readonly store = new WorkflowStore()
+  readonly retry = new StoreRetry()
   private _kernel: Kernel | null = null
 
   get kernel(): Kernel {
@@ -84,23 +85,8 @@ export class WorkflowEngine {
     }
     this.store.create(instance)
 
-    // Find root steps (no dependencies) and enqueue them
-    const rootSteps = def.steps.filter(s => s.dependencies.length === 0)
-    for (const step of rootSteps) {
-      // Evaluate when condition for root steps
-      if (step.when) {
-        const shouldRun = step.when({ results: {} })
-        if (!shouldRun) {
-          instance.stepStates[step.name] = { status: 'skipped' }
-          continue
-        }
-      }
-      await this.enqueueStep(workflowId, step, def.name, payload)
-    }
-
-    // After enqueuing/skipping root steps, check if any downstream steps
-    // have all dependencies resolved (e.g., all root deps were skipped)
-    await this.advanceAfterSkips(workflowId, def)
+    // Enqueue the root steps, and those that only wait for skipped ones
+    await this.advanceWorkflow(workflowId, def, true)
 
     // Check if workflow is already complete (all steps skipped)
     this.checkWorkflowCompletion(workflowId)
@@ -115,6 +101,7 @@ export class WorkflowEngine {
 
   /**
    * Handle a step completion. Called when a workflow step job completes.
+   * Rejects if the workflow cannot go on; it is failed then, which `workflow:failed` tells.
    */
   async onStepCompleted(workflowId: string, jobId: string, result: unknown): Promise<void> {
     const instance = this.store.get(workflowId)
@@ -149,11 +136,13 @@ export class WorkflowEngine {
   onStepFailed(workflowId: string, jobId: string, error: string): void {
     const instance = this.store.get(workflowId)
     if (!instance) return
-    if (instance.status !== 'RUNNING') return
 
     const stepName = this.store.findStepByJobId(workflowId, jobId)
-    if (!stepName) return
+    if (stepName) this.failStep(instance, stepName, error)
+  }
 
+  private failStep(instance: WorkflowInstance, stepName: string, error: string): void {
+    if (instance.status !== 'RUNNING') return
     const stepState = instance.stepStates[stepName]
     if (!stepState) return
     stepState.status = 'failed'
@@ -163,7 +152,7 @@ export class WorkflowEngine {
     instance.status = 'FAILED'
 
     this.kernel.events.emit('workflow:failed', {
-      workflowId,
+      workflowId: instance.id,
       definitionName: instance.definitionName,
       failedStep: stepName,
       error,
@@ -207,6 +196,10 @@ export class WorkflowEngine {
    */
   createHandler(definitionName: string): JobHandler {
     return async (ctx: JobContext): Promise<unknown> => {
+      const workflowId = ctx.job.meta['workflow.id']
+      const instance = typeof workflowId === 'string' ? this.store.get(workflowId) : undefined
+      if (instance && instance.status !== 'RUNNING') return
+
       const stepName = ctx.job.meta['workflow.step'] as string | undefined
       if (!stepName) {
         throw new Error(`Job "${ctx.job.id}" is missing workflow.step metadata`)
@@ -234,17 +227,15 @@ export class WorkflowEngine {
    * handlers can identify it as a workflow step.
    */
   private async enqueueStep(
-    workflowId: string,
+    instance: WorkflowInstance,
     step: StepDefinition,
-    definitionName: string,
-    payload: unknown,
+    starting: boolean,
   ): Promise<void> {
-    const instance = this.store.get(workflowId)
-    if (!instance) return
+    const { id: workflowId, definitionName } = instance
 
     // The job name is the workflow queue name (so processNext(queueName) picks it up)
     // We use the workflow definition name as the queue name.
-    const job: Job = createJob(definitionName, payload, {
+    const job: Job = createJob(definitionName, instance.payload, {
       queue: definitionName,
       meta: {
         'workflow.id': workflowId,
@@ -257,29 +248,44 @@ export class WorkflowEngine {
 
     // Override the job name to be the workflow name (queue = workflow name)
     // The name stays as the definition name so the handler lookup works.
-    await this.backend.enqueue(job)
-
-    instance.stepStates[step.name] = {
-      status: 'active',
-      jobId: job.id,
-    }
+    // Active before it is stored: another step that completes meanwhile must not enqueue it too,
+    // and the job itself can complete before the answer of the store is here.
+    const state: StepState = { status: 'active', jobId: job.id }
+    instance.stepStates[step.name] = state
     instance.updatedAt = new Date()
+
+    if (starting) {
+      await this.backend.enqueue(job)
+      return
+    }
+
+    // No caller waits for this step, so try again until it is stored
+    let reason: Error | undefined
+    const stored = await this.retry.run(async () => {
+      // Not once the workflow has ended, or the job has run and only the answer of the store was lost
+      if (instance.status === 'RUNNING' && state.status === 'active') await this.backend.enqueue(job)
+    }, (error, willRetry) => {
+      reason = error
+      this.kernel.events.emit('job:storage-error', { jobId: job.id, queue: job.queue, error, workflowId: instance.id, willRetry }, 'workflows')
+    })
+    if (!stored) throw reason
   }
 
   /**
-   * Find downstream steps whose dependencies are all satisfied and enqueue them.
+   * Find steps whose dependencies are all satisfied and enqueue them. Fails the workflow and
+   * throws if that cannot be done, as nothing would ever advance it again. While `starting`,
+   * a step that no other ran before gets one try only: the caller is told.
    */
-  private async advanceWorkflow(workflowId: string, def: WorkflowDefinition): Promise<void> {
+  private async advanceWorkflow(workflowId: string, def: WorkflowDefinition, starting = false): Promise<void> {
     const instance = this.store.get(workflowId)
-    if (!instance || instance.status !== 'RUNNING') return
-
-    const results = this.getStepResults(workflowId)
+    if (!instance) return
 
     // We may need multiple passes as skipping a step can unblock others
     let changed = true
     while (changed) {
       changed = false
       for (const step of def.steps) {
+        if (instance.status !== 'RUNNING') return // it can end while a step is being stored
         const state = instance.stepStates[step.name]
         if (!state || state.status !== 'pending') continue
 
@@ -291,29 +297,24 @@ export class WorkflowEngine {
 
         if (!allDepsResolved) continue
 
-        // Evaluate when condition
-        if (step.when) {
-          const shouldRun = step.when({ results })
-          if (!shouldRun) {
+        changed = true
+        try {
+          // Evaluate when condition
+          if (step.when && !step.when({ results: this.getStepResults(workflowId) })) {
             instance.stepStates[step.name] = { status: 'skipped' }
             instance.updatedAt = new Date()
-            changed = true
             continue // skipping may unblock further steps
           }
-        }
 
-        // Enqueue the step
-        await this.enqueueStep(workflowId, step, def.name, instance.payload)
-        changed = true
+          // Enqueue the step
+          const first = step.dependencies.every(dep => instance.stepStates[dep]?.status === 'skipped')
+          await this.enqueueStep(instance, step, starting && first)
+        } catch (error) {
+          this.failStep(instance, step.name, errorMessage(error))
+          throw error
+        }
       }
     }
-  }
-
-  /**
-   * After skipping root steps, check if downstream steps are now unblocked.
-   */
-  private async advanceAfterSkips(workflowId: string, def: WorkflowDefinition): Promise<void> {
-    await this.advanceWorkflow(workflowId, def)
   }
 
   /**

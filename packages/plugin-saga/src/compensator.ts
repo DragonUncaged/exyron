@@ -1,4 +1,4 @@
-import type { EventBusInterface } from '@exyron/core'
+import { errorMessage, type EventBusInterface } from '@exyron/core'
 import type { WorkflowInstance } from '@exyron/plugin-workflows'
 import type { WorkflowDefinition } from '@exyron/plugin-workflows'
 
@@ -12,7 +12,8 @@ export class Compensator {
    * Run compensation for all completed steps in reverse order.
    *
    * @returns 'COMPENSATED' if all compensation handlers succeed,
-   *          'COMPENSATION_FAILED' if any throws.
+   *          'COMPENSATION_FAILED' if any throws. The state of that step then has the reason
+   *          as its `compensationError`, and the steps before it are not compensated.
    */
   async runCompensation(
     workflowInstance: WorkflowInstance,
@@ -70,7 +71,8 @@ export class Compensator {
           events,
         )
         await stepDef.compensate(compensateCtx)
-      } catch {
+      } catch (error) {
+        workflowInstance.stepStates[stepName]!.compensationError = errorMessage(error)
         return 'COMPENSATION_FAILED'
       }
     }

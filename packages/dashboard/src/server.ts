@@ -2,7 +2,7 @@ import express, { type Request, type Response, type NextFunction } from 'express
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import fs from 'node:fs'
-import type { BackendAdapter, JobFilter, JobStatus } from '@exyron/core'
+import { errorMessage, type BackendAdapter, type JobFilter, type JobStatus } from '@exyron/core'
 import type http from 'node:http'
 
 export interface DashboardServerOpts {
@@ -54,7 +54,7 @@ export function createDashboardServer(opts: DashboardServerOpts): {
         queues: [],
       })
     } catch (err) {
-      res.status(500).json({ error: String(err) })
+      res.status(500).json({ error: errorMessage(err) })
     }
   })
 
@@ -85,7 +85,7 @@ export function createDashboardServer(opts: DashboardServerOpts): {
 
       res.json({ queues })
     } catch (err) {
-      res.status(500).json({ error: String(err) })
+      res.status(500).json({ error: errorMessage(err) })
     }
   })
 
@@ -102,7 +102,7 @@ export function createDashboardServer(opts: DashboardServerOpts): {
       const result = await backend.listJobs(filter)
       res.json(result)
     } catch (err) {
-      res.status(500).json({ error: String(err) })
+      res.status(500).json({ error: errorMessage(err) })
     }
   })
 
@@ -117,7 +117,7 @@ export function createDashboardServer(opts: DashboardServerOpts): {
       }
       res.json(job)
     } catch (err) {
-      res.status(500).json({ error: String(err) })
+      res.status(500).json({ error: errorMessage(err) })
     }
   })
 
@@ -141,7 +141,7 @@ export function createDashboardServer(opts: DashboardServerOpts): {
       }
       res.json({ success: true, jobId: job.id })
     } catch (err) {
-      res.status(500).json({ error: String(err) })
+      res.status(500).json({ error: errorMessage(err) })
     }
   })
 

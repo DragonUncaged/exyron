@@ -1,16 +1,14 @@
+import { StoreRetry, toError } from '@exyron/core'
 import type { ExyronPlugin, Kernel, Job } from '@exyron/core'
 import { DelayedJobPoller } from './delayed.js'
-import { CronManager } from './cron.js'
+import { nextOccurrence } from './cron.js'
 
 export { computeNextRunAt } from './cron.js'
 export type { DelayedJobPollerOpts } from './delayed.js'
-export type { CronManagerOpts } from './cron.js'
 
 export interface SchedulerOpts {
   /** ms between polling for due scheduled jobs (default: 1000) */
   pollInterval?: number
-  /** ms lock TTL for cron leader election (default: 60000) */
-  cronLockTtl?: number
 }
 
 /**
@@ -22,12 +20,11 @@ export interface SchedulerOpts {
  */
 export function scheduler(opts: SchedulerOpts = {}): ExyronPlugin {
   const pollInterval = opts.pollInterval ?? 1000
-  const cronLockTtl = opts.cronLockTtl ?? 60_000
 
   let poller: DelayedJobPoller | null = null
-  let cronManager: CronManager | null = null
+  const retry = new StoreRetry()
   // Stored during init, executed during start when backend is ready
-  let initComponents: (() => void) | null = null
+  let initPoller: (() => void) | null = null
 
   const plugin: ExyronPlugin = {
     name: 'scheduler',
@@ -60,39 +57,44 @@ export function scheduler(opts: SchedulerOpts = {}): ExyronPlugin {
 
       // ------------------------------------------------------------------ //
       // job:completed event — schedule next cron occurrence                 //
+      // Only the process whose completion was accepted gets the event, so   //
+      // each next run is stored once.                                       //
       // ------------------------------------------------------------------ //
       kernel.events.on('job:completed', (event) => {
-        const data = event.data as { jobId: string; queue: string; name: string; result?: unknown }
-        if (!cronManager) return
-
+        const { jobId, queue } = event.data as { jobId: string; queue: string }
         // Fetch the full job to read its cron expression, then schedule next run
-        const backend = kernel.getBackend()
-        backend.getJob(data.jobId).then((job: Job | null) => {
-          if (!job || !job.cron) return
-          return cronManager!.onJobCompleted(job)
-        }).catch(() => {
-          // Swallow errors — cron scheduling failure must not crash the queue
+        let next: Job | undefined // the same for each try, so that it is stored once
+        void retry.run(async signal => {
+          if (!next) {
+            const completed = await kernel.getBackend().getJob(jobId)
+            if (signal.aborted) return
+            next = nextOccurrence(completed)
+          }
+          if (next) await kernel.getBackend().scheduleAt(next, next.runAt!)
+        }, (error, willRetry) => {
+          kernel.events.emit('job:storage-error', { jobId, queue, error, willRetry }, 'scheduler')
         })
       })
 
-      // Capture a factory for the components that need the backend.
+      // Capture a factory for the poller, which needs the backend.
       // The backend is guaranteed to be connected by the time start() is called.
-      initComponents = () => {
-        const backend = kernel.getBackend()
-        poller = new DelayedJobPoller(backend, { pollInterval })
-        cronManager = new CronManager(backend, { cronLockTtl })
+      initPoller = () => {
+        poller = new DelayedJobPoller(kernel.getBackend(), {
+          pollInterval,
+          onError: error => kernel.events.emit('queue:fetch-error', { task: 'promote', error: toError(error) }, 'scheduler'),
+        })
       }
     },
 
     async start(): Promise<void> {
-      initComponents?.()
+      retry.start()
+      initPoller?.()
       poller?.start()
-      await cronManager?.start()
     },
 
     async stop(): Promise<void> {
       poller?.stop()
-      await cronManager?.stop()
+      await retry.stop()
     },
   }
 

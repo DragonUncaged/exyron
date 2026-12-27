@@ -3,7 +3,7 @@ import * as protoLoader from '@grpc/proto-loader'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import type { BackendAdapter, DequeuedJob } from '@exyron/core'
+import { errorMessage, type BackendAdapter, type DequeuedJob } from '@exyron/core'
 
 export interface GrpcServerOpts {
   port: number
@@ -194,10 +194,7 @@ export class GrpcWorkerServer {
       this.opts.onEvent?.('grpc:fetch', { queue, count: jobs.length })
       callback(null, { jobs: jobMessages })
     } catch (err) {
-      callback({
-        code: grpc.status.INTERNAL,
-        details: err instanceof Error ? err.message : String(err),
-      })
+      callback({ code: grpc.status.INTERNAL, details: errorMessage(err) })
     }
   }
 
@@ -218,10 +215,7 @@ export class GrpcWorkerServer {
       else this.opts.onEvent?.('grpc:ack', { jobId: job_id })
       callback(null, { already_completed: result.alreadyCompleted })
     } catch (err) {
-      callback({
-        code: grpc.status.INTERNAL,
-        details: err instanceof Error ? err.message : String(err),
-      })
+      callback({ code: grpc.status.INTERNAL, details: errorMessage(err) })
     }
   }
 
@@ -247,10 +241,7 @@ export class GrpcWorkerServer {
       else this.opts.onEvent?.('grpc:nack', { jobId: job_id })
       callback(null, { ok: applied !== false })
     } catch (err) {
-      callback({
-        code: grpc.status.INTERNAL,
-        details: err instanceof Error ? err.message : String(err),
-      })
+      callback({ code: grpc.status.INTERNAL, details: errorMessage(err) })
     }
   }
 

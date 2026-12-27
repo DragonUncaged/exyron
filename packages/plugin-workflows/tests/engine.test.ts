@@ -349,6 +349,23 @@ describe('Workflow Engine', () => {
     expect((events[0] as Record<string, unknown>)['failedStep']).toBe('bomb')
   })
 
+  it('says why a step failed that threw a bundle without a message', async () => {
+    const events: unknown[] = []
+    q.events.on('workflow:failed', (e) => events.push(e.data))
+
+    setup(workflow('ev-refused')
+      .step('call', async () => {
+        throw new AggregateError([new Error('connect ECONNREFUSED ::1:1'), new Error('connect ECONNREFUSED 127.0.0.1:1')])
+      })
+      .build())
+
+    await q.enqueue('ev-refused', {})
+    await q.processNext('ev-refused')
+    await tick()
+
+    expect(events).toEqual([expect.objectContaining({ error: 'connect ECONNREFUSED ::1:1; connect ECONNREFUSED 127.0.0.1:1' })])
+  })
+
   it('emits workflow:started event', async () => {
     const events: unknown[] = []
     q.events.on('workflow:started', (e) => events.push(e.data))

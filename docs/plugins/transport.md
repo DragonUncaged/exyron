@@ -60,7 +60,7 @@ api.getWorkers()   // List connected workers
 2. Remote workers connect and call `FetchJobs` to fetch jobs.
 3. Workers process the job locally.
 4. Workers call `Ack` (success) or `Nack` (failure) to report the result.
-5. Events are emitted on the Exyron event bus as if the job were processed locally.
+5. The plugin emits the events above on the Exyron event bus. It does not emit `job:completed`, `job:failed` or `job:dead`.
 
 ### Worker Implementation
 

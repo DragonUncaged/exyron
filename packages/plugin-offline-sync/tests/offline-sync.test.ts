@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { SyncEngine } from '../src/sync-engine.js'
 import { offlineSync } from '../src/index.js'
 import { Exyron } from '@exyron/core'
@@ -209,5 +209,36 @@ describe('Offline Sync Plugin Integration', () => {
     await q.processNext('default')
 
     expect(processed).toBe(true)
+  })
+
+  it('says why the storage did not take a job', async () => {
+    q.use(sqlite({ path: ':memory:' }))
+    q.use(offlineSync({ localPath }))
+    await q.start()
+    const backend = q.getExposed('backend') as unknown as BackendAdapter
+    backend.enqueue = () => Promise.reject(new AggregateError([new Error('connect ECONNREFUSED ::1:1'), new Error('connect ECONNREFUSED 127.0.0.1:1')]))
+    const errors: Record<string, unknown> = {}
+    q.events.on('offline:*', event => { errors[event.type] = (event.data as { error?: string }).error })
+
+    await q.enqueue('a-job', {})
+    await (q.getExposed('offline-sync') as { push: () => Promise<number> }).push()
+
+    const text = 'connect ECONNREFUSED ::1:1; connect ECONNREFUSED 127.0.0.1:1'
+    expect(errors).toMatchObject({ 'offline:fallback': text, 'offline:sync-error': text })
+  })
+
+  it('says why the buffer could not be pushed, on its timer and while it stops', async () => {
+    q.use(sqlite({ path: ':memory:' }))
+    q.use(offlineSync({ localPath, sync: { intervalMs: 10 } }))
+    await q.start()
+    const told: unknown[] = []
+    q.events.on('offline:sync-error', event => { told.push(event.data) })
+    const { engine } = q.getExposed('offline-sync') as unknown as { engine: SyncEngine }
+    const push = vi.spyOn(engine, 'push').mockRejectedValueOnce(new Error('disk I/O error'))
+    await vi.waitFor(() => expect(told).toEqual([{ error: 'disk I/O error' }]))
+
+    push.mockRejectedValue(new Error('database is locked'))
+    await q.stop()
+    expect(told.at(-1)).toEqual({ error: 'database is locked' })
   })
 })

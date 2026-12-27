@@ -1,4 +1,4 @@
-import type { ExyronPlugin, Kernel, ExyronEvent } from '@exyron/core'
+import { errorMessage, type ExyronPlugin, type Kernel, type ExyronEvent } from '@exyron/core'
 import { WorkflowEngine } from './engine.js'
 
 export { workflow, WorkflowBuilder } from './builder.js'
@@ -117,9 +117,8 @@ export function workflows(): ExyronPlugin & { engine: WorkflowEngine } {
 
         // Advance the workflow — use the result from the event data
         // (backend doesn't store result, only in-memory ctx.job.result)
-        engine.onStepCompleted(meta.workflowId, data.jobId, data.result).catch(() => {
-          // Swallow — workflow advancement errors must not crash the queue
-        })
+        engine.onStepCompleted(meta.workflowId, data.jobId, data.result)
+          .catch(() => {}) // told by workflow:failed
       })
 
       // ── Event: job:failed ────────────────────────────────────────────────
@@ -134,6 +133,7 @@ export function workflows(): ExyronPlugin & { engine: WorkflowEngine } {
           queue: string
           name: string
           error?: unknown
+          reason?: unknown // instead of `error` after ctx.deadLetter(reason)
         }
 
         const meta = activeStepJobs.get(data.jobId)
@@ -142,13 +142,7 @@ export function workflows(): ExyronPlugin & { engine: WorkflowEngine } {
         // Clean up cache
         activeStepJobs.delete(data.jobId)
 
-        const errorMsg = typeof data.error === 'string'
-          ? data.error
-          : (data.error && typeof data.error === 'object' && 'message' in data.error)
-            ? String((data.error as { message: string }).message)
-            : 'Unknown error'
-
-        engine.onStepFailed(meta.workflowId, data.jobId, errorMsg)
+        engine.onStepFailed(meta.workflowId, data.jobId, errorMessage(data.error ?? data.reason))
       })
 
       // ── Expose the engine for external access ───────────────────────────
@@ -159,6 +153,14 @@ export function workflows(): ExyronPlugin & { engine: WorkflowEngine } {
         get: (id: string) => engine.store.get(id),
         cancel: (id: string) => engine.cancel(id),
       })
+    },
+
+    async start(): Promise<void> {
+      engine.retry.start()
+    },
+
+    async stop(): Promise<void> {
+      await engine.retry.stop()
     },
   }
 

@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { Exyron } from '@exyron/core'
-import { SQLiteBackendAdapter, sqlite } from '../../backend-sqlite/src/index.js'
+import { sqlite } from '../../backend-sqlite/src/index.js'
 import { scheduler, computeNextRunAt } from '../src/index.js'
-import { CronManager } from '../src/cron.js'
-import type { BackendAdapter } from '@exyron/core'
+import { nextOccurrence } from '../src/cron.js'
+import type { BackendAdapter, Job } from '@exyron/core'
 
 // ------------------------------------------------------------------ //
 // Unit tests for computeNextRunAt (no I/O)                           //
@@ -26,6 +26,11 @@ describe('computeNextRunAt', () => {
     const next = computeNextRunAt('not-a-cron')
     expect(next).toBeNull()
   })
+
+  it('does not give the time of a run again if that run completed where the clock is behind', () => {
+    const runAt = new Date(Date.now() + 3_600_000)
+    expect(nextOccurrence({ cron: '* * * * *', runAt } as Job)!.runAt!.getTime()).toBeGreaterThan(runAt.getTime())
+  })
 })
 
 // ------------------------------------------------------------------ //
@@ -37,7 +42,7 @@ describe('Cron Jobs', () => {
   beforeEach(async () => {
     q = new Exyron()
     q.use(sqlite({ path: ':memory:' }))
-    q.use(scheduler({ pollInterval: 50, cronLockTtl: 5000 }))
+    q.use(scheduler({ pollInterval: 50 }))
     q.handle('cleanup', async () => ({ cleaned: true }))
     q.handle('failing', async () => { throw new Error('always fails') })
     await q.start()
@@ -136,47 +141,5 @@ describe('Cron Jobs', () => {
     const next = jobs.data[0]!
     expect(next.cron).toBe('0 2 * * *')
     expect(next.payload).toEqual(payload)
-  })
-
-  // ------------------------------------------------------------------ //
-  // 8. Leader election: acquireLock is called during cron management   //
-  // ------------------------------------------------------------------ //
-  it('uses leader election — only processes cron when lock is held', async () => {
-    const backend = getBackend(q)
-
-    // Manually check that the lock was acquired by the cron manager
-    // by verifying a job completes and gets rescheduled (which requires leader)
-    await q.enqueue('cleanup', {}, { cron: '* * * * *' })
-    await q.processNext('cleanup')
-    await new Promise(r => setTimeout(r, 150))
-
-    const jobs = await backend.listJobs({ name: 'cleanup', status: 'scheduled' })
-    // If leader election failed entirely, no scheduled job would exist
-    expect(jobs.data.length).toBeGreaterThanOrEqual(1)
-  })
-})
-
-describe('Cron leader lease', () => {
-  it('stopping a leader whose lease ran out leaves the lease of the next leader alone', async () => {
-    const adapter = new SQLiteBackendAdapter({ path: ':memory:' })
-    await adapter.connect()
-    const first = new CronManager(adapter, { cronLockTtl: 30, lockRenewalInterval: 60_000 })
-    const second = new CronManager(adapter, { cronLockTtl: 60_000 })
-    try {
-      await first.start()
-      await new Promise(r => setTimeout(r, 60))
-      await second.start()
-      expect(second.leader).toBe(true)
-
-      await first.stop()
-      expect(await adapter.acquireLock('exyron:cron-leader', 60_000, 'a third')).toBe(false)
-
-      await second.stop()
-      expect(await adapter.acquireLock('exyron:cron-leader', 60_000, 'a third')).toBe(true)
-    } finally {
-      await first.stop()
-      await second.stop()
-      await adapter.disconnect()
-    }
   })
 })

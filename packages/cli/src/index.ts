@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { errorMessage } from '@exyron/core'
 import { Command, CommanderError } from 'commander'
 import { Exit, registerStoreCommands } from './commands.js'
-import { USAGE_HINT, reasonOf } from './errors.js'
+import { USAGE_HINT } from './errors.js'
 import { processIo } from './output.js'
 import type { Io } from './output.js'
 
@@ -99,7 +100,7 @@ export async function run(argv: string[], io: Io = processIo()): Promise<number>
     if (error instanceof Exit) return error.exitCode
     // Commander has printed its message: help and the version are answers, the rest is wrong usage
     if (error instanceof CommanderError) return error.exitCode === 0 ? 0 : 2
-    io.stderr(`error: ${reasonOf(error)}\n`)
+    io.stderr(`error: ${errorMessage(error)}\n`)
     return 1
   }
 }

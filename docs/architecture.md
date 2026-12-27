@@ -193,11 +193,11 @@ The event bus provides decoupled communication between the kernel, plugins, and 
 | `kernel:stopped` | `{ finished, returned, timedOut, stranded, errors }` | Queue has stopped |
 | `queue:paused` | `{ queue }` | Queue paused, here or noticed by a worker here |
 | `queue:resumed` | `{ queue }` | Queue resumed, here or noticed by a worker here |
-| `queue:fetch-error` | `{ queue, error }` | A worker could not fetch jobs. It tries again after a second |
+| `queue:fetch-error` | `{ queue, error, task? }` | A worker could not fetch jobs. It tries again after a second. With a `task`, it could not promote due jobs (`'promote'`), recover the jobs of dead processes (`'recover'`), or read whether the queue is paused (`'pause'`). Each task reports once per outage and retries on its own. Check that the store can be reached and that its user may do what `error` names |
 | `storage:format-mismatch` | `{ error }` | The open store now holds [another major version of the storage format](deployment.md#storage-format-mismatch). Nothing more is added or claimed |
 | `job:enqueued` | `{ jobId, queue, name }` | Job persisted |
 | `job:started` | `{ jobId, queue, name }` | Job dequeued, about to process |
-| `job:storage-error` | `{ jobId, queue, error }` | Job storage operation failed outside shutdown, or the storage refused the completion because the job is no longer active under this claim (error code `COMPLETION_REFUSED`) |
+| `job:storage-error` | `{ jobId, queue, error, willRetry? }` | Job storage operation failed outside shutdown, or the storage refused the completion because the job is no longer active under this claim (error code `COMPLETION_REFUSED`). Also from [job fusion](plugins/advanced.md#job-fusion), the [scheduler](plugins/scheduling.md#scheduler) and [workflows](plugins/workflows.md#workflows), named in `source`, when they cannot store a job: with `willRetry: false` they gave it up |
 | `job:completed` | `{ jobId, queue, name, result }` | Handler succeeded and the storage accepted the completion |
 | `job:failed` | `{ jobId, queue, name, error }` | Handler threw, or ran past `timeout` |
 | `job:retry` | `{ jobId, queue, name, attempt, delay, error }` | Job requeued for retry |
@@ -223,7 +223,7 @@ Wildcards match events with exactly two segments separated by `:`. The event `ci
 
 ### Error Isolation
 
-Event handlers are wrapped in try/catch. A failing handler does not prevent other handlers from running and does not crash the queue.
+Event handlers are wrapped in try/catch. A failing handler does not prevent other handlers from running and does not crash the queue. One line on `console.error` names the event and the error. There is no event for it, as its listeners could fail in turn.
 
 ## Context Object
 

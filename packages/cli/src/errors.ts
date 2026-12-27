@@ -19,13 +19,3 @@ export class UsageError extends CliError {
     this.name = 'UsageError'
   }
 }
-
-/** What an error says, also when it is a bundle of errors with no message of its own. */
-export function reasonOf(error: unknown): string {
-  if (error instanceof AggregateError && !error.message) {
-    const reasons = [...new Set(error.errors.map(reasonOf))]
-    if (reasons.length > 0) return reasons.join('; ')
-  }
-  if (error instanceof Error) return error.message || (error as NodeJS.ErrnoException).code || error.name
-  return String(error)
-}

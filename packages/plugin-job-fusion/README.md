@@ -41,6 +41,10 @@ q.use(jobFusion({
 | `maxBatch` | `number` | Max jobs per batch |
 | `fuse` | `(jobs) => unknown` | Merge payloads into one |
 
+## What an accepted job is worth
+
+`q.enqueue()` returns before the job is stored, and the job is not stored under that ID but as part of a fused job. A batch that the store does not take is tried again until it is stored, and `q.stop()` stores what still waits. A crash loses the jobs that wait in memory. See [When a Batch Cannot Be Stored](../../docs/plugins/advanced.md#when-a-batch-cannot-be-stored) for the details and the events to watch.
+
 ## Exports
 
 - `jobFusion(opts)` -- Plugin factory

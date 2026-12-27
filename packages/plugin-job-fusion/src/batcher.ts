@@ -10,6 +10,7 @@ export interface FusionRule {
 
 interface Bucket {
   jobs: Job[]
+  flush: () => void
   timer: ReturnType<typeof setTimeout>
 }
 
@@ -35,11 +36,8 @@ export class BatchCollector {
 
     if (!bucket) {
       // Start a new bucket with timer
-      const timer = setTimeout(() => {
-        this.flush(rule, groupKey, bucketKey)
-      }, rule.window)
-
-      bucket = { jobs: [], timer }
+      const flush = () => this.flush(rule, groupKey, bucketKey)
+      bucket = { jobs: [], flush, timer: setTimeout(flush, rule.window) }
       this.buckets.set(bucketKey, bucket)
     }
 
@@ -47,8 +45,7 @@ export class BatchCollector {
 
     if (bucket.jobs.length >= rule.maxBatch) {
       // Hit max batch — flush immediately
-      clearTimeout(bucket.timer)
-      this.flush(rule, groupKey, bucketKey)
+      bucket.flush()
     }
 
     return true
@@ -56,25 +53,15 @@ export class BatchCollector {
 
   private flush(rule: FusionRule, groupKey: string, bucketKey: string): void {
     const bucket = this.buckets.get(bucketKey)
-    if (!bucket || bucket.jobs.length === 0) {
-      this.buckets.delete(bucketKey)
-      return
-    }
-
-    const jobs = bucket.jobs.slice()
+    if (!bucket) return
+    clearTimeout(bucket.timer)
     this.buckets.delete(bucketKey)
-    this.onFlush(rule, groupKey, jobs)
+    this.onFlush(rule, groupKey, bucket.jobs)
   }
 
-  /**
-   * Cancel all pending timers and clear all buckets.
-   * Called on plugin stop.
-   */
-  clear(): void {
-    for (const bucket of this.buckets.values()) {
-      clearTimeout(bucket.timer)
-    }
-    this.buckets.clear()
+  /** Flush every bucket now, whatever is left of its window. */
+  flushAll(): void {
+    for (const bucket of [...this.buckets.values()]) bucket.flush()
   }
 
   /** Returns the number of active buckets (for testing). */

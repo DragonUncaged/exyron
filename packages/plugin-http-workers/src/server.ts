@@ -1,5 +1,5 @@
 import * as http from 'node:http'
-import type { BackendAdapter, DequeuedJob } from '@exyron/core'
+import { errorMessage, type BackendAdapter, type DequeuedJob } from '@exyron/core'
 
 export interface HttpServerOpts {
   port: number
@@ -54,7 +54,7 @@ export class HttpWorkerServer {
     this.opts = opts
     this.server = http.createServer((req, res) => {
       this.handleRequest(req, res).catch((err) => {
-        sendJson(res, 500, { error: err instanceof Error ? err.message : String(err) })
+        sendJson(res, 500, { error: errorMessage(err) })
       })
     })
   }

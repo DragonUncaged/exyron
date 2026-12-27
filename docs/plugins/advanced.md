@@ -187,7 +187,7 @@ const localJobs = api.listLocal()
 |-------|------|------|
 | `offline:fallback` | `{ jobId, queue, error }` | Job buffered locally after remote failure |
 | `offline:auto-synced` | `{ count }` | Auto-sync pushed buffered jobs |
-| `offline:sync-error` | `{ jobId, error }` | A buffered job could not be pushed |
+| `offline:sync-error` | `{ jobId?, error }` | A buffered job could not be pushed, or without a `jobId`, the buffer itself could not be read. The jobs stay in the buffer for the next push. If it goes on, check the remote or the file at `localPath` |
 
 ### Use Cases
 
@@ -256,6 +256,15 @@ interface FusionRule {
 3. The batch flushes when either the `window` expires or `maxBatch` is reached.
 4. A fused job is created with the merged payload and enqueued to the backend.
 
+`q.enqueue()` returns the ID of a waiting job. The job is never stored under that ID, so `getJob` does not find it. The fused job has an ID of its own and lists the others in `fusion.originalJobIds`.
+
+### When a Batch Cannot Be Stored
+
+- **The store does not answer.** The batch stays in memory and is tried again, with pauses that grow from 0.1 to 10 seconds, until it is stored. Each try uses the same ID, so a batch whose answer was lost is not stored twice.
+- **`q.stop()`** flushes every batch before the storage closes, and goes on trying for up to 4.5 seconds. Batches whose storage could not be confirmed by then are reported in the result's `errors` as `JOBS_NOT_STORED`, with the original job IDs in `context.jobIds`. A job that another plugin adds while the plugins stop is stored before `q.enqueue()` returns.
+- **Trying again cannot help**, because `fuse` throws or returns something that is no JSON, or because the store refuses the batch for good. The batch is given up.
+- **The process crashes**, or ends without `q.stop()`. The jobs that wait in memory are lost: those of the last `window`, and all batches that an outage has held up. Do not fuse jobs that you cannot afford to lose this way.
+
 ### Fused Job Properties
 
 The fused job inherits properties from the batch:
@@ -269,6 +278,7 @@ The fused job inherits properties from the batch:
 | Event | Data | When |
 |-------|------|------|
 | `job:fused` | `{ fusedJobId, originalJobIds, groupKey, count }` | Batch flushed and fused job enqueued |
+| `job:storage-error` | `{ jobId?, queue, error, originalJobIds, willRetry }` | A try to store a batch failed. `jobId` identifies the fused job and is absent if `fuse` failed. With `willRetry: false`, the plugin has given up. Without a `jobId`, the batch is in no store. With one, the store may have it all the same, as the answer to a try can get lost; after the error code `STORAGE_TIMEOUT` nothing at all is known. So look for the fused job with `q.getExposed('backend').getJob(jobId)`. If it is not there, correct what `error` says and add the jobs in `originalJobIds` again |
 
 ### Example: Batch Webhook Delivery
 

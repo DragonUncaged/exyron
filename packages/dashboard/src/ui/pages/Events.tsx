@@ -38,7 +38,7 @@ export function EventsPage() {
           // Keep last 500 events
           return next.length > 500 ? next.slice(-500) : next
         })
-      } catch {}
+      } catch { /* not an event */ }
     }
 
     // Also fetch recent events on mount
@@ -49,7 +49,7 @@ export function EventsPage() {
           setEvents(data.events)
         }
       })
-      .catch(() => {})
+      .catch(() => {}) // the live events come anyway
 
     return () => { es.close() }
   }, [])
@@ -68,7 +68,7 @@ export function EventsPage() {
       const r = typeof evt.result === 'string' ? JSON.parse(evt.result) : evt.result
       if (r?.worker) return String(r.worker)
       if (r?.pid) return 'PID:' + r.pid
-    } catch {}
+    } catch { /* a result that is no JSON names none */ }
     return null
   }
 
@@ -77,7 +77,7 @@ export function EventsPage() {
     try {
       const r = typeof evt.result === 'string' ? JSON.parse(evt.result) : evt.result
       if (r?.file) return String(r.file)
-    } catch {}
+    } catch { /* a result that is no JSON names none */ }
     return null
   }
 

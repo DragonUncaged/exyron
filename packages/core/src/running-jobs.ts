@@ -1,5 +1,5 @@
 import type { BackendAdapter, DequeuedJob, EventBusInterface, Job, StopOpts, StopResult } from './types.js'
-import { ExyronError } from './errors.js'
+import { ExyronError, toError } from './errors.js'
 
 /** Below the 30 seconds Kubernetes and most platforms allow between SIGTERM and SIGKILL. */
 export const DEFAULT_STOP_TIMEOUT = 25_000
@@ -48,10 +48,6 @@ export async function applyUpdate(backend: BackendAdapter, jobId: string, update
   }
 }
 
-export function toError(err: unknown): Error {
-  return err instanceof Error ? err : new Error(String(err))
-}
-
 /** Reject if `work` has not settled after `ms`. The work itself is not cancelled. */
 export async function within<T>(work: Promise<T>, ms: number, what: string, code = 'STORAGE_TIMEOUT'): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -84,6 +80,7 @@ export class QueueGate {
   private generation = 0
   private observation = 0
   private checking: Promise<void> | undefined
+  private pauseCheckFailed = false
   private storedPause = false
   private updating = false
   private stopping = false
@@ -126,12 +123,26 @@ export class QueueGate {
     this.stopping = stopping
   }
 
-  async check(read: () => Promise<boolean>, changed: (paused: boolean) => void): Promise<void> {
+  async check(
+    read: () => Promise<boolean>,
+    changed: (paused: boolean) => void,
+    failed: (error: Error) => void,
+  ): Promise<void> {
     if (this.updating || this.stopping) return
     const observation = this.observation
     this.checking ??= Promise.resolve().then(async () => {
       if (observation !== this.observation) return
-      const paused = await within(read(), STORAGE_GRACE, 'Checking for a pause')
+      let paused: boolean
+      try {
+        paused = await within(read(), STORAGE_GRACE, 'Checking for a pause')
+        this.pauseCheckFailed = false
+      } catch (error) {
+        if (!this.stopping && !this.pauseCheckFailed) {
+          this.pauseCheckFailed = true
+          failed(toError(error))
+        }
+        return
+      }
       if (observation !== this.observation || paused === this.storedPause) return
       if (paused) this.generation++
       this.storedPause = paused

@@ -6,6 +6,7 @@ import { Exyron } from '../src/kernel.js'
 import { QueueEvents } from '../src/queue-events.js'
 import { redis } from '../../backend-redis/src/index.js'
 import type { QueueEventData } from '../src/queue-events.js'
+import type { BackendAdapter } from '../src/types.js'
 import { until } from './support/lifecycle-suite.js'
 
 // These tests run only against a server named explicitly in REDIS_URL.
@@ -208,6 +209,26 @@ describe.skipIf(!REDIS_URL)('QueueEvents (cross-process)', () => {
     await Promise.all([
       expect(events.waitUntilFinished(jobId, 5000)).rejects.toThrow('boom'),
       q.processNext('wait-fail'),
+    ])
+  })
+
+  it('waitUntilFinished rejects with a text also if the store was given no reason', async () => {
+    const q = new Exyron()
+    q.use(redis(redisOptions))
+    cleanups.push(() => q.stop())
+    await start(q)
+
+    const events = new QueueEvents({ ...eventOptions, queue: 'wait-no-reason' })
+    cleanups.push(() => events.stop())
+    await start(events)
+
+    // As crash recovery does it with `dead-letter`
+    const store = q.getExposed('backend') as BackendAdapter
+    await q.enqueue('wait-no-reason', {})
+    const [job] = await store.dequeue('wait-no-reason', 1)
+    await Promise.all([
+      expect(events.waitUntilFinished(job!.id, 5000)).rejects.toThrow(/^Job failed$/),
+      sleep(50).then(() => store.nack(job!.id, { deadLetter: true, completionToken: job!.completionToken })),
     ])
   })
 
