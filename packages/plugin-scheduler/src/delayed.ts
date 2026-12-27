@@ -5,6 +5,8 @@ export interface DelayedJobPollerOpts {
   pollInterval: number
   /** max jobs to move per tick (default: 100) */
   batchSize?: number
+  /** Called once for each spell of failing polls */
+  onError?: (error: unknown) => void
 }
 
 /**
@@ -14,18 +16,25 @@ export class DelayedJobPoller {
   private readonly backend: BackendAdapter
   private readonly pollInterval: number
   private readonly batchSize: number
+  private readonly onError?: (error: unknown) => void
+  private failing = false
   private timer: ReturnType<typeof setInterval> | null = null
 
   constructor(backend: BackendAdapter, opts: DelayedJobPollerOpts) {
     this.backend = backend
     this.pollInterval = opts.pollInterval
     this.batchSize = opts.batchSize ?? 100
+    this.onError = opts.onError
   }
 
   start(): void {
     if (this.timer !== null) return
     this.timer = setInterval(() => {
-      void this.pollOnce()
+      this.pollOnce().then(() => { this.failing = false }, error => {
+        // The next turn tries again. Closing the storage can cut off a poll under way
+        if (!this.failing && this.timer !== null) this.onError?.(error)
+        this.failing = true
+      })
     }, this.pollInterval)
     // Unref so it doesn't keep the process alive in tests
     if (typeof this.timer === 'object' && this.timer !== null && 'unref' in this.timer) {

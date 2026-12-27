@@ -201,6 +201,28 @@ describe('Saga Compensation Plugin', () => {
     expect(emittedEvents).toContain('compensation-failed')
   })
 
+  it('says which step could not be compensated, and why', async () => {
+    const told: unknown[] = []
+    q.events.on('workflow:compensation-failed', event => { told.push(event.data) })
+    const undone: string[] = []
+    setup(workflow('refund')
+      .step('reserve', async () => 1, { compensate: async () => { undone.push('reserve') } })
+      .step('charge', async () => 2, { after: 'reserve', compensate: async () => { throw new Error('the card is closed') } })
+      .step('ship', async () => { throw new Error('no stock') }, { after: 'charge' })
+      .build())
+    const workflowId = await q.enqueue('refund', {})
+    for (let i = 0; i < 3; i++) {
+      await q.processNext('refund')
+      await tick()
+    }
+
+    expect(told).toEqual([{ workflowId, definitionName: 'refund', failedStep: 'charge', error: 'the card is closed' }])
+    const { status, stepStates } = engine.store.get(workflowId)!
+    expect(status).toBe('COMPENSATION_FAILED')
+    expect(stepStates['charge']).toMatchObject({ status: 'completed', compensationError: 'the card is closed' })
+    expect(undone).toEqual([])
+  })
+
   // ─── Test 7: Skips steps without compensate handler ────────────────────────
 
   it('skips steps without compensate handler', async () => {

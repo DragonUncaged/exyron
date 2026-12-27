@@ -380,6 +380,59 @@ describe('jobs held by this process', () => {
       expect(failures[0]!.data).toEqual({ queue: 'work', error: down })
     })
 
+    it('tells once for each outage that due jobs cannot be promoted, and goes on fetching', async () => {
+      const poll = vi.spyOn(backend, 'pollScheduled').mockRejectedValue(down)
+      const { dequeue } = backend
+      const fetch = vi.spyOn(backend, 'dequeue').mockImplementation(async (queue, count) => {
+        vi.setSystemTime(Date.now() + 1001) // each round looks for due jobs
+        return dequeue(queue, count)
+      })
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        q.startWorker('work', { pollInterval: 5 })
+        await vi.waitFor(() => expect(poll.mock.calls.length).toBeGreaterThan(3))
+        expect(failures.map(({ data }) => data)).toEqual([{ queue: 'work', task: 'promote', error: down }])
+        poll.mockResolvedValueOnce([])
+        await vi.waitFor(() => expect(failures).toHaveLength(2))
+        expect(fetch).toHaveBeenCalled()
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('tells once for each outage that the jobs of dead processes cannot be recovered', async () => {
+      vi.useFakeTimers()
+      try {
+        const recover = backend.recoverStaleJobs = vi.fn<NonNullable<BackendAdapter['recoverStaleJobs']>>().mockRejectedValue(down)
+        q.startWorker('work')
+        await vi.advanceTimersByTimeAsync(90_000)
+        expect(recover).toHaveBeenCalledTimes(3)
+        expect(failures.map(({ data }) => data)).toEqual([{ queue: 'work', task: 'recover', error: down }])
+        recover.mockResolvedValueOnce([])
+        await vi.advanceTimersByTimeAsync(90_000)
+        expect(failures).toHaveLength(2)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('reports a failed pause check once per outage', async () => {
+      vi.useFakeTimers()
+      try {
+        const readPause = backend.isQueuePaused = vi.fn<NonNullable<BackendAdapter['isQueuePaused']>>().mockRejectedValue(down)
+        q.startWorker('work', { pauseCheckInterval: 100 })
+        await vi.advanceTimersByTimeAsync(300)
+        expect(readPause.mock.calls.length).toBeGreaterThan(1)
+        expect(failures.map(({ data }) => data)).toEqual([{ queue: 'work', task: 'pause', error: down }])
+
+        readPause.mockResolvedValueOnce(false)
+        await vi.advanceTimersByTimeAsync(300)
+        expect(failures.map(({ data }) => data)).toEqual(Array(2).fill({ queue: 'work', task: 'pause', error: down }))
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
     it('does not report a fetch that its own shutdown cut off', async () => {
       const fetching = gate()
       const cut = gate()

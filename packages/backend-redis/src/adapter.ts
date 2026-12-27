@@ -426,7 +426,7 @@ export class RedisBackendAdapter implements BackendAdapter {
 
     // Close the single blocking client first
     if (blockingClient) {
-      if (blockingClient.client.status === 'ready') await quitOrDrop(blockingClient.client).catch(() => {})
+      if (blockingClient.client.status === 'ready') await quitOrDrop(blockingClient.client).catch(() => {}) // closed either way
       else blockingClient.client.disconnect()
     }
     if (client) await quitOrDrop(client)

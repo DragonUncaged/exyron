@@ -583,7 +583,9 @@ export class Exyron {
       if (paused) void this.returnPausedJobs(queue)
       this.workers.get(queue)?.wake()
       this.eventBus.emit(paused ? 'queue:paused' : 'queue:resumed', { queue }, 'worker')
-    }).catch(() => {})
+    }, error => {
+      this.eventBus.emit('queue:fetch-error', { queue, task: 'pause', error }, 'worker')
+    })
   }
 
   private pausableBackend() {
@@ -617,7 +619,7 @@ export class Exyron {
       work = add(prepared)
     } else {
       const pending = Promise.resolve(prepared)
-      void pending.catch(() => {})
+      void pending.catch(() => {}) // `work` rejects with it, unless the start fails first
       work = storage.opened.then(() => pending).then(add)
     }
     storage.adds.add(work)
@@ -693,7 +695,7 @@ export class Exyron {
 
       return { name, payload, opts: captureOpts(opts) }
     })
-    for (const validation of validations) void validation.catch(() => {})
+    for (const validation of validations) void validation.catch(() => {}) // the first failure is thrown below
 
     const resolved = []
     for (const validation of validations) resolved.push(await validation)
@@ -725,7 +727,7 @@ export class Exyron {
     try {
       if ((await backend.pollScheduled(new Date(), 20)).length === 0) return undefined
     } catch {
-      return undefined // Best-effort, as in a worker
+      return undefined // the next call looks again
     }
     return gate.ticket(signal) === ticket ? fetch() : undefined
   }

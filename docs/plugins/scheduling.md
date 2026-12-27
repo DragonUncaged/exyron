@@ -19,14 +19,12 @@ import { scheduler } from '@exyron/plugin-scheduler'
 
 q.use(scheduler({
   pollInterval: 1000,
-  cronLockTtl: 60_000,
 }))
 ```
 
 | Option | Type | Default | Description |
 |--------|------|---------|-------------|
 | `pollInterval` | `number` | `1000` | Milliseconds between polling for due scheduled jobs |
-| `cronLockTtl` | `number` | `60000` | Lock TTL in ms for cron leader election (prevents duplicate scheduling in multi-worker setups) |
 
 **Depends on:** `backend`
 
@@ -71,12 +69,29 @@ await q.enqueue('report.weekly', {}, {
 
 After a cron job completes, the scheduler automatically computes and schedules the next occurrence. Uses standard 5-field cron expressions.
 
+The process in which a run completed stores the next one. So every process that runs a cron job needs this plugin: if a run completes in a process without it, the job does not run again.
+
+Two kinds of runs also end the recurrence:
+
+- A run that ends in the dead letters. Replay it with `q.deadLetter.replay()`: once it completes, the job goes on.
+- A run that an HTTP or gRPC worker completes, as those do not emit `job:completed`. Let a worker of `startWorker()` run your cron jobs.
+
+If the next run cannot be stored, the scheduler tries again, with pauses that grow from 0.1 to 10 seconds, until it is stored or `q.stop()` has given it 4.5 seconds more. Nothing looks for a cron job whose next run was never stored, for example because the process was killed just after the run; a new start does not either. Such a job does not run again until you enqueue it again.
+
 ### How It Works
 
 1. **Enqueue intercept** (transform phase): Jobs with `runAt` are stored via `scheduleAt()` instead of the normal enqueue path.
 2. **Polling**: A `DelayedJobPoller` runs every `pollInterval` ms, calling `backend.pollScheduled()` to find and promote due jobs. The clock of the Redis or Postgres server decides which are due, so the clocks of the workers do not matter. SQLite goes by the clock of its machine. A `runAt` is taken as it is: one computed with `Date.now()` carries the error of the clock it was computed on.
-3. **Cron scheduling**: On `job:completed`, if the job has a `cron` field, the `CronManager` computes the next run time and schedules it.
-4. **Leader election**: In multi-worker setups, cron scheduling uses `backend.acquireLock()` to ensure only one worker schedules the next occurrence. Each acquisition has its own token, so a leader that stops after its lease ran out does not release the lease of the next one.
+3. **Cron scheduling**: On `job:completed`, if the job has a `cron` field, the plugin computes the next run time and stores the next run under a new id. It goes by the clock of its process for that, but never takes a time before that of the completed run. Only the process whose completion the storage accepted gets that event, so each run is stored once.
+
+### Events
+
+| Event | Data | When |
+|-------|------|------|
+| `job:storage-error` | `{ jobId, queue, error, willRetry }` | A lookup or write for the next run failed. With `willRetry: false`, the scheduler has given up. The store may have the next run all the same, as the answer to a try can get lost; after the error code `STORAGE_TIMEOUT` nothing at all is known. So look for a scheduled job of the same name in `queue`. If there is none, correct what `error` says and enqueue the job again with its `cron` expression. If the lookup failed, the event can also refer to a job without a cron expression |
+| `queue:fetch-error` | `{ task: 'promote', error }` | Due jobs could not be promoted. Told once for each outage, and tried again every `pollInterval`. Look after the store |
+
+Both have the `source` `'scheduler'`.
 
 ---
 

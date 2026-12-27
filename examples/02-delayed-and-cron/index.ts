@@ -27,7 +27,6 @@ async function main() {
   //     the next occurrence.
   q.use(scheduler({
     pollInterval: 500,     // Check for due scheduled jobs every 500 ms
-    cronLockTtl: 60_000,   // Distributed lock TTL for cron leader election
   }))
 
   // --- Register handlers ---

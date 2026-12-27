@@ -65,6 +65,8 @@ export class WorkerPool {
   private recoveryInProgress = false
   private pauseTimer: ReturnType<typeof setTimeout> | undefined
   private readonly sleepers = new Set<() => void>()
+  /** The tasks beside fetching that failed last time, as each outage is told once */
+  private readonly failing = new Set<'promote' | 'recover'>()
 
   constructor(
     private queue: string,
@@ -131,11 +133,12 @@ export class WorkerPool {
     this.recoveryInProgress = true
     try {
       const recovered = await this.backend.recoverStaleJobs!(this.queue, 60_000)
+      this.failing.delete('recover')
       if (recovered.length > 0) {
         this.eventBus.emit('job:recovered', { queue: this.queue, count: recovered.length, jobIds: recovered })
       }
-    } catch {
-      // Stale recovery is best-effort, don't crash the loop
+    } catch (err) {
+      this.reportTaskError('recover', err)
     } finally {
       this.recoveryInProgress = false
     }
@@ -262,12 +265,13 @@ export class WorkerPool {
           moreScheduled = false
           try {
             const due = await this.backend.pollScheduled(new Date(), 20)
+            this.failing.delete('promote')
             if (due.length > 0) {
               this.eventBus.emit('job:scheduled-promoted', { queue: this.queue, count: due.length })
             }
             moreScheduled = due.length === 20
-          } catch {
-            // Best-effort — scheduler plugin handles this if registered
+          } catch (err) {
+            this.reportTaskError('promote', err)
           }
         }
 
@@ -336,6 +340,13 @@ export class WorkerPool {
   private reportFetchError(err: unknown): void {
     if (this.stopping) return // closing the storage cuts off a fetch under way
     this.eventBus.emit('queue:fetch-error', { queue: this.queue, error: toError(err) }, 'worker')
+  }
+
+  /** Both tasks are tried again on their own, and must not hold up the fetching. */
+  private reportTaskError(task: 'promote' | 'recover', err: unknown): void {
+    if (this.stopping || this.failing.has(task)) return
+    this.failing.add(task)
+    this.eventBus.emit('queue:fetch-error', { queue: this.queue, task, error: toError(err) }, 'worker')
   }
 
   private async processJob(run: JobRun): Promise<void> {

@@ -18,6 +18,11 @@ export function offlineSync(opts: OfflineSyncOpts): ExyronPlugin {
   let syncInterval: ReturnType<typeof setInterval> | null = null
   let kernel: Kernel | null = null
 
+  // The jobs are still in the buffer, for the next push
+  const tellPushError = (error: unknown) => {
+    kernel!.events.emit('offline:sync-error', { error: errorMessage(error) }, 'offline-sync')
+  }
+
   return {
     name: 'offline-sync',
     version: '0.1.0',
@@ -77,8 +82,8 @@ export function offlineSync(opts: OfflineSyncOpts): ExyronPlugin {
             if (synced > 0) {
               kernel!.events.emit('offline:auto-synced', { count: synced }, 'offline-sync')
             }
-          } catch (_err) {
-            // Ignore sync errors during auto-sync
+          } catch (error) {
+            tellPushError(error)
           }
         }, opts.sync.intervalMs)
       }
@@ -94,8 +99,8 @@ export function offlineSync(opts: OfflineSyncOpts): ExyronPlugin {
       if (engine) {
         try {
           await engine.push()
-        } catch (_err) {
-          // Best effort
+        } catch (error) {
+          tellPushError(error)
         }
         engine.close()
         engine = null

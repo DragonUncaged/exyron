@@ -140,7 +140,7 @@ describe('BatchCollector', () => {
     vi.useRealTimers()
   })
 
-  it('clear() cancels all pending timers', () => {
+  it('flushAll() flushes what waits at once, and only once', () => {
     vi.useFakeTimers()
     const flushed: Job[][] = []
 
@@ -157,10 +157,13 @@ describe('BatchCollector', () => {
     }
 
     collector.collect(rule, makeJob({ name: 'x' }))
-    collector.clear()
+    collector.collect({ ...rule, match: 'y' }, makeJob({ name: 'y' }))
+    collector.flushAll()
+    expect(flushed.map(([job]) => job!.name)).toEqual(['x', 'y'])
+    expect(collector.getBucketCount()).toBe(0)
 
     vi.advanceTimersByTime(200)
-    expect(flushed).toHaveLength(0) // cleared — no flush
+    expect(flushed).toHaveLength(2)
 
     vi.useRealTimers()
   })

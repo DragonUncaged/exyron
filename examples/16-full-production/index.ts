@@ -67,7 +67,7 @@ async function main() {
   q.use(sqlite({ path: ':memory:' }))
 
   // ── 2. Scheduler ──────────────────────────────────────────────────────────
-  q.use(scheduler({ pollInterval: 500, cronLockTtl: 60_000 }))
+  q.use(scheduler({ pollInterval: 500 }))
 
   // ── 3. Crash recovery ─────────────────────────────────────────────────────
   // Writes a WAL file before/after each job. On startup, re-queues any jobs

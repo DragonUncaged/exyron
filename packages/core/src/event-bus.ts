@@ -1,3 +1,4 @@
+import { errorMessage } from './errors.js'
 import type { EventBusInterface, EventHandler, ExyronEvent } from './types.js'
 
 export class EventBus implements EventBusInterface {
@@ -61,10 +62,15 @@ export class EventBus implements EventBusInterface {
     try {
       const result = handler(event)
       if (result instanceof Promise) {
-        result.catch(() => {})
+        result.catch(error => this.reportListener(event, error))
       }
-    } catch {
-      // One bad handler must not break others
+    } catch (error) {
+      this.reportListener(event, error)
     }
+  }
+
+  /** One bad handler must not break others. Not told by an event, as its listeners could fail too, without end. */
+  private reportListener(event: ExyronEvent, error: unknown): void {
+    console.error(`A listener of the event "${event.type}" failed: ${errorMessage(error)}`)
   }
 }

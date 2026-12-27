@@ -148,7 +148,7 @@ Benchmark: 5,000 jobs, concurrency:10, no-op handler, measured after ack.
 ### Features
 
 - Atomic operations via Lua scripts (enqueue, dequeue, ack, nack, ackAndFetch)
-- Distributed locking for cron leader election
+- Locks with a token and an expiry (`acquireLock`, `releaseLock`)
 - Hybrid list + sorted set for priority-based dequeue
 - Blocking dequeue (BRPOPLPUSH) for zero-latency job pickup
 - Batch dequeue for reduced round-trips

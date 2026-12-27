@@ -740,8 +740,8 @@ JavaScript can throw anything, and an error can have an empty message: a refused
 import { errorMessage } from '@exyron/core'
 
 q.events.on('queue:fetch-error', ({ data }) => {
-  const { queue, error } = data as { queue: string; error: Error }
-  console.error(`Cannot fetch from ${queue}: ${errorMessage(error)}`)
+  const { queue, task, error } = data as { queue?: string; task?: string; error: Error }
+  console.error(`Cannot ${task ? `do the task "${task}"` : 'fetch'} for ${queue ?? 'all queues'}: ${errorMessage(error)}`)
 })
 ```
 

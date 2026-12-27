@@ -17,6 +17,8 @@ export interface StepState {
   jobId?: string
   result?: unknown
   error?: string
+  /** Why the saga plugin could not undo this completed step */
+  compensationError?: string
 }
 
 export interface WorkflowInstance {

@@ -1,113 +1,29 @@
-import { randomUUID } from 'node:crypto'
-import type { BackendAdapter, Job } from '@exyron/core'
+import { ExyronError } from '@exyron/core'
+import type { Job } from '@exyron/core'
 // cron-parser v4 uses CommonJS default export
 import cronParser from 'cron-parser'
 
-export interface CronManagerOpts {
-  /** ms lock TTL for cron leader election (default: 60000) */
-  cronLockTtl: number
-  /** ms between polling for cron leader lock renewal (default: 30000) */
-  lockRenewalInterval?: number
-}
+/** The next occurrence of a completed job, or nothing if the job does not recur. */
+export function nextOccurrence(job: Job | null): Job | undefined {
+  if (!job?.cron) return undefined
+  // The clock that promoted this run may be ahead of ours, and its time must not come twice
+  const nextRunAt = computeNextRunAt(job.cron, new Date(Math.max(Date.now(), job.runAt?.getTime() ?? 0)))
+  if (!nextRunAt) throw new ExyronError('INVALID_JOB', `Job "${job.id}" does not run again: its cron expression "${job.cron}" gives no time`)
 
-const CRON_LEADER_KEY = 'exyron:cron-leader'
-
-/**
- * Manages cron-based recurring jobs.
- *
- * When a job with a `cron` expression completes, CronManager schedules the
- * next occurrence using cron-parser to compute the next run time.
- *
- * Leader election via backend.acquireLock() prevents duplicate cron runs
- * in a clustered deployment.
- */
-export class CronManager {
-  private readonly backend: BackendAdapter
-  private readonly cronLockTtl: number
-  private readonly lockRenewalInterval: number
-  private renewalTimer: ReturnType<typeof setInterval> | null = null
-  /** Token of the lease taken last; each acquisition gets its own */
-  private leaseToken: string | undefined
-
-  constructor(backend: BackendAdapter, opts: CronManagerOpts) {
-    this.backend = backend
-    this.cronLockTtl = opts.cronLockTtl
-    this.lockRenewalInterval = opts.lockRenewalInterval ?? Math.floor(opts.cronLockTtl / 2)
-  }
-
-  async start(): Promise<void> {
-    // Attempt initial leader election
-    await this.tryAcquireLeadership()
-
-    // Periodically try to renew / acquire leadership
-    this.renewalTimer = setInterval(() => {
-      void this.tryAcquireLeadership()
-    }, this.lockRenewalInterval)
-
-    if (typeof this.renewalTimer === 'object' && this.renewalTimer !== null && 'unref' in this.renewalTimer) {
-      (this.renewalTimer as { unref(): void }).unref()
-    }
-  }
-
-  async stop(): Promise<void> {
-    if (this.renewalTimer !== null) {
-      clearInterval(this.renewalTimer)
-      this.renewalTimer = null
-    }
-    if (this.leaseToken !== undefined) {
-      await this.backend.releaseLock(CRON_LEADER_KEY, this.leaseToken)
-      this.leaseToken = undefined
-    }
-  }
-
-  /** Returns whether this instance currently holds the cron leader lock. */
-  get leader(): boolean {
-    return this.leaseToken !== undefined
-  }
-
-  /**
-   * Called when a job completes. If the job has a `cron` expression and this
-   * instance is the cron leader, schedules the next occurrence.
-   */
-  async onJobCompleted(job: Job): Promise<void> {
-    if (!job.cron) return
-    if (!this.leader) {
-      // Try to acquire leadership before giving up
-      const acquired = await this.tryAcquireLeadership()
-      if (!acquired) return
-    }
-    await this.scheduleNextOccurrence(job)
-  }
-
-  /** Compute next run time from cron expression and schedule the job. */
-  async scheduleNextOccurrence(job: Job): Promise<void> {
-    const nextRunAt = computeNextRunAt(job.cron!)
-    if (!nextRunAt) return
-
-    // Create a fresh scheduled job preserving the cron expression
-    const nextJob: Job = {
-      ...job,
-      // New identity
-      id: generateId(),
-      status: 'scheduled',
-      runAt: nextRunAt,
-      // Reset execution state
-      attempt: 1,
-      result: undefined,
-      error: undefined,
-      startedAt: undefined,
-      completedAt: undefined,
-      createdAt: new Date(),
-    }
-
-    await this.backend.scheduleAt(nextJob, nextRunAt)
-  }
-
-  private async tryAcquireLeadership(): Promise<boolean> {
-    const token = randomUUID()
-    const acquired = await this.backend.acquireLock(CRON_LEADER_KEY, this.cronLockTtl, token)
-    if (acquired) this.leaseToken = token
-    return this.leader
+  // Create a fresh scheduled job preserving the cron expression
+  return {
+    ...job,
+    // New identity
+    id: generateId(),
+    status: 'scheduled',
+    runAt: nextRunAt,
+    // Reset execution state
+    attempt: 1,
+    result: undefined,
+    error: undefined,
+    startedAt: undefined,
+    completedAt: undefined,
+    createdAt: new Date(),
   }
 }
 

@@ -192,7 +192,7 @@ describe('EventBus', () => {
       expect(good).toHaveBeenCalledOnce()
     })
 
-    it('a rejecting async handler is caught silently', async () => {
+    it('a rejecting async handler does not surface as an unhandled rejection', async () => {
       const rejecter = vi.fn(async () => {
         throw new Error('async boom')
       })
@@ -206,6 +206,22 @@ describe('EventBus', () => {
 
       // Give the rejected promise a tick to settle — it must not surface as unhandled
       await new Promise((resolve) => setTimeout(resolve, 10))
+    })
+
+    it('writes one line that names the event for a handler that throws or rejects', async () => {
+      const written = vi.spyOn(console, 'error').mockImplementation(() => {})
+      try {
+        bus.on('job:created', () => { throw new Error('boom') })
+        bus.on('job:*', async () => { throw new Error('async boom') })
+        bus.emit('job:created', {})
+        await new Promise(resolve => setTimeout(resolve, 0))
+        expect(written.mock.calls).toEqual([
+          ['A listener of the event "job:created" failed: boom'],
+          ['A listener of the event "job:created" failed: async boom'],
+        ])
+      } finally {
+        written.mockRestore()
+      }
     })
 
     it('wildcard throwing handler does not break other wildcard handlers', () => {

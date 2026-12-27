@@ -523,7 +523,7 @@ Gives up a lock.
 | Read a job | `HGETALL` |
 | Take a lock | `SET <p>:lock:<name> <token> NX PX <milliseconds>` |
 
-The scheduler plugin elects the process that repeats cron jobs with the lock `exyron:cron-leader`, so its key is `<p>:lock:exyron:cron-leader`. It lasts 60 seconds unless set otherwise.
+No plugin of Exyron takes a lock.
 
 ## Intervals and limits
 

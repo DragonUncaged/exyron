@@ -80,6 +80,7 @@ export class QueueGate {
   private generation = 0
   private observation = 0
   private checking: Promise<void> | undefined
+  private pauseCheckFailed = false
   private storedPause = false
   private updating = false
   private stopping = false
@@ -122,12 +123,26 @@ export class QueueGate {
     this.stopping = stopping
   }
 
-  async check(read: () => Promise<boolean>, changed: (paused: boolean) => void): Promise<void> {
+  async check(
+    read: () => Promise<boolean>,
+    changed: (paused: boolean) => void,
+    failed: (error: Error) => void,
+  ): Promise<void> {
     if (this.updating || this.stopping) return
     const observation = this.observation
     this.checking ??= Promise.resolve().then(async () => {
       if (observation !== this.observation) return
-      const paused = await within(read(), STORAGE_GRACE, 'Checking for a pause')
+      let paused: boolean
+      try {
+        paused = await within(read(), STORAGE_GRACE, 'Checking for a pause')
+        this.pauseCheckFailed = false
+      } catch (error) {
+        if (!this.stopping && !this.pauseCheckFailed) {
+          this.pauseCheckFailed = true
+          failed(toError(error))
+        }
+        return
+      }
       if (observation !== this.observation || paused === this.storedPause) return
       if (paused) this.generation++
       this.storedPause = paused
